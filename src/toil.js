@@ -8,13 +8,24 @@
 // before anyone used Tempo don't count against them. After that, a working day with
 // nothing logged is a full day short, and they're told how much those days took off.
 // Admins can add or take off hours, to bring in balances kept elsewhere or put one right.
+//
+// Holiday (PMB-2): a day's holiday counts as no more than their daily hours, so a day logged
+// as 8 hours against a 7.5-hour day isn't half an hour of overtime; any other work that day is
+// on top, so working on a day booked off is overtime. Holiday runs by calendar year: once someone
+// has used their allowance (their holiday days, pro rata in the year they start), any more holiday
+// logged is time off in lieu and comes off the balance. Bank holidays are days off like weekends:
+// nothing is expected, holiday logged on them is ignored, and any other work is overtime.
 import { getIssue } from './jira.js';
 import { getState, setState, londonDate } from './sync.js';
-import { lunchIssueId } from './specialitems.js';
+import { lunchIssueId, issueIdOf } from './specialitems.js';
+import { bankHolidays } from './bankholidays.js';
+import { countryOf } from './permissions.js';
 import { weekHoursOf, workDaysOf, weekdayOf } from './hours.js';
 import { record } from './audit.js';
 
 export const TOIL_KEY = 'PMB-25';
+export const HOLIDAY_KEY = 'PMB-2';
+export const holidayIssueId = (env) => issueIdOf(env, HOLIDAY_KEY);
 const DAY_MS = 86_400_000;
 const LOOK_BACK_DAYS = 3 * 366;
 const MAX_ADJUST_HOURS = 1000;
@@ -51,9 +62,9 @@ export function dayChange({ date, total, toil, workDay, daily, today }) {
 // getting used to Tempo don't start it; a gap later on doesn't restart it.
 export const STEADY_DAYS = 20;
 export const STEADY_SHARE = 0.75;
-export function startOf({ days, workDays, floor, today }) {
+export function startOf({ days, workDays, floor, today, offDays = null }) {
   const working = [];
-  for (let d = floor; d < today; d = addDays(d, 1)) if (workDays.includes(weekdayOf(d))) working.push(d);
+  for (let d = floor; d < today; d = addDays(d, 1)) if (workDays.includes(weekdayOf(d)) && !offDays?.has(d)) working.push(d);
   const logged = working.map((d) => (days.get(d)?.total || 0) > 0);
   for (let i = 0; i < working.length; i++) {
     if (!logged[i]) continue;
@@ -64,40 +75,85 @@ export function startOf({ days, workDays, floor, today }) {
   return today;
 }
 
-export async function balanceFor(env, emp, { today = londonDate(), toilId, lunchId } = {}) {
+// A calendar year's holiday allowance in seconds, pro rata from the start date in the year they joined.
+// Null when no allowance has been set, so no holiday is ever treated as time off in lieu.
+export function allowanceFor(emp, year, daily) {
+  const days = Number(emp?.holiday_days);
+  if (emp?.holiday_days == null || emp?.holiday_days === '' || !Number.isFinite(days)) return null;
+  let share = 1;
+  const start = String(emp.start_date || '');
+  if (start.startsWith(`${year}-`)) {
+    const total = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / DAY_MS;
+    const left = (Date.UTC(year + 1, 0, 1) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS;
+    share = Math.max(0, Math.min(1, left / total));
+  }
+  return Math.round(days * share * daily);
+}
+
+export async function balanceFor(env, emp, { today = londonDate(), toilId, lunchId, holidayId } = {}) {
   if (!emp?.account_id) return null;
   const ledgerStart = (await getState(env, 'ledger_start')) || addDays(today, -LOOK_BACK_DAYS);
   const lookBack = addDays(today, -LOOK_BACK_DAYS);
   const floor = [ledgerStart, emp.start_date || '', lookBack].sort().pop();
   const id = toilId === undefined ? await toilIssueId(env) : toilId;
   const lunch = lunchId === undefined ? await lunchIssueId(env) : lunchId;
+  const hol = holidayId === undefined ? await holidayIssueId(env).catch(() => null) : holidayId;
   const { results } = await env.DB.prepare(
     `SELECT work_date, SUM(CASE WHEN issue_id = ? THEN 0 ELSE seconds END) AS total, SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS toil,
-            SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS lunch
+            SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS holiday
        FROM xp_ledger WHERE account_id = ? AND work_date BETWEEN ? AND ? GROUP BY work_date`
-  ).bind(lunch || '', id || '', lunch || '', emp.account_id, floor, today).all();
-  const days = new Map(results.map((r) => [r.work_date, { total: r.total || 0, toil: r.toil || 0 }]));
+  ).bind(lunch || '', id || '', hol || '', emp.account_id, floor, today).all();
+  const days = new Map(results.map((r) => [r.work_date, { total: r.total || 0, toil: r.toil || 0, holiday: r.holiday || 0 }]));
   const workDays = workDaysOf(emp.work_days);
   const daily = dailySecondsOf(emp);
-  const start = startOf({ days, workDays, floor, today });
+  const years = [];
+  for (let y = Number(floor.slice(0, 4)); y <= Number(today.slice(0, 4)); y++) years.push(y);
+  const offDays = await bankHolidays(env, countryOf(emp), years).catch(() => new Set());
+  const start = startOf({ days, workDays, floor, today, offDays });
 
   const weeks = new Map();
   let worked = 0;
   let taken = 0;
+  // Holiday used in each calendar year, and the holiday over the allowance that became time off in lieu.
+  const holidayYears = new Map();
+  const yearOf = (d) => {
+    const y = Number(d.slice(0, 4));
+    if (!holidayYears.has(y)) holidayYears.set(y, { year: y, allowance: allowanceFor(emp, y, daily), used: 0, over: 0 });
+    return holidayYears.get(y);
+  };
   // Working days since the start with nothing logged at all: each takes a full day off.
   const missing = [];
   for (let d = start; d <= today; d = addDays(d, 1)) {
-    const day = days.get(d) || { total: 0, toil: 0 };
-    const workDay = workDays.includes(weekdayOf(d));
+    const day = days.get(d) || { total: 0, toil: 0, holiday: 0 };
+    const bank = offDays.has(d);
+    const workDay = workDays.includes(weekdayOf(d)) && !bank;
     if (workDay && d < today && !(day.total > 0)) missing.push(d);
-    const change = dayChange({ date: d, total: day.total, toil: day.toil, workDay, daily, today });
+    // Holiday only counts on a working day, and for no more than the day's hours.
+    const holiday = Math.min(day.holiday, day.total - day.toil);
+    const other = day.total - day.toil - holiday;
+    let credit = workDay ? Math.min(holiday, daily) : 0;
+    let over = 0;
+    if (credit > 0) {
+      const y = yearOf(d);
+      if (y.allowance != null) {
+        const room = Math.max(0, y.allowance - y.used);
+        over = Math.max(0, credit - room);
+        credit -= over;
+        y.over += over;
+      }
+      y.used += credit + over;
+    }
+    const toil = day.toil + over;
+    const total = other + credit + toil;
+    const change = dayChange({ date: d, total, toil, workDay, daily, today });
     const monday = mondayOfDay(d);
     const w = weeks.get(monday) || { monday, logged: 0, toil: 0, change: 0 };
-    w.logged += day.total; w.toil += day.toil; w.change += change;
+    w.logged += day.total; w.toil += toil; w.change += change;
     weeks.set(monday, w);
-    worked += change + day.toil;
-    taken += day.toil;
+    worked += change + toil;
+    taken += toil;
   }
+  const thisYear = holidayYears.get(Number(today.slice(0, 4))) || { year: Number(today.slice(0, 4)), allowance: allowanceFor(emp, Number(today.slice(0, 4)), daily), used: 0, over: 0 };
   const { results: adjustments } = await env.DB.prepare(
     'SELECT id, seconds, effective_date, note, created_by_name, created_at FROM toil_adjustments WHERE account_id = ? ORDER BY effective_date DESC, id DESC'
   ).bind(emp.account_id).all().catch(() => ({ results: [] }));
@@ -108,6 +164,7 @@ export async function balanceFor(env, emp, { today = londonDate(), toilId, lunch
     start, today, dailySeconds: daily, weekSeconds: Math.round(weekHoursOf(emp) * 3600), workDays,
     seconds: worked - taken + adjusted, overtimeSeconds: worked, toilSeconds: taken, adjustedSeconds: adjusted,
     missing: { days: missing.length, seconds: missing.length * daily, dates: missing.slice(-30).reverse() },
+    holiday: { year: thisYear.year, allowanceSeconds: thisYear.allowance, usedSeconds: thisYear.used, overSeconds: thisYear.over, holidayKey: HOLIDAY_KEY },
     lunchKey: 'PMB-1',
     weeks: [...weeks.values()].reverse(),
     adjustments: adjustments.map((a) => ({ id: a.id, seconds: a.seconds, date: a.effective_date, note: a.note, by: a.created_by_name, at: a.created_at, counted: a.effective_date >= start })),

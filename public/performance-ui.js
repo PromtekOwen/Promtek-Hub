@@ -45,6 +45,7 @@ const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-GB'
 const monthLong = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const span = (ms) => (ms.length === 1 ? monthLong(ms[0]) : `${monthName(ms[0])} to ${monthName(ms[ms.length - 1])} ${ms[ms.length - 1].slice(0, 4)}`);
+const sunday = (d) => `Sunday ${day(d)}`;
 const day = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 
 // A face for a score: five moods from 0 to 100, and a blank one when there's nothing to go on.
@@ -130,8 +131,8 @@ function html() {
   </div>`;
 }
 
-function stat(label, value, sub = '') {
-  return `<div class="pf-stat"><span>${esc(label)}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+function stat(label, value, sub = '', tip = '') {
+  return `<div class="pf-stat"${tip ? ` tabindex="0" data-tip="${esc(tip)}"` : ''}><span>${esc(label)}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
 }
 
 function overviewHtml() {
@@ -160,9 +161,14 @@ function overviewHtml() {
         <td>${x.sellable ? money(x.sharedShare) : '<span class="muted small">Spread over the selling departments</span>'}</td><td>${x.sellable ? money(x.fundShare) : ''}</td><td><b>${money(x.sellable ? x.fullCost + x.directCosts : x.fullCost)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
-function overtimeStat(o, sub = '') {
+const hrs = (h) => `${h < 0 ? '−' : ''}${num(Math.abs(h), 1)} h`;
+// Everyone's overtime balance at the end of last week; the pop-up shows who it comes from.
+function overtimeStat(o) {
   if (!o) return '';
-  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price. Paying it would cost ${money(o.cost)}${sub}`);
+  const lines = o.people.map((r) => `${r.name}: ${r.paid ? 'paid for overtime' : r.hours < 0 ? `${hrs(r.hours)} (owes time, not counted)` : hrs(r.hours)}`);
+  const tip = [`Overtime balances at the end of ${sunday(o.asAt)}`, ...(lines.length > 20 ? [...lines.slice(0, 20), `and ${lines.length - 20} more`] : lines.length ? lines : ['Nobody has any'])].join('\n');
+  const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price. ` : '';
+  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances at the end of ${sunday(o.asAt)}. ${worth}Paying it would cost ${money(o.cost)}`, tip);
 }
 
 function warnPrice(x) {
@@ -201,7 +207,7 @@ function deptHtml(x) {
     const extra = x.id === 'sales'
       ? `${stat('Quotes won', num(fg.quotesWon, 0), 'last 12 months')}${stat('Quotes lost', num(fg.quotesLost, 0), 'last 12 months')}${stat('Average order', money(fg.averageJob), 'last 12 months')}${stat('Order book', money(fg.orderBook))}${stat('Work still to do', money(fg.workToDo), 'won, not yet earned')}`
       : `${stat('Invoiced, not yet paid', money(fg.awaiting))}${stat('Sales and Operations a year', money(fg.sharedCost), 'spread over the selling departments')}`;
-    const ot = fg.overtime?.hours ? stat('Unpaid overtime', `${num(fg.overtime.hours, 1)} hours`, `paying it would cost ${money(fg.overtime.cost)}`) : '';
+    const ot = overtimeStat(fg.overtime);
     return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}</div>
       <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
       ${peopleTable(peopleHere, true)}`;
@@ -220,7 +226,7 @@ function deptHtml(x) {
         ${fg.averageJob != null ? stat('Average order', money(fg.averageJob), 'last 12 months') : ''}
         ${overtimeStat(fg.overtime)}
       </div>
-      <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`, ...(s.overtime ? [`Unpaid overtime: ${num(s.overtime, 1)} hours`] : [])] })}
+      <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`] })}
       <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
       ${x.series.some((s) => s.revenue != null) ? `<h3>Revenue each month</h3>${chart(x.series, { key: 'revenue', money: true, label: 'Revenue' })}` : ''}
     </div>
@@ -262,12 +268,12 @@ function peopleHtml() {
       <div class="pf-row"><h2 style="margin:0">People in ${esc(COUNTRY_NAMES[S.country])}</h2>
         <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
       <p class="muted small">Velocity is each person's cost against their department's average. Choose someone to change their pay, time split or department.</p>
-      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th><th>Unpaid overtime</th></tr></thead>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th><th>Overtime balance</th></tr></thead>
       <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button><small class="muted" style="display:block">${esc([p.role, p.external ? 'Not in the hub' : '', p.counted ? '' : p.included ? 'No salary yet' : 'Not counted'].filter(Boolean).join(' · '))}</small></td>
         <td>${esc(DEPT_NAMES[p.department])}</td><td>${money(p.cost)}</td><td>${num(p.velocity, 2)}</td><td>${num(p.billableHours, 0)}</td><td>${num(p.capacity.units, 0)}</td><td>${num(p.capacity.units / 12, 1)}</td>
         <td>${num(p.capacity.siteDays, 0)}</td><td>${p.department === 'service' ? num(p.capacity.tokens, 0) : ''}</td>
-        <td>${p.paidOvertime ? '<span class="muted small">Paid</span>' : S.data?.personPeriod?.[p.account_id]?.hours ? `${num(S.data.personPeriod[p.account_id].hours, 1)} h` : ''}</td></tr>`).join('')}</tbody></table></div>
-      <p class="muted small">Unpaid overtime is over ${S.data?.months === 1 ? 'the last month' : `the last ${S.data?.months} months`}.</p>
+        <td>${p.paidOvertime ? '<span class="muted small">Paid</span>' : S.data?.personOvertime?.[p.account_id] ? hrs(S.data.personOvertime[p.account_id].balance) : ''}</td></tr>`).join('')}</tbody></table></div>
+      ${S.data?.overtime ? `<p class="muted small">Overtime balances are as they stood at the end of ${esc(sunday(S.data.overtime.asAt))}, the same balance each person sees on their time logs, and move on once a week.</p>` : ''}
       <form class="pf-inline" data-pf-add-person style="margin-top:1rem"><input name="name" placeholder="Someone who isn't in the hub" maxlength="120" aria-label="Name" required><input name="role" placeholder="Job title" maxlength="80" aria-label="Job title">
         <select name="department" aria-label="Department">${DEPTS.map((k) => `<option value="${k}">${DEPT_NAMES[k]}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
       <p class="muted small">For people with no hub account, such as outsourced engineers. They count in costs and capacity, but have no time logged.</p>
@@ -290,7 +296,7 @@ function personHtml() {
   const field = (k, label, kind) => {
     const val = p[k] == null ? '' : p[k];
     const ph = kind === 'days' ? (k === 'holidays' ? s.holidays : s.statHolidays) : '';
-    const hint = kind === 'hours' ? unitsOf(p[k]) : kind === 'sold' && k === 'site_days' && p[k] ? ` <span class="muted small">${num(p[k] * s.siteDayHours, 0)} hours</span>` : '';
+    const hint = k === 'holidays' && !p.external ? '<span class="muted small">Shared with their employee details</span>' : kind === 'hours' ? unitsOf(p[k]) : kind === 'sold' && k === 'site_days' && p[k] ? ` <span class="muted small">${num(p[k] * s.siteDayHours, 0)} hours</span>` : '';
     return `<label class="pf-field"><span>${esc(label)}</span><input type="number" step="any" min="0" name="${k}" value="${esc(String(val))}"${ph !== '' ? ` placeholder="${ph}"` : ''} inputmode="decimal">${hint ? `<small>${hint}</small>` : ''}</label>`;
   };
   const vh = (p.velocityHistory || []).slice().reverse();
@@ -303,8 +309,11 @@ function personHtml() {
         ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`)}
         ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
         ${stat('Cost per Unit', money(p.costPerUnit, 2))}
-      ${(() => { const o = months.slice(-1 - S.data.months, -1); const t = { hours: o.reduce((a, m) => a + m.ot, 0), units: o.reduce((a, m) => a + m.otUnits, 0), value: o.reduce((a, m) => a + m.otValue, 0), cost: o.reduce((a, m) => a + m.otCost, 0) };
-        return p.paidOvertime ? stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid') : t.hours ? overtimeStat(t, `, over ${S.data.months === 1 ? 'the last month' : `the last ${S.data.months} months`}`) : ''; })()}
+      ${(() => { const o = S.person.overtime;
+        if (p.paidOvertime) return stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid');
+        if (!o) return '';
+        const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)}. ` : '';
+        return stat('Overtime balance', hrs(o.balance), o.balance > 0 ? `At the end of ${sunday(o.asAt)}. ${worth}Paying it would cost ${money(o.cost)}` : `At the end of ${sunday(o.asAt)}`); })()}
       </div>
       ${p.capacity.overbooked ? '<p class="pf-warn">Site days and product Units take up more than this person\'s billable time.</p>' : ''}
     </div>
@@ -323,10 +332,15 @@ function personHtml() {
       <label>Notes<textarea name="notes" rows="2" maxlength="500">${esc(p.notes || '')}</textarea></label>
       <div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button>${p.external ? `<button class="btn danger" type="button" data-pf-remove-person="${esc(p.account_id)}">Remove</button>` : ''}${p.updated_at ? `<span class="muted small">Last changed ${esc(when(p.updated_at))}${p.updated_by ? ` by ${esc(p.updated_by)}` : ''}</span>` : ''}</div>
     </form>
-    <div class="card"><h2 style="margin-top:0">Units delivered each month</h2>${chart(months, { expected: p.capacity.units / 12, extra: (m) => [`Billable hours: ${num(m.billable, 1)}`, `Other hours: ${num(m.internal, 1)}`, ...(m.ot ? [`Unpaid overtime: ${num(m.ot, 1)} hours`] : [])] })}
+    <div class="card"><h2 style="margin-top:0">Units delivered each month</h2>${chart(months, { expected: p.capacity.units / 12, extra: (m) => [`Billable hours: ${num(m.billable, 1)}`, `Other hours: ${num(m.internal, 1)}`] })}
       <p class="muted small">Billable time on customer and service work${p.department === 'condor' ? ' and Condor development' : ''}, at the Velocity in force at the time. The line is a twelfth of a year's capacity.</p>
-      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Month</th><th>Billable hours</th><th>Other hours</th><th>Units</th><th>Unpaid overtime</th><th>Worth</th></tr></thead><tbody>
-        ${months.slice().reverse().map((m) => `<tr><td>${esc(monthLong(m.month))}</td><td>${num(m.billable, 1)}</td><td>${num(m.internal, 1)}</td><td>${num(m.units, 1)}</td><td>${m.ot ? `${num(m.ot, 1)} h` : ''}</td><td>${m.otValue ? money(m.otValue) : ''}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Month</th><th>Billable hours</th><th>Other hours</th><th>Units</th></tr></thead><tbody>
+        ${months.slice().reverse().map((m) => `<tr><td>${esc(monthLong(m.month))}</td><td>${num(m.billable, 1)}</td><td>${num(m.internal, 1)}</td><td>${num(m.units, 1)}</td></tr>`).join('')}</tbody></table></div></div>
+    ${S.person.overtime?.weeks?.length ? `<div class="card"><h2 style="margin-top:0">Overtime balance by week</h2>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Week of</th><th>Change</th><th>Balance at the end</th></tr></thead><tbody>
+        ${S.person.overtime.weeks.map((w) => `<tr><td>${esc(day(w.monday))}</td><td>${w.change ? hrs(w.change) : '0'}</td><td>${hrs(w.balance)}</td></tr>`).join('')}</tbody></table></div>
+      ${(() => { const h = S.person.overtime.holiday; if (!h?.allowanceSeconds) return ''; const dd = (x) => num(x / h.dailySeconds, 1);
+        return `<p class="muted small">Holiday in ${h.year}, to the end of last week: ${dd(h.usedSeconds)} of ${dd(h.allowanceSeconds)} days${h.overSeconds ? `, ${num(h.overSeconds / 3600, 1)} hours over and taken as time off in lieu` : ''}.</p>`; })()}</div>` : ''}
     <div class="card"><h2 style="margin-top:0">Velocity over time</h2>
       ${vh.length ? `<ul class="pf-list">${vh.map((h) => `<li><b>${num(h.velocity, 3)}</b> from ${esc(day(h.from))}</li>`).join('')}</ul>` : '<p class="muted">Recorded once a salary is entered.</p>'}
       <p class="muted small">Time keeps the Velocity it was logged at, so a pay change counts from the day it's made.</p></div>

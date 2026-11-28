@@ -475,6 +475,11 @@ Run `schema-057.sql` in the D1 console first (for admin adjustments to overtime 
 - a working day with less than their daily share logged takes the difference off;
 - time logged to PMB-25 (time off in lieu) isn't counted as worked, so it comes off the balance;
 - today only counts once it's past the daily share, though TOIL taken today comes off straight away.
+- holiday (PMB-2) counts as no more than their daily share, so a holiday day logged as 8 hours against 7.5 isn't half an hour of overtime; anything else worked that day is on top, so working on a day booked off is overtime;
+- holiday runs by calendar year, 1 January to 31 December. Once someone has used their **Holiday days a year** (Admin, Employees, Working hours; pro rata in the year they start; bank holidays not included), any more holiday they log is taken as time off in lieu and comes off the balance. With no holiday days set, holiday is never treated that way;
+- bank holidays are days off like weekends: nothing is expected, holiday logged on them is ignored, and any other work is overtime. They're worked out from the rules for England and Wales (checked against GOV.UK's list once a month, which picks up one-off days) and South Africa, by each person's country.
+
+Run `schema-089.sql` for the holiday days. It also copies across any holidays already entered in the Performance tile.
 
 It runs from when they started logging consistently: the first working day with time logged that begins a steady run (time on at least three working days in four over the next four weeks), so odd logs while people were getting used to Tempo, and the time before, never count against them. After that, a working day with nothing logged takes a full day off; a red note above the balance says how many hours that is and lists the days, so logging them (including holiday and sickness, to their PMB items) puts it back. Admin, Overtime and TOIL shows each person's days with nothing logged too.
 
@@ -1139,10 +1144,10 @@ The release notes come with the code (`src/features.js`), so each update that ad
 - **Scores:** each department has a few measures (utilisation, realisation, quote accuracy, gross margin, cost recovery; win rate, order book cover and revenue against target for Sales; debtor days, labour cost and overheads for Operations), each scored 0 to 100 between two figures that can be changed. Which measures count, and how much, is set under Scores in the settings. Overall is the weighted average of the departments.
 - **Rewards fund:** what the XP shop would cost if everyone took the best rewards they could, today and over the next 12 months. Cash is kept apart from time off, which is shown as Units of capacity lost. The cash figure can be added to prices.
 
-- **Unpaid overtime:** time logged beyond someone's contracted weekly hours (the same overtime that earns 1.5× XP), unless they're ticked as paid for overtime. Shown as hours, the billable Units it delivered and what those sell for, and what paying it would cost at the overtime pay rate in the settings.
+- **Unpaid overtime:** each person's overtime balance, the same one they see on their time logs, as it stood at the end of last week (so it moves once a week and the week still being logged doesn't count). Balances above zero add up to the unpaid overtime, unless someone is ticked as paid for overtime. Hovering over it shows whose it is. Shown with what paying it would cost at the overtime pay rate in the settings and, for the selling departments, the Units its billable share delivered and what they sell for.
 - **People outside the hub:** outsourced engineers and the like can be added under People. They count in costs and capacity but have no time logged. People in the hub take their job title from their employee details.
 
-**Setting it up:** run every line of `schema-087.sql` and then `schema-088.sql` in the D1 console. Then, in the tile's settings, add the people who should have access, check the general figures, margins and rewards values for each country, and add each department's expenses. Then enter each person's pay and time split under People. Anyone without a salary is listed but not counted until one is entered.
+**Setting it up:** run every line of `schema-087.sql`, then `schema-088.sql`, then `schema-089.sql` in the D1 console. Then, in the tile's settings, add the people who should have access, check the general figures, margins and rewards values for each country, and add each department's expenses. Then enter each person's pay and time split under People. Anyone without a salary is listed but not counted until one is entered.
 
 ## Part 21: Sales (prospects and quotes)
 

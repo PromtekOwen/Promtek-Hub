@@ -1677,11 +1677,13 @@ function personEditHtml() {
       ${sec('hours', 'Working hours', `
       <div class="row" style="margin-top:.75rem">
         <label>Contracted hours a week <input data-person="weeklyHours" type="number" min="0.25" max="100" step="0.25" value="${p.weeklyHours ?? ''}" placeholder="37.5"></label>
+        <label>Holiday days a year <input data-person="holidayDays" type="number" min="0" max="100" step="0.5" value="${p.holidayDays ?? ''}"></label>
       </div>
       <p class="muted" style="margin:.75rem 0 .35rem">Days they work</p>
       <div class="chips">${[['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['7', 'Sun']].map(([d, l]) =>
         `<button class="chip${String(p.workDays || '12345').includes(d) ? ' on' : ''}" data-person-day="${d}" aria-pressed="${String(p.workDays || '12345').includes(d)}">${l}</button>`).join('')}</div>
-      <p class="muted">Leave the hours empty for the usual 37.5 a week (${personWeekLabel(p)} as saved). They can fall however suits across the days ticked. The days set which days show on their home screen week and in My time; Capacity uses the weekly hours, and Condor planning keeps its own hours for their Condor Dev work. Time over the weekly hours earns 1.5x XP.</p>`)}
+      <p class="muted">Leave the hours empty for the usual 37.5 a week (${personWeekLabel(p)} as saved). They can fall however suits across the days ticked. The days set which days show on their home screen week and in My time; Capacity uses the weekly hours, and Condor planning keeps its own hours for their Condor Dev work. Time over the weekly hours earns 1.5x XP.</p>
+      <p class="muted">Holiday days are their yearly allowance, not counting bank holidays, from 1 January to 31 December, and pro rata in the year they start. Holiday logged beyond it is taken as time off in lieu. Leave it empty and holiday is never treated that way.</p>`)}
 
       ${sec('xp', 'XP and ELO', `
       <div class="row" style="margin-top:.75rem">
@@ -5647,6 +5649,14 @@ function timeRecheckHtml(r) {
     </div>`;
 }
 
+// This calendar year's holiday against the allowance in their employee details.
+function holidayLine(t) {
+  const h = t.holiday;
+  if (!h || !(h.usedSeconds > 0 || h.allowanceSeconds)) return '';
+  const days = (s) => `${(Math.round((s / t.dailySeconds) * 10) / 10).toLocaleString('en-GB')} day${Math.round((s / t.dailySeconds) * 10) === 10 ? '' : 's'}`;
+  return `<br>Holiday in ${h.year}: ${days(h.usedSeconds)}${h.allowanceSeconds ? ` of ${days(h.allowanceSeconds)}` : ''}${h.overSeconds ? `, ${duration(h.overSeconds)} over and taken as TOIL` : ''}`;
+}
+
 function toilCardHtml(t) {
   if (!t || !t.linked) return '';
   const tone = t.seconds > 0 ? ' up' : t.seconds < 0 ? ' down' : '';
@@ -5660,11 +5670,12 @@ function toilCardHtml(t) {
       <div class="toil-head">
         <div><p class="muted" style="margin:0">Overtime balance</p>
           <p class="toil-total${tone}">${signedDuration(t.seconds)}</p></div>
-        <p class="muted toil-since">Since ${longDate(t.start)}${t.toilSeconds ? `<br>${duration(t.toilSeconds)} taken as TOIL` : ''}${t.adjustedSeconds ? `<br>${signedDuration(t.adjustedSeconds)} adjusted by an admin` : ''}</p>
+        <p class="muted toil-since">Since ${longDate(t.start)}${t.toilSeconds ? `<br>${duration(t.toilSeconds)} taken as TOIL` : ''}${t.adjustedSeconds ? `<br>${signedDuration(t.adjustedSeconds)} adjusted by an admin` : ''}${holidayLine(t)}</p>
       </div>
       <details class="toil-more"${toilOpen ? ' open' : ''} data-toil-more>
         <summary>How it's worked out</summary>
         <p class="help">Time over your ${duration(t.weekSeconds)} a week adds to it. A working day with less than ${duration(t.dailySeconds)} logged takes the difference off, as does time logged to ${esc(t.toilKey)} (time off in lieu). Lunch and breaks (${esc(t.lunchKey || 'PMB-1')}) don't count. Today only counts once it's past ${duration(t.dailySeconds)}. It runs from when you started logging your time regularly; a working day since then with nothing logged takes the whole day off.</p>
+        <p class="help">Holiday (${esc(t.holiday?.holidayKey || 'PMB-2')}) counts as a normal day, up to ${duration(t.dailySeconds)}, and anything else you work that day is overtime. Once this year's holiday is used up, any more logged to holiday is taken as TOIL. Bank holidays are days off like weekends: holiday logged on them doesn't count, and any work is overtime.</p>
         ${weeks ? `<div class="table-wrap"><table><thead><tr><th>Week of</th><th class="num">Logged</th><th class="num">TOIL</th><th class="num">Change</th></tr></thead><tbody>${weeks}</tbody></table></div>` : ''}
         ${adjustments ? `<p class="muted" style="margin:.75rem 0 .25rem">Adjustments</p><ul class="toil-adj">${adjustments}</ul>` : ''}
       </details>

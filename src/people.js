@@ -53,6 +53,14 @@ async function saveBirthday(env, accountId, person) {
   await env.DB.prepare("DELETE FROM sync_state WHERE key = 'memo:birthdays'").run().catch(() => null);
 }
 
+// Holiday days a year (bank holidays not included). Kept apart so saving works before schema-089 adds the column.
+async function saveHolidays(env, accountId, person) {
+  if (person.holidayDays === undefined) return;
+  const v = person.holidayDays === '' || person.holidayDays === null ? null : Number(person.holidayDays);
+  if (v !== null && (!Number.isFinite(v) || v < 0 || v > 100)) throw new Error('Holiday days should be between 0 and 100 a year.');
+  await env.DB.prepare('UPDATE employees SET holiday_days = ? WHERE account_id = ?').bind(v, accountId).run().catch(() => null);
+}
+
 // Hours a week, if not the usual 37.5, and the days they work (1 Monday to 7 Sunday), if not Monday to Friday.
 function hoursOf(value) {
   if (value === '' || value === null || value === undefined) return null;
@@ -110,6 +118,7 @@ export async function listPeople(env, { includeInactive = true } = {}) {
         startDate: e.start_date || '',
         birthday: e.birthday || '',
         weeklyHours: e.weekly_hours ?? null,
+        holidayDays: e.holiday_days ?? null,
         chart: {
           level: e.chart_level || null, group: e.chart_group || null, covers: listOf(e.chart_covers),
           ceremonial: Boolean(e.chart_ceremonial), sa: Boolean(e.chart_sa), roles: listOf(e.chart_roles),
@@ -145,6 +154,7 @@ export async function listPeople(env, { includeInactive = true } = {}) {
 export async function savePerson(env, person) {
   const name = clean(person.name, 120);
   if (person.birthdayMonth !== undefined || person.birthdayDay !== undefined) birthdayOf(person.birthdayMonth, person.birthdayDay);
+  if (person.holidayDays !== undefined && person.holidayDays !== '' && person.holidayDays !== null && !(Number(person.holidayDays) >= 0 && Number(person.holidayDays) <= 100)) throw new Error('Holiday days should be between 0 and 100 a year.');
   if (!name) throw new Error('A name is needed.');
   // Checked before anything is saved, so a mistake here saves nothing.
   const hours = person.weeklyHours !== undefined || person.workDays !== undefined
@@ -175,6 +185,7 @@ export async function savePerson(env, person) {
       Number(person.xpRate) || DEFAULT_XP_RATE, Number(person.elo) || null, icons,
       cleanAvatar(person.avatar), clean(person.notes, 500), startDateOf(person.startDate), now).run();
     await saveBirthday(env, accountId, person);
+    await saveHolidays(env, accountId, person);
     await saveHours(env, accountId, hours);
     await saveChart(env, accountId, chart);
     await forgetAnniversaries(env);
@@ -191,6 +202,7 @@ export async function savePerson(env, person) {
     Number(person.xpRate) || DEFAULT_XP_RATE,
     icons, cleanAvatar(person.avatar), clean(person.notes, 500), startDateOf(person.startDate), person.active === false ? 0 : 1, now, accountId).run();
   await saveBirthday(env, accountId, person);
+  await saveHolidays(env, accountId, person);
   await saveHours(env, accountId, hours);
   await saveChart(env, accountId, chart);
   await forgetAnniversaries(env);

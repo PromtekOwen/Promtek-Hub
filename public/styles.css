@@ -3197,3 +3197,5 @@ p .cust-shield { width: 18px; height: 18px; }
 .pf-col:hover span, .pf-col:focus span { background: var(--blue-deep); }
 .pf-checks { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: .1rem; padding-bottom: .4rem; }
 .pf-checks .pf-check { padding-bottom: 0; }
+.pf-stat[data-tip] { cursor: help; outline: none; }
+.pf-stat[data-tip]:hover, .pf-stat[data-tip]:focus { box-shadow: inset 0 0 0 2px var(--brand-hover); }

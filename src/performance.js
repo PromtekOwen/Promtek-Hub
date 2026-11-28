@@ -241,6 +241,9 @@ export async function model(env, country, { settings = null } = {}) {
       included: saved ? Boolean(saved.included) : true, notes: saved?.notes || '',
       saved: Boolean(saved), updated_at: saved?.updated_at || null, updated_by: saved?.updated_by || null };
     for (const k of PERSON_FIELDS) p[k] = saved ? saved[k] : null;
+    // Holidays live in the employee details, shared with the overtime balance.
+    if (!external) p.holidays = emp.holiday_days ?? null;
+    p.emp = external ? null : emp;
     Object.assign(p, personFigures(p, s));
     p.counted = p.included && p.cost > 0;
     people.push(p);
@@ -417,7 +420,7 @@ async function projectRegionsMap(env) {
 async function loggedTime(env, from, to) {
   const lunch = (await (await import('./specialitems.js')).lunchIssueId(env).catch(() => null)) || '';
   const { results } = await env.DB.prepare(
-    `SELECT l.account_id, substr(l.work_date, 1, 7) AS month, UPPER(substr(j.issue_key, 1, instr(j.issue_key, '-') - 1)) AS project, SUM(l.seconds) AS s, SUM(COALESCE(l.overtime_seconds, 0)) AS ot
+    `SELECT l.account_id, substr(l.work_date, 1, 7) AS month, UPPER(substr(j.issue_key, 1, instr(j.issue_key, '-') - 1)) AS project, SUM(l.seconds) AS s
        FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
       WHERE l.work_date >= ? AND l.work_date <= ? AND l.issue_id != ?
       GROUP BY l.account_id, month, project`
@@ -482,6 +485,59 @@ async function orderSizes(env, country, since) {
   return { all: avg(results), service: avg(results.filter((r) => r.division_jira === 'ServiceTeam')), projecting: avg(results.filter((r) => r.division_jira !== 'ServiceTeam')), count: results.length };
 }
 
+// ---------- unpaid overtime ----------
+
+// The Sunday that ended the last full week, so the figure moves once a week and the
+// current week's time, still being logged, doesn't count.
+export function lastSunday(today) {
+  const dow = new Date(`${today}T12:00:00Z`).getUTCDay();
+  return shiftDays(today, -(dow === 0 ? 7 : dow));
+}
+
+// Everyone's overtime balance, the same one shown on their time logs, as it stood at the end of
+// last week. Only a balance above zero is unpaid overtime; someone ticked as paid for overtime
+// isn't counted. Its worth: what paying it would cost, and, for the selling departments, what the
+// billable share of it (their billable share of time logged recently) sells for in Units.
+async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }) {
+  const s = m.settings;
+  const asAt = lastSunday(m.today);
+  const T = await import('./toil.js');
+  const [toilId, lunchId, holidayId] = await Promise.all([T.toilIssueId(env).catch(() => null), (await import('./specialitems.js')).lunchIssueId(env).catch(() => null), T.holidayIssueId(env).catch(() => null)]);
+  const priceOf = new Map((m.departments || []).map((d) => [d.id, d.pricePerUnit || 0]));
+  const people = new Map();
+  for (const p of m.people) {
+    if (p.external || !p.included || !p.emp) continue;
+    let b;
+    try { b = await T.balanceFor(env, p.emp, { today: asAt, toilId, lunchId, holidayId }); } catch { continue; }
+    if (!b) continue;
+    // Adjustments dated after the Sunday wait for the next week.
+    const later = (b.adjustments || []).filter((a) => a.counted && a.date > asAt).reduce((t, a) => t + a.seconds, 0);
+    const hours = (b.seconds - later) / 3600;
+    const pm = personMonths.get(p.account_id) || {};
+    const billable = sum(periodMonths.map((mo) => pm[mo]?.billable || 0));
+    const internal = sum(periodMonths.map((mo) => pm[mo]?.internal || 0));
+    const share = billable + internal ? billable / (billable + internal) : 0;
+    const unpaid = p.paidOvertime ? 0 : Math.max(0, hours);
+    const hourly = p.workingHours ? p.cost / p.workingHours : 0;
+    const units = p.sellable && p.velocity ? (unpaid * share * p.velocity) / s.unitHours : 0;
+    const row = { name: p.name, department: p.department, balance: hours, unpaid, paid: p.paidOvertime, billableShare: share, units,
+      value: units * (priceOf.get(p.department) || 0), cost: unpaid * hourly * s.overtimePayRate, asAt };
+    if (weeks) {
+      // Each week's change and the balance at its end, newest first.
+      let end = hours;
+      row.weeks = (b.weeks || []).slice(0, 12).map((w) => { const out = { monday: w.monday, change: w.change / 3600, balance: end }; end -= w.change / 3600; return out; });
+      row.holiday = { ...b.holiday, dailySeconds: b.dailySeconds };
+    }
+    people.set(p.account_id, row);
+  }
+  const forDept = (id) => {
+    const list = [...people.values()].filter((r) => (id ? r.department === id : true));
+    return { asAt, hours: sum(list.map((r) => r.unpaid)), units: sum(list.map((r) => r.units)), value: sum(list.map((r) => r.value)), cost: sum(list.map((r) => r.cost)),
+      people: list.filter((r) => r.unpaid > 0 || r.balance < 0).map((r) => ({ name: r.name, hours: r.paid ? 0 : r.balance, paid: r.paid })).sort((a, b) => b.hours - a.hours) };
+  };
+  return { people, forDept, asAt };
+}
+
 // ---------- scores ----------
 
 export function scoreOf(kpi, value, thresholds = {}) {
@@ -517,7 +573,7 @@ export async function overview(env, viewer, { country, months } = {}) {
   const logs = await loggedTime(env, from, to);
   const byPerson = new Map(m.people.map((p) => [p.account_id, p]));
   // Per department per month: billable and internal hours, and Units delivered at the Velocity of the time.
-  const blank = () => ({ billable: 0, internal: 0, units: 0, ot: 0, otBillable: 0, otUnits: 0, otCost: 0, otValue: 0 });
+  const blank = () => ({ billable: 0, internal: 0, units: 0 });
   const series = Object.fromEntries(DEPT_IDS.map((id) => [id, Object.fromEntries(chartMonths.map((mo) => [mo, blank()]))]));
   const personMonths = new Map();
   const priceOf = new Map(m.departments.map((d) => [d.id, d.pricePerUnit || 0]));
@@ -533,19 +589,10 @@ export async function overview(env, viewer, { country, months } = {}) {
     const billable = billableProject(r.project, regions, p.department);
     if (billable) both((c) => { c.billable += h; c.units += (h * v) / s.unitHours; });
     else both((c) => { c.internal += h; });
-    // Overtime nobody is paid for: what paying it would cost, and what the billable part sells for.
-    const ot = (r.ot || 0) / 3600;
-    if (ot > 0 && !p.paidOvertime) {
-      const hourly = p.workingHours ? p.cost / p.workingHours : 0;
-      both((c) => {
-        c.ot += ot; c.otCost += ot * hourly * s.overtimePayRate;
-        if (billable) { const u = (ot * v) / s.unitHours; c.otBillable += ot; c.otUnits += u; c.otValue += u * (priceOf.get(p.department) || 0); }
-      });
-    }
     personMonths.set(p.account_id, pm);
   }
-  const overtimeIn = (cells) => ({ hours: sum(cells.map((c) => c.ot)), billableHours: sum(cells.map((c) => c.otBillable)), units: sum(cells.map((c) => c.otUnits)),
-    cost: sum(cells.map((c) => c.otCost)), value: sum(cells.map((c) => c.otValue)) });
+  // Unpaid overtime: everyone's overtime balance as it stood at the end of last week.
+  const ot = await overtimeFor(env, m, { personMonths, periodMonths });
   const rev = await revenueByMonth(env, country);
   const revOf = (dept, mo) => rev.months.find((x) => x.month === mo)?.[dept] ?? null;
   const inPeriod = (fn) => sum(periodMonths.map(fn));
@@ -580,7 +627,7 @@ export async function overview(env, viewer, { country, months } = {}) {
     const hasRevenue = d.sellable && periodMonths.some((mo) => revOf(d.id, mo) != null);
     const periodCost = (d.fullCost + (d.sellable ? d.directCosts : 0)) * share;
     const fig = {
-      overtime: overtimeIn(periodMonths.map((mo) => ser[mo]).filter(Boolean)),
+      overtime: ot.forDept(d.id),
       months: span, billableHours: billable, internalHours: inPeriod((mo) => ser[mo]?.internal || 0), availableHours: available, unitsDelivered: delivered,
       revenue: hasRevenue ? revenue : null, periodCost, profit: hasRevenue ? revenue - periodCost : null,
       revenuePerHead: hasRevenue && d.counted ? (revenue / span) * 12 / d.counted : null,
@@ -621,7 +668,7 @@ export async function overview(env, viewer, { country, months } = {}) {
       score: scoreOf(k, vals[k], s.thresholds), weight: s.weights[d.id][k], bad: (s.thresholds[k] || KPIS[k]).bad, good: (s.thresholds[k] || KPIS[k]).good }));
     d.score = weighted(d.kpis);
     d.figures = fig;
-    d.series = chartMonths.map((mo) => ({ month: mo, billable: ser[mo].billable, internal: ser[mo].internal, units: ser[mo].units, overtime: ser[mo].ot, revenue: d.sellable ? revOf(d.id, mo) : null }));
+    d.series = chartMonths.map((mo) => ({ month: mo, billable: ser[mo].billable, internal: ser[mo].internal, units: ser[mo].units, revenue: d.sellable ? revOf(d.id, mo) : null }));
   }
   const ow = m.departments.map((d) => ({ score: d.score, weight: d.settings.overallWeight }));
   const overall = { score: weighted(ow), revenue: revenueKnown ? revenueAll : null, cost: sum(m.departments.map((d) => (d.sellable ? d.fullCost - d.fundShare + d.directCosts : 0))) * share,
@@ -638,8 +685,8 @@ export async function overview(env, viewer, { country, months } = {}) {
     revenueSource: rev.manual.length ? 'wip+manual' : 'wip',
     missing: m.people.filter((p) => p.included && !p.counted).length,
     personMonths: Object.fromEntries(personMonths),
-    overtime: overtimeIn(DEPT_IDS.flatMap((id) => periodMonths.map((mo) => series[id][mo]).filter(Boolean))),
-    personPeriod: Object.fromEntries([...personMonths].map(([id, pm]) => [id, overtimeIn(periodMonths.map((mo) => pm[mo]).filter(Boolean))])),
+    overtime: ot.forDept(null),
+    personOvertime: Object.fromEntries(ot.people),
   };
 }
 
@@ -654,7 +701,7 @@ export async function people(env, viewer, { country } = {}) {
   const { results: others } = await env.DB.prepare('SELECT account_id, country FROM perf_people').all();
   return {
     country, symbol: COUNTRIES[country].symbol, settings: m.settings, departments: DEPARTMENTS, expenseCategories: EXPENSE_CATEGORIES,
-    people: m.people.map((p) => ({ ...p, velocityHistory: p.velocityHistory.slice(-12) })),
+    people: m.people.map((p) => ({ ...p, emp: undefined, velocityHistory: p.velocityHistory.slice(-12) })),
     deptPrices: Object.fromEntries(m.departments.map((d) => [d.id, { costPerUnit: d.costPerUnit ?? null, pricePerUnit: d.pricePerUnit ?? null, avgCost: d.avgCost }])),
     elsewhere: others.filter((o) => o.country && o.country !== country).length,
   };
@@ -669,21 +716,18 @@ export async function personDetail(env, viewer, { id, country } = {}) {
   const regions = await projectRegionsMap(env);
   const logs = (await loggedTime(env, from, m.today)).filter((r) => r.account_id === id);
   price(m, (await fund(env, m)).cashForPrice);
-  const unitPrice = m.departments.find((d) => d.id === p.department)?.pricePerUnit || 0;
-  const hourly = p.workingHours ? p.cost / p.workingHours : 0;
   const months = Array.from({ length: 12 }, (_, i) => shiftMonth(thisMonth(), -(11 - i))).map((mo) => {
     const mine = logs.filter((r) => r.month === mo);
     const billable = sum(mine.filter((r) => billableProject(r.project, regions, p.department)).map((r) => r.s / 3600));
     const internal = sum(mine.filter((r) => !billableProject(r.project, regions, p.department)).map((r) => r.s / 3600));
     const v = velocityOn(p.velocityHistory, `${mo}-15`) ?? p.velocity ?? 0;
-    const ot = p.paidOvertime ? 0 : sum(mine.map((r) => (r.ot || 0) / 3600));
-    const otBillable = p.paidOvertime ? 0 : sum(mine.filter((r) => billableProject(r.project, regions, p.department)).map((r) => (r.ot || 0) / 3600));
-    const otUnits = (otBillable * v) / m.settings.unitHours;
-    return { month: mo, billable, internal, units: (billable * v) / m.settings.unitHours, expected: p.capacity.units / 12,
-      ot, otBillable, otUnits, otCost: ot * hourly * m.settings.overtimePayRate, otValue: otUnits * unitPrice };
+    return { month: mo, billable, internal, units: (billable * v) / m.settings.unitHours, expected: p.capacity.units / 12 };
   });
   const { results: log } = await env.DB.prepare("SELECT at, actor_name, action, changes FROM audit_log WHERE area = 'Performance' AND subject_type = 'person' AND subject_id = ? ORDER BY id DESC LIMIT 20").bind(id).all();
-  return { person: p, months, log: log.map((r) => ({ ...r, changes: JSON.parse(r.changes || '[]') })) };
+  // Their overtime balance week by week, and what it's worth, as at the end of last week.
+  const pm = new Map([[p.account_id, Object.fromEntries(months.map((x) => [x.month, x]))]]);
+  const ot = await overtimeFor(env, { ...m, people: [p] }, { personMonths: pm, periodMonths: months.slice(-4, -1).map((x) => x.month), weeks: true });
+  return { person: { ...p, emp: undefined }, months, overtime: ot.people.get(p.account_id) || null, log: log.map((r) => ({ ...r, changes: JSON.parse(r.changes || '[]') })) };
 }
 
 export async function savePerson(env, viewer, body) {
@@ -711,6 +755,9 @@ export async function savePerson(env, viewer, body) {
   const changes = cols.filter((c) => String(before?.[c] ?? '') !== String(row[c] ?? ''))
     .map((c) => (money.has(c) ? { label: LABELS[c] || c, before: before?.[c] == null ? '' : 'set', after: row[c] == null ? '' : 'changed' } : { label: LABELS[c] || c, before: before?.[c] ?? '', after: row[c] ?? '' }));
   if (changes.length) await Audit.record(env, viewer, { area: 'Performance', action: before ? 'Person changed' : 'Person added', subjectType: 'person', subjectId: id, label: emp.name, changes });
+  if (!id.startsWith('ext-') && 'holidays' in body) {
+    await env.DB.prepare('UPDATE employees SET holiday_days = ? WHERE account_id = ?').bind(row.holidays, id).run().catch(() => null);
+  }
   await recordVelocities(env, row.country);
   if (before?.country && before.country !== row.country) await recordVelocities(env, before.country);
   return { ok: true };
