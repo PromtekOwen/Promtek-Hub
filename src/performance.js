@@ -1,0 +1,776 @@
+// Performance: what each person costs, what their time is worth in Units, what the
+// departments need to charge, and how each part of the business is doing.
+//
+// A Unit is a standard 7.5-hour block of engineering, adjusted by who does it: someone
+// whose loaded cost is above their department's average gets through more in an hour,
+// so each of their hours counts for more than one standard hour.
+//   Velocity = own loaded cost ÷ department average loaded cost
+//   Units    = hours × Velocity ÷ hours per Unit
+// Sales and Operations sell nothing themselves, so their costs (and the XP rewards fund)
+// are spread over Projecting, Service and Condor by billable hours.
+import { canTile, countryOf, loadAccessConfig, saveAccessConfig, TILES } from './permissions.js';
+import * as Audit from './audit.js';
+import { REWARDS, priceFor } from './shop.js';
+import { levelFromXp } from './progression.js';
+import { londonDate } from './sync.js';
+import { historyRows, thisMonth, shiftMonth } from './wip.js';
+
+export const DEPARTMENTS = [
+  { id: 'projecting', name: 'Projecting', sellable: true },
+  { id: 'service', name: 'Service', sellable: true },
+  { id: 'condor', name: 'Condor', sellable: true },
+  { id: 'operations', name: 'Operations', sellable: false },
+  { id: 'sales', name: 'Sales', sellable: false },
+];
+const DEPT_IDS = DEPARTMENTS.map((d) => d.id);
+const SELLABLE = DEPARTMENTS.filter((d) => d.sellable).map((d) => d.id);
+export const COUNTRIES = { uk: { name: 'UK', symbol: '£', currency: 'GBP' }, sa: { name: 'Africa', symbol: 'R', currency: 'ZAR' } };
+const EXPENSE_CATEGORIES = ['Direct (hardware and licences)', 'Vehicles', 'Travel', 'Premises', 'Software', 'R&D', 'Marketing', 'Other'];
+const DIRECT = EXPENSE_CATEGORIES[0];
+
+// Hours off for each time reward, and how often a money reward can be taken in a year.
+const TIME_OFF_HOURS = { 'early-friday': 3.5, 'half-day': 3.75, 'extra-day': 7.5, 'extra-two-days': 15, 'extra-week': 37.5, sabbatical: 150 };
+const PER_YEAR = { 'cash-100': 6, 'cash-500': 2, 'home-office': 1, 'pay-review': 1, 'cash-1000': 1, 'senior-band': 1, 'cash-5000': 1, equity: 0.5, legend: 0.2 };
+const GBP_VALUES = { 'cash-100': 100, 'cash-500': 500, 'home-office': 750, 'pay-review': 0, 'cash-1000': 1000, 'senior-band': 0, 'cash-5000': 5000, equity: 0, legend: 10000 };
+
+// How each measure is scored: a straight line from "bad" (0) to "good" (100).
+export const KPIS = {
+  utilisation: { name: 'Utilisation', format: 'pct', bad: 0.5, good: 0.85, about: 'Billable hours logged ÷ billable hours available' },
+  realisation: { name: 'Realisation', format: 'pct', bad: 0.6, good: 1, about: 'Revenue earned ÷ (Units delivered × quote price per Unit)' },
+  quoteAccuracy: { name: 'Quote accuracy', format: 'pct', bad: 0.3, good: 0.8, about: 'Finished categories that came in within 20% of their estimate' },
+  grossMargin: { name: 'Gross margin', format: 'pct', bad: 0.1, good: 0.5, about: '(Revenue − direct costs − the department\'s people) ÷ revenue' },
+  costRecovery: { name: 'Cost recovery', format: 'x', bad: 0.8, good: 1.2, about: 'Revenue ÷ full cost, including its share of Sales, Operations and the rewards fund' },
+  winRate: { name: 'Win rate', format: 'pct', bad: 0.15, good: 0.45, about: 'Quotes won ÷ quotes decided, over the last 12 months' },
+  orderCover: { name: 'Order book cover', format: 'months', bad: 1, good: 6, about: 'Work won but not yet done ÷ average monthly revenue' },
+  revenueVsTarget: { name: 'Revenue against target', format: 'pct', bad: 0.6, good: 1, about: 'Revenue earned ÷ the revenue target for the same months' },
+  debtorDays: { name: 'Debtor days', format: 'days', bad: 75, good: 30, about: 'Invoiced and not yet paid ÷ average daily invoicing' },
+  labourCost: { name: 'Labour cost', format: 'pct', bad: 0.8, good: 0.5, about: 'Cost of all staff ÷ revenue' },
+  overheadShare: { name: 'Overheads', format: 'pct', bad: 0.35, good: 0.12, about: 'Sales, Operations and shared expenses ÷ revenue' },
+};
+const DEFAULT_WEIGHTS = {
+  projecting: { utilisation: 25, realisation: 20, quoteAccuracy: 15, grossMargin: 20, costRecovery: 20 },
+  service: { utilisation: 30, realisation: 20, grossMargin: 25, costRecovery: 25 },
+  condor: { utilisation: 25, quoteAccuracy: 15, grossMargin: 30, costRecovery: 30 },
+  sales: { winRate: 35, orderCover: 35, revenueVsTarget: 30 },
+  operations: { debtorDays: 40, labourCost: 30, overheadShare: 30 },
+};
+
+function defaults(country) {
+  const sa = country === 'sa';
+  const rate = 23;
+  const round = (v) => Math.round(v / 100) * 100;
+  return {
+    unitHours: 7.5, siteDayHours: 12, tokenHours: 4, workDays: 260,
+    holidays: sa ? 15 : 25, statHolidays: sa ? 12 : 8,
+    departments: Object.fromEntries(DEPT_IDS.map((id) => [id, { margin: 0.69, siteMargin: 0.5, revenueTarget: null, plannedUtilisation: 0.75, overallWeight: 1 }])),
+    weights: JSON.parse(JSON.stringify(DEFAULT_WEIGHTS)),
+    thresholds: {},
+    fund: {
+      basis: 'yearly', inPrice: true, growth: 1, maxTimeOffDays: 25,
+      values: Object.fromEntries(Object.entries(GBP_VALUES).map(([k, v]) => [k, sa ? round(v * rate) : v])),
+    },
+  };
+}
+
+const refuse = (message, status = 400) => Object.assign(new Error(message), { status });
+const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+const pos = (v) => { const n = num(v); return n == null ? null : Math.max(0, n); };
+const countryArg = (c) => (c in COUNTRIES ? c : 'uk');
+const sum = (xs) => xs.reduce((t, x) => t + (x || 0), 0);
+const div = (a, b) => (b ? a / b : null);
+const nowIso = () => new Date().toISOString();
+
+export function mustSee(viewer) {
+  if (!canTile(viewer, 'performance')) throw refuse('Performance isn\'t open to you.', 403);
+}
+
+// ---------- settings ----------
+
+function merge(base, over) {
+  if (!over || typeof over !== 'object' || Array.isArray(over)) return over === undefined ? base : over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = base && typeof base[k] === 'object' && base[k] !== null && !Array.isArray(base[k]) ? merge(base[k], v) : v;
+  return out;
+}
+
+export async function loadSettings(env, country) {
+  const row = await env.DB.prepare('SELECT data FROM perf_settings WHERE country = ?').bind(country).first().catch(() => null);
+  let saved = {};
+  try { saved = row ? JSON.parse(row.data) : {}; } catch { saved = {}; }
+  return merge(defaults(country), saved);
+}
+
+// Only the parts that can be changed, each checked.
+function cleanSettings(body, country) {
+  const d = defaults(country);
+  const out = {};
+  const range = (v, lo, hi, fallback) => { const n = num(v); return n == null ? fallback : Math.min(hi, Math.max(lo, n)); };
+  out.unitHours = range(body.unitHours, 1, 24, d.unitHours);
+  out.siteDayHours = range(body.siteDayHours, 1, 24, d.siteDayHours);
+  out.tokenHours = range(body.tokenHours, 0.5, 24, d.tokenHours);
+  out.workDays = range(body.workDays, 100, 366, d.workDays);
+  out.holidays = range(body.holidays, 0, 100, d.holidays);
+  out.statHolidays = range(body.statHolidays, 0, 50, d.statHolidays);
+  out.departments = {};
+  for (const id of DEPT_IDS) {
+    const b = body.departments?.[id] || {}, dd = d.departments[id];
+    out.departments[id] = {
+      margin: range(b.margin, 0, 0.95, dd.margin), siteMargin: range(b.siteMargin, 0, 0.95, dd.siteMargin),
+      revenueTarget: pos(b.revenueTarget), plannedUtilisation: range(b.plannedUtilisation, 0.05, 1, dd.plannedUtilisation),
+      overallWeight: range(b.overallWeight, 0, 100, dd.overallWeight),
+    };
+  }
+  out.weights = {};
+  for (const id of DEPT_IDS) {
+    out.weights[id] = {};
+    for (const k of Object.keys(d.weights[id])) out.weights[id][k] = range(body.weights?.[id]?.[k], 0, 100, d.weights[id][k]);
+  }
+  out.thresholds = {};
+  for (const k of Object.keys(KPIS)) {
+    const t = body.thresholds?.[k];
+    if (t && num(t.bad) != null && num(t.good) != null && num(t.bad) !== num(t.good)) out.thresholds[k] = { bad: num(t.bad), good: num(t.good) };
+  }
+  const f = body.fund || {};
+  out.fund = {
+    basis: ['yearly', 'now', 'none'].includes(f.basis) ? f.basis : d.fund.basis,
+    inPrice: f.inPrice === undefined ? d.fund.inPrice : Boolean(f.inPrice),
+    growth: range(f.growth, 0, 5, d.fund.growth),
+    maxTimeOffDays: range(f.maxTimeOffDays, 0, 100, d.fund.maxTimeOffDays),
+    values: Object.fromEntries(Object.keys(d.fund.values).map((k) => [k, range(f.values?.[k], 0, 10_000_000, d.fund.values[k])])),
+  };
+  return out;
+}
+
+export async function saveSettings(env, viewer, body) {
+  mustSee(viewer);
+  const country = countryArg(body.country);
+  const before = await loadSettings(env, country);
+  const data = cleanSettings(body.settings || {}, country);
+  await env.DB.prepare(`INSERT INTO perf_settings (country, data, updated_at, updated_by) VALUES (?, ?, ?, ?)
+    ON CONFLICT(country) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+    .bind(country, JSON.stringify(data), nowIso(), viewer.email || null).run();
+  const changes = [];
+  const walk = (a, b, path) => {
+    if (a && typeof a === 'object' && b && typeof b === 'object') { for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk(a[k], b[k], path ? `${path} ${k}` : k); return; }
+    if (JSON.stringify(a) !== JSON.stringify(b)) changes.push({ label: path, before: a ?? '', after: b ?? '' });
+  };
+  walk(before, data, '');
+  await Audit.record(env, viewer, { area: 'Performance', action: 'Settings changed', subjectType: 'settings', subjectId: country, label: COUNTRIES[country].name, changes: changes.slice(0, 40) });
+  await recordVelocities(env, country);
+  return { ok: true, settings: data };
+}
+
+// ---------- people ----------
+
+const PERSON_FIELDS = ['salary', 'bonus', 'employer_tax', 'pension', 'training', 'other_cost', 'holidays', 'stat_holidays',
+  'prof_dev_h', 'mentoring_h', 'sales_support_h', 'testing_h', 'management_h', 'site_days', 'product_units'];
+const COST_FIELDS = ['salary', 'bonus', 'employer_tax', 'pension', 'training', 'other_cost'];
+const INTERNAL_FIELDS = ['prof_dev_h', 'mentoring_h', 'sales_support_h', 'testing_h', 'management_h'];
+
+export function guessDepartment(emp) {
+  const t = `${emp?.team || ''} ${emp?.teams || ''} ${emp?.department || ''}`.toLowerCase();
+  if (/condor/.test(t)) return 'condor';
+  if (/service/.test(t)) return 'service';
+  if (/project/.test(t)) return 'projecting';
+  if (/sales|marketing/.test(t)) return 'sales';
+  return 'operations';
+}
+
+async function peopleRows(env) {
+  const { results: emps } = await env.DB.prepare("SELECT * FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%' ORDER BY name").all();
+  const { results: saved } = await env.DB.prepare('SELECT * FROM perf_people').all();
+  const by = new Map(saved.map((p) => [p.account_id, p]));
+  return emps.map((e) => ({ emp: e, saved: by.get(e.account_id) || null }));
+}
+
+async function velocityHistory(env) {
+  const { results } = await env.DB.prepare('SELECT account_id, from_date, velocity FROM perf_velocity ORDER BY account_id, from_date').all();
+  const map = new Map();
+  for (const r of results) { if (!map.has(r.account_id)) map.set(r.account_id, []); map.get(r.account_id).push({ from: r.from_date, velocity: r.velocity }); }
+  return map;
+}
+// The Velocity in force on a day: the latest one recorded on or before it, or the earliest one there is.
+export function velocityOn(history, date) {
+  if (!history?.length) return null;
+  let v = history[0].velocity;
+  for (const h of history) { if (h.from <= date) v = h.velocity; else break; }
+  return v;
+}
+
+// Every figure for one person, from what has been entered and the settings.
+function personFigures(p, s) {
+  const cost = sum(COST_FIELDS.map((k) => p[k]));
+  const days = Math.max(0, s.workDays - (p.holidays ?? s.holidays) - (p.stat_holidays ?? s.statHolidays));
+  const workingHours = days * s.unitHours;
+  const internalHours = sum(INTERNAL_FIELDS.map((k) => p[k]));
+  const sellable = SELLABLE.includes(p.department);
+  const billableHours = sellable ? Math.max(0, workingHours - internalHours) : 0;
+  return { cost, days, workingHours, internalHours, billableHours, sellable };
+}
+
+// The model for one country: people, departments, costs, capacity and prices.
+export async function model(env, country, { settings = null } = {}) {
+  const s = settings || await loadSettings(env, country);
+  const rows = await peopleRows(env);
+  const vh = await velocityHistory(env);
+  const people = [];
+  for (const { emp, saved } of rows) {
+    const c = saved?.country || countryOf(emp);
+    if (c !== country) continue;
+    const p = { account_id: emp.account_id, name: emp.name, team: emp.team, email: emp.email, country: c,
+      department: DEPT_IDS.includes(saved?.department) ? saved.department : guessDepartment(emp),
+      role: saved?.role ?? emp.role_title ?? '', included: saved ? Boolean(saved.included) : true, notes: saved?.notes || '',
+      saved: Boolean(saved), updated_at: saved?.updated_at || null, updated_by: saved?.updated_by || null };
+    for (const k of PERSON_FIELDS) p[k] = saved ? saved[k] : null;
+    Object.assign(p, personFigures(p, s));
+    p.counted = p.included && p.cost > 0;
+    people.push(p);
+  }
+  // Velocity: own cost against the average of the counted people in the same sellable department.
+  const avgCost = {};
+  for (const id of DEPT_IDS) {
+    const list = people.filter((p) => p.counted && p.department === id && (!SELLABLE.includes(id) || p.billableHours > 0));
+    avgCost[id] = list.length ? sum(list.map((p) => p.cost)) / list.length : null;
+  }
+  const today = londonDate();
+  for (const p of people) {
+    p.velocityNow = p.counted && p.sellable && avgCost[p.department] ? p.cost / avgCost[p.department] : null;
+    p.velocityHistory = vh.get(p.account_id) || [];
+    p.velocity = p.velocityNow;
+    // Capacity, yearly and monthly. Product Units and site days come out of billable time first.
+    const v = p.velocity || 0;
+    const siteHours = (p.site_days || 0) * s.siteDayHours;
+    const productHours = v ? ((p.product_units || 0) * s.unitHours) / v : 0;
+    const rest = Math.max(0, p.billableHours - siteHours - productHours);
+    p.capacity = {
+      units: v ? (p.billableHours * v) / s.unitHours : 0,
+      engineeringUnits: v ? (rest * v) / s.unitHours : 0,
+      productUnits: p.product_units || 0,
+      siteDays: p.site_days || 0,
+      tokens: v ? (rest * v) / s.tokenHours : 0,
+      overbooked: p.billableHours > 0 && siteHours + productHours > p.billableHours,
+    };
+    p.costPerHour = div(p.cost, p.billableHours);
+    p.costPerUnit = div(p.cost, p.capacity.units);
+  }
+
+  // Expenses, by department; Sales and Operations go into the shared pool.
+  const { results: expenses } = await env.DB.prepare('SELECT * FROM perf_expenses WHERE country = ? ORDER BY department, name').bind(country).all();
+  const deptExp = (id, direct) => sum(expenses.filter((e) => e.department === id && (e.category === DIRECT) === direct).map((e) => e.annual));
+  const departments = DEPARTMENTS.map((d) => {
+    const mine = people.filter((p) => p.department === d.id);
+    const counted = mine.filter((p) => p.counted);
+    return {
+      id: d.id, name: d.name, sellable: d.sellable, settings: s.departments[d.id],
+      headcount: mine.length, counted: counted.length, missing: mine.filter((p) => p.included && !p.counted).length,
+      headcountCost: sum(counted.map((p) => p.cost)), directCosts: deptExp(d.id, true), overheads: deptExp(d.id, false),
+      billableHours: sum(counted.map((p) => p.billableHours)), avgCost: avgCost[d.id],
+      capacity: {
+        units: sum(counted.map((p) => p.capacity.units)), engineeringUnits: sum(counted.map((p) => p.capacity.engineeringUnits)),
+        productUnits: sum(counted.map((p) => p.capacity.productUnits)), siteDays: sum(counted.map((p) => p.capacity.siteDays)), tokens: sum(counted.map((p) => p.capacity.tokens)),
+      },
+    };
+  });
+  const shared = departments.filter((d) => !d.sellable);
+  const sharedCost = sum(shared.map((d) => d.headcountCost + d.overheads + d.directCosts));
+  const sellHours = sum(departments.filter((d) => d.sellable).map((d) => d.billableHours));
+  return { country, settings: s, people, departments, expenses, sharedCost, sellHours, today };
+}
+
+// Prices, once the rewards fund is known.
+function price(m, fundCash) {
+  const s = m.settings;
+  for (const d of m.departments) {
+    const share = d.sellable && m.sellHours ? d.billableHours / m.sellHours : 0;
+    d.sharedShare = m.sharedCost * share;
+    d.fundShare = s.fund.inPrice && s.fund.basis !== 'none' ? fundCash * share : 0;
+    d.ownCost = d.headcountCost + d.overheads;
+    d.fullCost = d.sellable ? d.ownCost + d.sharedShare + d.fundShare : d.ownCost + d.directCosts;
+    if (!d.sellable) continue;
+    const ds = d.settings;
+    d.costPerUnit = div(d.fullCost, d.capacity.units);
+    d.costPerHour = div(d.fullCost, d.billableHours);
+    d.pricePerUnit = d.costPerUnit == null ? null : d.costPerUnit / (1 - ds.margin);
+    d.costPerSiteDay = d.costPerHour == null ? null : d.costPerHour * s.siteDayHours;
+    d.pricePerSiteDay = d.costPerSiteDay == null ? null : d.costPerSiteDay / (1 - ds.siteMargin);
+    d.costPerToken = d.costPerUnit == null ? null : (d.costPerUnit * s.tokenHours) / s.unitHours;
+    d.pricePerToken = d.costPerToken == null ? null : d.costPerToken / (1 - ds.margin);
+    d.plannedUnits = d.capacity.units * ds.plannedUtilisation;
+    d.requiredPrice = ds.revenueTarget ? div(ds.revenueTarget, d.plannedUnits) : null;
+    d.breakEvenUnits = d.pricePerUnit ? (d.fullCost + d.directCosts) / d.pricePerUnit : null;
+    d.fundPerUnit = div(d.fundShare, d.capacity.units);
+  }
+}
+
+// ---------- the rewards fund ----------
+
+// The most someone could take of one kind of reward. Cash: the dearest one they're eligible
+// for each time. Time off: the most hours for their XP each time, up to the yearly limit.
+// Each is worked out on its own, so neither is held back by XP spent on the other.
+function bestSpend(xp, kind, values, { counts, maxTimeHours }) {
+  const left = { ...counts };
+  let hours = 0, cash = 0;
+  const picks = [];
+  for (let guard = 0; guard < 80; guard++) {
+    let best = null;
+    for (const r of REWARDS) {
+      const [id, name, , , , k] = r;
+      if (k !== kind || !(left[id] > 0)) continue;
+      const pr = priceFor(xp, r);
+      if (!pr.eligible || pr.xpCost <= 0 || pr.xpCost > xp) continue;
+      if (kind === 'time') {
+        const h = TIME_OFF_HOURS[id] || 0;
+        if (!h || hours + h > maxTimeHours) continue;
+        const per = h / pr.xpCost;
+        if (!best || per > best.rank) best = { id, name, cost: pr.xpCost, hours: h, money: 0, rank: per };
+      } else {
+        const money = (values[id] || 0) * Math.min(1, left[id]);
+        if (money <= 0) continue;
+        if (!best || money > best.rank) best = { id, name, cost: pr.xpCost, hours: 0, money, rank: money };
+      }
+    }
+    if (!best) break;
+    xp -= best.cost;
+    left[best.id] -= 1;
+    cash += best.money;
+    hours += best.hours;
+    const prev = picks.find((x) => x.id === best.id);
+    if (prev) prev.times += 1; else picks.push({ id: best.id, name: best.name, kind, times: 1 });
+  }
+  return { cash, hours, picks };
+}
+
+async function fund(env, m) {
+  const s = m.settings;
+  const since = shiftDays(m.today, -365);
+  const { results } = await env.DB.prepare(
+    'SELECT account_id, COALESCE(SUM(xp), 0) AS total, COALESCE(SUM(CASE WHEN work_date >= ? THEN xp ELSE 0 END), 0) AS year FROM xp_ledger GROUP BY account_id'
+  ).bind(since).all();
+  const xpBy = new Map(results.map((r) => [r.account_id, r]));
+  const { results: opening } = await env.DB.prepare('SELECT account_id, opening_xp FROM employees').all();
+  const openBy = new Map(opening.map((r) => [r.account_id, r.opening_xp || 0]));
+  const deptCost = new Map(m.departments.map((d) => [d.id, d.headcountCost && d.capacity.units ? d.headcountCost / d.capacity.units : null]));
+  const allCounts = (n) => Object.fromEntries(REWARDS.map(([id, , , , , kind]) => [id, kind === 'time' ? n : PER_YEAR[id] ?? 1]));
+  const once = Object.fromEntries(REWARDS.map(([id]) => [id, 1]));
+  const rows = [];
+  for (const p of m.people.filter((x) => x.included)) {
+    const x = xpBy.get(p.account_id);
+    const xpNow = (openBy.get(p.account_id) || 0) + (x?.total || 0);
+    const xpYear = (x?.year || 0) * s.fund.growth;
+    // Time off is valued at what the person's Units cost to provide, at their own Velocity.
+    const perUnit = deptCost.get(p.department) || p.costPerUnit || 0;
+    const unitValue = p.velocity ? (p.velocity / s.unitHours) * perUnit : div(p.cost, p.workingHours) || 0;
+    const lim = { maxTimeHours: s.fund.maxTimeOffDays * s.unitHours };
+    const spend = (xp, counts) => {
+      const c = bestSpend(xp, 'money', s.fund.values, { counts, ...lim });
+      const t = bestSpend(xp, 'time', s.fund.values, { counts, ...lim });
+      return { cash: c.cash, hours: t.hours, units: units(t.hours), unitValue: t.hours * unitValue, cashPicks: c.picks, timePicks: t.picks };
+    };
+    const units = (h) => (p.velocity ? (h * p.velocity) / s.unitHours : h / s.unitHours);
+    rows.push({ accountId: p.account_id, name: p.name, department: p.department, level: levelFromXp(xpNow), xpNow, xpYear: Math.round(xpYear),
+      now: spend(xpNow, once), year: spend(xpNow + xpYear, allCounts(40)) });
+  }
+  const tot = (k) => ({ cash: sum(rows.map((r) => r[k].cash)), hours: sum(rows.map((r) => r[k].hours)), units: sum(rows.map((r) => r[k].units)), unitValue: sum(rows.map((r) => r[k].unitValue)) });
+  const unpriced = REWARDS.filter(([id, , , , , kind]) => kind === 'money' && !s.fund.values[id]).map(([id, name]) => ({ id, name }));
+  const totals = { now: tot('now'), year: tot('year') };
+  const cashForPrice = s.fund.basis === 'now' ? totals.now.cash : s.fund.basis === 'yearly' ? totals.year.cash : 0;
+  return { basis: s.fund.basis, inPrice: s.fund.inPrice, totals, cashForPrice, unpriced, people: rows.sort((a, b) => b.year.cash + b.year.unitValue - (a.year.cash + a.year.unitValue)) };
+}
+
+function shiftDays(date, by) {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + by * 86_400_000).toISOString().slice(0, 10);
+}
+
+// ---------- what happened: time, revenue, quotes ----------
+
+const IMS_KEYS = ['GOALS', 'LEGAL', 'HEALTH', 'COMPLIANCE', 'FINANCE', 'INNOV', 'IS', 'MARKETING', 'SUGGEST', 'QA'];
+
+async function projectRegionsMap(env) {
+  try {
+    const { customerProjects } = await import('./jira.js');
+    const map = new Map((await customerProjects(env)).map((p) => [p.key.toUpperCase(), p.region]));
+    return map.size ? map : null;
+  } catch { return null; }
+}
+
+// Hours logged per person per month, split into billable (customer, service and Condor
+// development work) and internal.
+async function loggedTime(env, from, to) {
+  const lunch = (await (await import('./specialitems.js')).lunchIssueId(env).catch(() => null)) || '';
+  const { results } = await env.DB.prepare(
+    `SELECT l.account_id, substr(l.work_date, 1, 7) AS month, UPPER(substr(j.issue_key, 1, instr(j.issue_key, '-') - 1)) AS project, SUM(l.seconds) AS s
+       FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+      WHERE l.work_date >= ? AND l.work_date <= ? AND l.issue_id != ?
+      GROUP BY l.account_id, month, project`
+  ).bind(from, to, lunch).all();
+  return results;
+}
+
+function billableProject(project, regions, dept) {
+  if (!project) return false;
+  if (project === 'PSC') return true;
+  if (project === 'MES') return dept === 'condor';
+  if (IMS_KEYS.includes(project) || project === 'PROMTEKIT' || project === 'PMB' || project === 'ASSET') return false;
+  return regions ? regions.has(project) : true;
+}
+
+async function revenueByMonth(env, country) {
+  let rows = [];
+  try { rows = (await historyRows(env, country)).rows; } catch { rows = []; }
+  const { results: manual } = await env.DB.prepare('SELECT * FROM perf_revenue WHERE country = ? ORDER BY month').bind(country).all();
+  const months = new Map();
+  for (const r of rows) {
+    months.set(r.month, {
+      month: r.month, projecting: r.projectsValue ?? null, service: r.serviceValue ?? null, condor: null,
+      invoiced: r.endInvoiced != null && r.startInvoiced != null ? r.endInvoiced - r.startInvoiced : null,
+      awaiting: r.endAwaiting ?? null, orderBook: r.orderBook ?? null, wipValue: r.wipValue ?? null, fromWip: true,
+    });
+  }
+  for (const r of manual) {
+    const m = months.get(r.month) || { month: r.month, projecting: null, service: null, condor: null, invoiced: null, awaiting: null, orderBook: null, wipValue: null };
+    if (!m.manual) m.manual = {};
+    // Typed-in figures replace the WIP's for that department and month; more than one line adds up.
+    m.manual[r.department] = (m.manual[r.department] || 0) + r.amount;
+    months.set(r.month, m);
+  }
+  for (const m of months.values()) for (const [d, v] of Object.entries(m.manual || {})) m[d] = v;
+  return { months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)), manual };
+}
+
+async function quoteFigures(env, country, regions, since) {
+  const { results } = await env.DB.prepare("SELECT project_key, status, updated_at FROM quotes WHERE status IN ('won', 'accepted', 'lost') AND updated_at >= ?").bind(since).all();
+  const mine = results.filter((q) => (regions?.get(String(q.project_key).toUpperCase()) || 'uk') === country);
+  const won = mine.filter((q) => q.status !== 'lost').length;
+  return { won, lost: mine.length - won, winRate: mine.length >= 3 ? won / mine.length : null };
+}
+
+async function accuracy(env, country, regions, since) {
+  const out = {};
+  const { results } = await env.DB.prepare('SELECT issue_key, estimate_seconds, actual_seconds FROM elo_matches WHERE done_date >= ? AND estimate_seconds > 0 AND actual_seconds > 0').bind(since).all();
+  const jobs = results.filter((r) => (regions?.get(String(r.issue_key).split('-')[0].toUpperCase()) || 'uk') === country);
+  const within = (list) => (list.length >= 3 ? list.filter((r) => Math.abs(r.actual_seconds / r.estimate_seconds - 1) <= 0.2).length / list.length : null);
+  out.projecting = { value: within(jobs), count: jobs.length };
+  if (country === 'uk') {
+    const { results: mes } = await env.DB.prepare('SELECT estimate_seconds, actual_seconds FROM mes_matches WHERE done_date >= ? AND estimate_seconds > 0 AND actual_seconds > 0').bind(since).all().catch(() => ({ results: [] }));
+    out.condor = { value: within(mes), count: mes.length };
+  } else out.condor = { value: null, count: 0 };
+  return out;
+}
+
+async function orderSizes(env, country, since) {
+  const { results } = await env.DB.prepare('SELECT upfront, division_jira FROM wip_orders WHERE region = ? AND created >= ? AND upfront > 0 AND gone = 0').bind(country, since).all().catch(() => ({ results: [] }));
+  const avg = (list) => (list.length ? sum(list.map((r) => r.upfront)) / list.length : null);
+  return { all: avg(results), service: avg(results.filter((r) => r.division_jira === 'ServiceTeam')), projecting: avg(results.filter((r) => r.division_jira !== 'ServiceTeam')), count: results.length };
+}
+
+// ---------- scores ----------
+
+export function scoreOf(kpi, value, thresholds = {}) {
+  if (value == null || !Number.isFinite(value)) return null;
+  const t = { ...KPIS[kpi], ...(thresholds[kpi] || {}) };
+  const s = ((value - t.bad) / (t.good - t.bad)) * 100;
+  return Math.round(Math.max(0, Math.min(100, s)));
+}
+function weighted(list) {
+  const scored = list.filter((k) => k.score != null && k.weight > 0);
+  const w = sum(scored.map((k) => k.weight));
+  return w ? Math.round(sum(scored.map((k) => k.score * k.weight)) / w) : null;
+}
+
+// ---------- the overview ----------
+
+export async function overview(env, viewer, { country, months } = {}) {
+  mustSee(viewer);
+  country = countryArg(country);
+  const span = [1, 3, 6, 12].includes(Number(months)) ? Number(months) : 3;
+  const m = await model(env, country);
+  await recordVelocities(env, country, m, { onlyMissing: true });
+  const f = await fund(env, m);
+  price(m, f.cashForPrice);
+  const s = m.settings;
+
+  // The months looked back over: the last whole months, not this one.
+  const current = thisMonth();
+  const periodMonths = Array.from({ length: span }, (_, i) => shiftMonth(current, -(span - i)));
+  const chartMonths = Array.from({ length: 12 }, (_, i) => shiftMonth(current, -(11 - i)));
+  const from = `${chartMonths[0]}-01`, to = m.today;
+  const regions = await projectRegionsMap(env);
+  const logs = await loggedTime(env, from, to);
+  const byPerson = new Map(m.people.map((p) => [p.account_id, p]));
+  // Per department per month: billable and internal hours, and Units delivered at the Velocity of the time.
+  const series = Object.fromEntries(DEPT_IDS.map((id) => [id, Object.fromEntries(chartMonths.map((mo) => [mo, { billable: 0, internal: 0, units: 0 }]))]));
+  const personMonths = new Map();
+  for (const r of logs) {
+    const p = byPerson.get(r.account_id);
+    if (!p || !series[p.department]?.[r.month]) continue;
+    const h = r.s / 3600;
+    const cell = series[p.department][r.month];
+    const pm = personMonths.get(p.account_id) || {};
+    pm[r.month] ||= { billable: 0, internal: 0, units: 0 };
+    if (billableProject(r.project, regions, p.department)) {
+      const v = velocityOn(p.velocityHistory, `${r.month}-15`) ?? p.velocity ?? 0;
+      cell.billable += h; cell.units += (h * v) / s.unitHours;
+      pm[r.month].billable += h; pm[r.month].units += (h * v) / s.unitHours;
+    } else { cell.internal += h; pm[r.month].internal += h; }
+    personMonths.set(p.account_id, pm);
+  }
+  const rev = await revenueByMonth(env, country);
+  const revOf = (dept, mo) => rev.months.find((x) => x.month === mo)?.[dept] ?? null;
+  const inPeriod = (fn) => sum(periodMonths.map(fn));
+  const since12 = `${shiftMonth(current, -12)}-01`;
+  const quotes = await quoteFigures(env, country, regions, since12);
+  const acc = await accuracy(env, country, regions, `${periodMonths[0]}-01`);
+  const sizes = await orderSizes(env, country, since12);
+  const share = span / 12;
+
+  // Company-wide figures used by more than one department.
+  const sellDepts = m.departments.filter((d) => d.sellable);
+  const revenueAll = inPeriod((mo) => sum(SELLABLE.map((d) => revOf(d, mo))));
+  const revenueKnown = periodMonths.some((mo) => SELLABLE.some((d) => revOf(d, mo) != null));
+  const last = rev.months.filter((x) => x.month < current && x.orderBook != null).pop() || rev.months.filter((x) => x.orderBook != null).pop() || null;
+  const monthlyRevenue = revenueKnown ? revenueAll / span : null;
+  const invoicedMonths = rev.months.filter((x) => periodMonths.includes(x.month) && x.invoiced != null);
+  const dailyInvoicing = invoicedMonths.length ? sum(invoicedMonths.map((x) => x.invoiced)) / (invoicedMonths.length * 30.4) : null;
+  const labourAll = sum(m.departments.map((d) => d.headcountCost));
+  const sharedExp = sum(m.departments.filter((d) => !d.sellable).map((d) => d.overheads + d.directCosts));
+  const sharedPeople = sum(m.departments.filter((d) => !d.sellable).map((d) => d.headcountCost));
+  const targetAll = sum(sellDepts.map((d) => d.settings.revenueTarget || 0));
+
+  for (const d of m.departments) {
+    const ser = series[d.id];
+    const billable = inPeriod((mo) => ser[mo]?.billable || 0);
+    const delivered = inPeriod((mo) => ser[mo]?.units || 0);
+    const available = d.billableHours * share;
+    const revenue = d.sellable ? inPeriod((mo) => revOf(d.id, mo)) : null;
+    const hasRevenue = d.sellable && periodMonths.some((mo) => revOf(d.id, mo) != null);
+    const periodCost = (d.fullCost + (d.sellable ? d.directCosts : 0)) * share;
+    const fig = {
+      months: span, billableHours: billable, internalHours: inPeriod((mo) => ser[mo]?.internal || 0), availableHours: available, unitsDelivered: delivered,
+      revenue: hasRevenue ? revenue : null, periodCost, profit: hasRevenue ? revenue - periodCost : null,
+      revenuePerHead: hasRevenue && d.counted ? (revenue / span) * 12 / d.counted : null,
+    };
+    const vals = {};
+    if (d.sellable) {
+      vals.utilisation = available ? billable / available : null;
+      vals.realisation = hasRevenue && delivered && d.pricePerUnit ? revenue / (delivered * d.pricePerUnit) : null;
+      vals.quoteAccuracy = acc[d.id]?.value ?? null;
+      vals.grossMargin = hasRevenue && revenue ? (revenue - (d.directCosts + d.headcountCost) * share) / revenue : null;
+      vals.costRecovery = hasRevenue && periodCost ? revenue / periodCost : null;
+      fig.labourCostPct = hasRevenue && revenue ? (d.headcountCost * share) / revenue : null;
+      fig.contributionMargin = hasRevenue && revenue ? (revenue - (d.directCosts + d.ownCost) * share) / revenue : null;
+      fig.netMargin = hasRevenue && revenue ? fig.profit / revenue : null;
+      fig.revenuePerUnit = hasRevenue && delivered ? revenue / delivered : null;
+      fig.averageJob = d.id === 'service' ? sizes.service : d.id === 'projecting' ? sizes.projecting : null;
+      fig.accuracyCount = acc[d.id]?.count ?? 0;
+    } else if (d.id === 'sales') {
+      vals.winRate = quotes.winRate;
+      vals.orderCover = last && monthlyRevenue ? Math.max(0, (last.orderBook || 0) - (last.wipValue || 0)) / monthlyRevenue : null;
+      vals.revenueVsTarget = revenueKnown && targetAll ? revenueAll / (targetAll * share) : null;
+      Object.assign(fig, { quotesWon: quotes.won, quotesLost: quotes.lost, averageJob: sizes.all, orderBook: last?.orderBook ?? null, workToDo: last ? Math.max(0, (last.orderBook || 0) - (last.wipValue || 0)) : null });
+    } else {
+      vals.debtorDays = last?.awaiting != null && dailyInvoicing ? last.awaiting / dailyInvoicing : null;
+      vals.labourCost = revenueKnown && revenueAll ? (labourAll * share) / revenueAll : null;
+      vals.overheadShare = revenueKnown && revenueAll ? ((sharedExp + sharedPeople) * share) / revenueAll : null;
+      Object.assign(fig, { awaiting: last?.awaiting ?? null, sharedCost: m.sharedCost });
+    }
+    d.kpis = Object.keys(s.weights[d.id] || {}).map((k) => ({ id: k, name: KPIS[k].name, format: KPIS[k].format, about: KPIS[k].about, value: vals[k] ?? null,
+      score: scoreOf(k, vals[k], s.thresholds), weight: s.weights[d.id][k], bad: (s.thresholds[k] || KPIS[k]).bad, good: (s.thresholds[k] || KPIS[k]).good }));
+    d.score = weighted(d.kpis);
+    d.figures = fig;
+    d.series = chartMonths.map((mo) => ({ month: mo, billable: ser[mo].billable, internal: ser[mo].internal, units: ser[mo].units, revenue: d.sellable ? revOf(d.id, mo) : null }));
+  }
+  const ow = m.departments.map((d) => ({ score: d.score, weight: d.settings.overallWeight }));
+  const overall = { score: weighted(ow), revenue: revenueKnown ? revenueAll : null, cost: sum(m.departments.map((d) => (d.sellable ? d.fullCost - d.fundShare + d.directCosts : 0))) * share,
+    labour: labourAll, people: m.people.filter((p) => p.counted).length,
+    netMargin: revenueKnown && revenueAll ? (revenueAll - (labourAll + sum(m.departments.map((d) => d.overheads + d.directCosts))) * share) / revenueAll : null,
+    profitPerHead: revenueKnown && m.people.some((p) => p.counted) ? ((revenueAll - (labourAll + sum(m.departments.map((d) => d.overheads + d.directCosts))) * share) / span * 12) / m.people.filter((p) => p.counted).length : null,
+    revenuePerHead: revenueKnown && m.people.some((p) => p.counted) ? (revenueAll / span * 12) / m.people.filter((p) => p.counted).length : null };
+
+  return {
+    country, countryName: COUNTRIES[country].name, symbol: COUNTRIES[country].symbol, months: span, periodMonths,
+    settings: s, kpiInfo: KPIS, overall,
+    departments: m.departments.map((d) => ({ ...d })),
+    fund: { ...f, people: f.people.slice(0, 200) },
+    revenueSource: rev.manual.length ? 'wip+manual' : 'wip',
+    missing: m.people.filter((p) => p.included && !p.counted).length,
+    personMonths: Object.fromEntries(personMonths),
+  };
+}
+
+// ---------- people: list, one person, saving ----------
+
+export async function people(env, viewer, { country } = {}) {
+  mustSee(viewer);
+  country = countryArg(country);
+  const m = await model(env, country);
+  const f = await fund(env, m);
+  price(m, f.cashForPrice);
+  const { results: others } = await env.DB.prepare('SELECT account_id, country FROM perf_people').all();
+  return {
+    country, symbol: COUNTRIES[country].symbol, settings: m.settings, departments: DEPARTMENTS, expenseCategories: EXPENSE_CATEGORIES,
+    people: m.people.map((p) => ({ ...p, velocityHistory: p.velocityHistory.slice(-12) })),
+    deptPrices: Object.fromEntries(m.departments.map((d) => [d.id, { costPerUnit: d.costPerUnit ?? null, pricePerUnit: d.pricePerUnit ?? null, avgCost: d.avgCost }])),
+    elsewhere: others.filter((o) => o.country && o.country !== country).length,
+  };
+}
+
+export async function personDetail(env, viewer, { id, country } = {}) {
+  mustSee(viewer);
+  const m = await model(env, countryArg(country));
+  const p = m.people.find((x) => x.account_id === id);
+  if (!p) throw refuse('That person isn\'t in this country\'s figures.', 404);
+  const from = `${shiftMonth(thisMonth(), -11)}-01`;
+  const regions = await projectRegionsMap(env);
+  const logs = (await loggedTime(env, from, m.today)).filter((r) => r.account_id === id);
+  const months = Array.from({ length: 12 }, (_, i) => shiftMonth(thisMonth(), -(11 - i))).map((mo) => {
+    const mine = logs.filter((r) => r.month === mo);
+    const billable = sum(mine.filter((r) => billableProject(r.project, regions, p.department)).map((r) => r.s / 3600));
+    const internal = sum(mine.filter((r) => !billableProject(r.project, regions, p.department)).map((r) => r.s / 3600));
+    const v = velocityOn(p.velocityHistory, `${mo}-15`) ?? p.velocity ?? 0;
+    return { month: mo, billable, internal, units: (billable * v) / m.settings.unitHours, expected: p.capacity.units / 12 };
+  });
+  const { results: log } = await env.DB.prepare("SELECT at, actor_name, action, changes FROM audit_log WHERE area = 'Performance' AND subject_type = 'person' AND subject_id = ? ORDER BY id DESC LIMIT 20").bind(id).all();
+  return { person: p, months, log: log.map((r) => ({ ...r, changes: JSON.parse(r.changes || '[]') })) };
+}
+
+export async function savePerson(env, viewer, body) {
+  mustSee(viewer);
+  const id = String(body.accountId || '');
+  const emp = await env.DB.prepare('SELECT * FROM employees WHERE account_id = ?').bind(id).first();
+  if (!emp) throw refuse('That person isn\'t in the hub.', 404);
+  const before = await env.DB.prepare('SELECT * FROM perf_people WHERE account_id = ?').bind(id).first();
+  const row = {
+    country: body.country in COUNTRIES ? body.country : before?.country || countryOf(emp),
+    department: DEPT_IDS.includes(body.department) ? body.department : before?.department || guessDepartment(emp),
+    role: String(body.role ?? before?.role ?? '').slice(0, 80),
+    included: body.included === undefined ? (before ? before.included : 1) : body.included ? 1 : 0,
+    notes: String(body.notes ?? before?.notes ?? '').slice(0, 500),
+  };
+  for (const k of PERSON_FIELDS) row[k] = k in body ? pos(body[k]) : before ? before[k] : null;
+  const cols = ['country', 'department', 'role', 'included', 'notes', ...PERSON_FIELDS];
+  await env.DB.prepare(`INSERT INTO perf_people (account_id, ${cols.join(', ')}, updated_at, updated_by) VALUES (?, ${cols.map(() => '?').join(', ')}, ?, ?)
+    ON CONFLICT(account_id) DO UPDATE SET ${cols.map((c) => `${c} = excluded.${c}`).join(', ')}, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+    .bind(id, ...cols.map((c) => row[c]), nowIso(), viewer.email || null).run();
+  // The audit log says which fields changed, never the amounts, so pay stays inside this tile.
+  const money = new Set(COST_FIELDS);
+  const changes = cols.filter((c) => String(before?.[c] ?? '') !== String(row[c] ?? ''))
+    .map((c) => (money.has(c) ? { label: LABELS[c] || c, before: before?.[c] == null ? '' : 'set', after: row[c] == null ? '' : 'changed' } : { label: LABELS[c] || c, before: before?.[c] ?? '', after: row[c] ?? '' }));
+  if (changes.length) await Audit.record(env, viewer, { area: 'Performance', action: before ? 'Person changed' : 'Person added', subjectType: 'person', subjectId: id, label: emp.name, changes });
+  await recordVelocities(env, row.country);
+  if (before?.country && before.country !== row.country) await recordVelocities(env, before.country);
+  return { ok: true };
+}
+
+const LABELS = { salary: 'Salary', bonus: 'Bonus', employer_tax: 'Employer NI / UIF', pension: 'Pension', training: 'Training', other_cost: 'Other costs',
+  holidays: 'Holidays', stat_holidays: 'Bank holidays', prof_dev_h: 'Professional development', mentoring_h: 'Mentoring', sales_support_h: 'Sales support',
+  testing_h: 'Testing', management_h: 'Team management', site_days: 'Site days', product_units: 'Product Units', country: 'Country', department: 'Department',
+  role: 'Role', included: 'Counted', notes: 'Notes' };
+
+// Today's Velocity for anyone whose has moved, so time logged from today counts at the new rate.
+// Earlier time keeps the Velocity it was logged at.
+export async function recordVelocities(env, country, m = null, { onlyMissing = false } = {}) {
+  m ||= await model(env, country);
+  const stmts = [];
+  for (const p of m.people) {
+    if (p.velocityNow == null) continue;
+    const lastV = p.velocityHistory.length ? p.velocityHistory[p.velocityHistory.length - 1].velocity : null;
+    if (onlyMissing ? lastV != null : lastV != null && Math.abs(lastV - p.velocityNow) < 0.005) continue;
+    stmts.push(env.DB.prepare(`INSERT INTO perf_velocity (account_id, from_date, velocity) VALUES (?, ?, ?)
+      ON CONFLICT(account_id, from_date) DO UPDATE SET velocity = excluded.velocity`).bind(p.account_id, m.today, Math.round(p.velocityNow * 10000) / 10000));
+    p.velocityHistory = [...p.velocityHistory.filter((h) => h.from !== m.today), { from: m.today, velocity: p.velocityNow }];
+  }
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  return stmts.length;
+}
+
+// ---------- expenses and revenue lines ----------
+
+export async function saveExpense(env, viewer, body) {
+  mustSee(viewer);
+  const country = countryArg(body.country);
+  const department = DEPT_IDS.includes(body.department) ? body.department : null;
+  const name = String(body.name || '').trim().slice(0, 120);
+  if (!department || !name) throw refuse('Give the expense a name and a department.');
+  const category = EXPENSE_CATEGORIES.includes(body.category) ? body.category : 'Other';
+  const annual = pos(body.annual) || 0;
+  const id = Number(body.id) || null;
+  const before = id ? await env.DB.prepare('SELECT * FROM perf_expenses WHERE id = ?').bind(id).first() : null;
+  if (id && !before) throw refuse('That expense has gone.', 404);
+  if (before) await env.DB.prepare('UPDATE perf_expenses SET department = ?, name = ?, category = ?, annual = ?, updated_at = ?, updated_by = ? WHERE id = ?').bind(department, name, category, annual, nowIso(), viewer.email || null, id).run();
+  else await env.DB.prepare('INSERT INTO perf_expenses (country, department, name, category, annual, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(country, department, name, category, annual, nowIso(), viewer.email || null).run();
+  await Audit.record(env, viewer, { area: 'Performance', action: before ? 'Expense changed' : 'Expense added', subjectType: 'expense', subjectId: id, label: `${name} (${COUNTRIES[country].name})`,
+    changes: [{ label: 'Annual amount', before: before?.annual ?? '', after: annual }, { label: 'Department', before: before?.department ?? '', after: department }].filter((c) => String(c.before) !== String(c.after)) });
+  return { ok: true };
+}
+
+export async function removeExpense(env, viewer, body) {
+  mustSee(viewer);
+  const row = await env.DB.prepare('SELECT * FROM perf_expenses WHERE id = ?').bind(Number(body.id)).first();
+  if (!row) return { ok: true };
+  await env.DB.prepare('DELETE FROM perf_expenses WHERE id = ?').bind(row.id).run();
+  await Audit.record(env, viewer, { area: 'Performance', action: 'Expense removed', subjectType: 'expense', subjectId: row.id, label: row.name, changes: [{ label: 'Annual amount', before: row.annual, after: '' }] });
+  return { ok: true };
+}
+
+export async function saveRevenue(env, viewer, body) {
+  mustSee(viewer);
+  const country = countryArg(body.country);
+  const department = SELLABLE.includes(body.department) ? body.department : null;
+  const month = /^\d{4}-\d{2}$/.test(body.month || '') ? body.month : null;
+  const amount = num(body.amount);
+  if (!department || !month || amount == null) throw refuse('Give a department, a month and an amount.');
+  const note = String(body.note || '').slice(0, 200);
+  const id = Number(body.id) || null;
+  if (id) await env.DB.prepare('UPDATE perf_revenue SET department = ?, month = ?, amount = ?, note = ?, updated_at = ?, updated_by = ? WHERE id = ?').bind(department, month, amount, note, nowIso(), viewer.email || null, id).run();
+  else await env.DB.prepare('INSERT INTO perf_revenue (country, department, month, amount, note, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(country, department, month, amount, note, nowIso(), viewer.email || null).run();
+  await Audit.record(env, viewer, { area: 'Performance', action: id ? 'Revenue changed' : 'Revenue added', subjectType: 'revenue', subjectId: id, label: `${department} ${month} (${COUNTRIES[country].name})`, changes: [{ label: 'Amount', before: '', after: amount }] });
+  return { ok: true };
+}
+
+export async function removeRevenue(env, viewer, body) {
+  mustSee(viewer);
+  const row = await env.DB.prepare('SELECT * FROM perf_revenue WHERE id = ?').bind(Number(body.id)).first();
+  if (!row) return { ok: true };
+  await env.DB.prepare('DELETE FROM perf_revenue WHERE id = ?').bind(row.id).run();
+  await Audit.record(env, viewer, { area: 'Performance', action: 'Revenue removed', subjectType: 'revenue', subjectId: row.id, label: `${row.department} ${row.month}`, changes: [{ label: 'Amount', before: row.amount, after: '' }] });
+  return { ok: true };
+}
+
+// ---------- settings page and access ----------
+
+export async function settingsView(env, viewer, { country } = {}) {
+  mustSee(viewer);
+  country = countryArg(country);
+  const [settings, config, { results: expenses }, { results: revenue }, { results: emps }] = await Promise.all([
+    loadSettings(env, country), loadAccessConfig(env),
+    env.DB.prepare('SELECT * FROM perf_expenses WHERE country = ? ORDER BY department, name').bind(country).all(),
+    env.DB.prepare('SELECT * FROM perf_revenue WHERE country = ? ORDER BY month DESC, department').bind(country).all(),
+    env.DB.prepare("SELECT account_id, name, email FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%' ORDER BY name").all(),
+  ]);
+  const named = Array.isArray(config.tileAdmins?.performance) ? config.tileAdmins.performance : [];
+  return {
+    country, symbol: COUNTRIES[country].symbol, settings, defaults: defaults(country), departments: DEPARTMENTS, kpis: KPIS, expenseCategories: EXPENSE_CATEGORIES,
+    rewards: REWARDS.filter((r) => r[5] === 'money').map(([id, name]) => ({ id, name })),
+    expenses, revenue,
+    access: { people: named.map((id) => ({ id, name: emps.find((e) => e.account_id === id)?.name || id })), everyone: emps.map((e) => ({ id: e.account_id, name: e.name })) },
+  };
+}
+
+// Named people open the tile; nobody gets in through a group. Hub admins always can.
+export async function saveAccess(env, viewer, body) {
+  mustSee(viewer);
+  const { results } = await env.DB.prepare("SELECT account_id, name FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%'").all();
+  const names = new Map(results.map((e) => [e.account_id, e.name]));
+  const people = [...new Set((Array.isArray(body.people) ? body.people : []).map(String))].filter((id) => names.has(id));
+  const config = JSON.parse(JSON.stringify(await loadAccessConfig(env)));
+  config.tileAdmins ||= {};
+  const before = config.tileAdmins.performance || [];
+  // Nobody takes themselves off by accident unless an admin is left to put them back.
+  if (!viewer.isAdmin && viewer.accountId && before.includes(viewer.accountId) && !people.includes(viewer.accountId)) throw refuse('You can\'t take yourself off. Ask someone else with access to.');
+  if (people.length) config.tileAdmins.performance = people; else delete config.tileAdmins.performance;
+  await saveAccessConfig(env, config);
+  const say = (ids) => ids.map((id) => names.get(id) || id).join(', ') || 'Nobody';
+  await Audit.record(env, viewer, { area: 'Performance', action: 'Access changed', subjectType: 'access', subjectId: 'performance', label: TILES.performance.name, changes: [{ label: 'People with access', before: say(before), after: say(people) }] });
+  return { ok: true, people: people.map((id) => ({ id, name: names.get(id) })) };
+}
+

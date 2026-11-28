@@ -1,0 +1,532 @@
+// The Performance tile: department scores, Units and Velocity, prices, people and the rewards fund.
+
+let H = null; // helpers from the hub: api, esc, toast, saveFile, me
+const view = document.getElementById('view');
+
+const S = {
+  country: 'uk', months: 3, tab: 'overview', data: null, people: null, person: null, personId: null, deptFilter: '',
+  setTab: 'general', set: null, inSettings: false, error: null, busy: false,
+};
+const TABS = [['overview', 'Overview'], ['projecting', 'Projecting'], ['service', 'Service'], ['condor', 'Condor'], ['operations', 'Operations'], ['sales', 'Sales'], ['people', 'People'], ['fund', 'Rewards fund']];
+const SET_TABS = [['general', 'General'], ['departments', 'Departments'], ['scores', 'Scores'], ['fund', 'Rewards fund'], ['expenses', 'Expenses'], ['revenue', 'Revenue'], ['access', 'Access']];
+const DEPTS = ['projecting', 'service', 'condor', 'operations', 'sales'];
+const DEPT_NAMES = { projecting: 'Projecting', service: 'Service', condor: 'Condor', operations: 'Operations', sales: 'Sales' };
+const COUNTRY_NAMES = { uk: 'UK', sa: 'Africa' };
+
+export function init(helpers) {
+  if (H) { H = helpers; return; }
+  H = helpers;
+  view.addEventListener('click', (e) => { if (here()) onClick(e); });
+  view.addEventListener('submit', (e) => { if (here()) onSubmit(e); });
+  view.addEventListener('change', (e) => { if (here()) onChange(e); });
+  view.addEventListener('input', (e) => { if (here()) onInput(e); });
+  new MutationObserver(() => { if (here()) labelTables(); }).observe(view, { childList: true, subtree: true });
+}
+function labelTables() {
+  for (const table of view.querySelectorAll('table.st-table:not([data-labelled])')) {
+    table.dataset.labelled = '1';
+    const heads = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+    for (const tr of table.querySelectorAll('tbody tr')) [...tr.children].forEach((td, i) => { if (heads[i]) td.dataset.l = heads[i]; });
+  }
+}
+const here = () => location.hash.startsWith('#/performance');
+const esc = (s) => H.esc(s);
+const get = (path) => H.api(`/api/performance/${path}`);
+const post = (path, body) => H.api(`/api/performance/${path}`, { method: 'POST', body: JSON.stringify(body || {}) });
+
+// ---------- formatting ----------
+
+const sym = () => (S.country === 'sa' ? 'R' : '£');
+const money = (v, dp = 0) => (v == null || !Number.isFinite(v) ? '—' : `${v < 0 ? '−' : ''}${sym()}${Math.abs(v).toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`);
+const num = (v, dp = 1) => (v == null || !Number.isFinite(v) ? '—' : Number(v).toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp }));
+const pct = (v, dp = 0) => (v == null || !Number.isFinite(v) ? '—' : `${(v * 100).toFixed(dp)}%`);
+const fmt = (v, format) => (format === 'pct' ? pct(v) : format === 'x' ? (v == null ? '—' : `${num(v, 2)}×`) : format === 'months' ? (v == null ? '—' : `${num(v, 1)} months`) : format === 'days' ? (v == null ? '—' : `${num(v, 0)} days`) : num(v));
+const monthName = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'short' });
+const monthLong = (m) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+const when = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const span = (ms) => (ms.length === 1 ? monthLong(ms[0]) : `${monthName(ms[0])} to ${monthName(ms[ms.length - 1])} ${ms[ms.length - 1].slice(0, 4)}`);
+const day = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+
+// A face for a score: five moods from 0 to 100, and a blank one when there's nothing to go on.
+const MOODS = [[20, 'Struggling', -1], [40, 'Below par', -0.5], [60, 'Steady', 0], [80, 'Good', 0.5], [101, 'Excellent', 1]];
+const moodOf = (score) => (score == null ? ['Not enough data yet', null] : MOODS.find(([top]) => score < top).slice(1));
+const colourOf = (score) => (score == null ? 'var(--muted)' : `hsl(${Math.round(score * 1.2)}, 68%, 42%)`);
+function face(score, size = 44) {
+  const [, curve] = moodOf(score);
+  const c = colourOf(score);
+  const mouth = curve == null ? '<path d="M15 29h14" />' : `<path d="M14 ${29 - curve * 3}Q22 ${29 + curve * 7} 30 ${29 - curve * 3}" />`;
+  const brows = curve != null && curve < 0 ? `<path d="M13 15.5l5 ${-curve * 2}M31 15.5l-5 ${-curve * 2}" />` : '';
+  return `<svg class="pf-face" width="${size}" height="${size}" viewBox="0 0 44 44" aria-hidden="true">
+    <circle cx="22" cy="22" r="20" fill="${c}" opacity=".14"/><circle cx="22" cy="22" r="20" fill="none" stroke="${c}" stroke-width="2.2"/>
+    <g stroke="${c}" stroke-width="2.4" fill="none" stroke-linecap="round">${brows}${mouth}</g>
+    <circle cx="16" cy="20" r="2.2" fill="${c}"/><circle cx="28" cy="20" r="2.2" fill="${c}"/></svg>`;
+}
+function scoreBar(score) {
+  return `<div class="pf-bar" role="img" aria-label="${score == null ? 'No score yet' : `Score ${score} out of 100`}">
+      <span class="pf-bar-mark" style="left:${score == null ? 0 : score}%;${score == null ? 'display:none' : ''}"></span></div>`;
+}
+function scoreCard(id, name, score) {
+  const [mood] = moodOf(score);
+  return `<button class="pf-score${S.tab === id ? ' on' : ''}" data-pf-tab="${id}">
+      <span class="pf-score-top">${face(score)}<span><b>${esc(name)}</b><small style="color:${colourOf(score)}">${esc(mood)}</small></span></span>
+      <span class="pf-score-low">${scoreBar(score)}<span class="pf-score-num" style="color:${colourOf(score)}">${score == null ? '–' : score}</span></span></button>`;
+}
+
+// ---------- drawing ----------
+
+export async function render() {
+  if (S.inSettings) S.inSettings = false;
+  await load();
+  return html();
+}
+
+export async function settingsRender() {
+  S.inSettings = true;
+  await loadSettings();
+  return `<div id="pf-settings-root">${settingsHtml()}</div>`;
+}
+
+async function load() {
+  try {
+    if (S.tab === 'people' || DEPTS.includes(S.tab) || S.personId) S.people = await get(`people?country=${S.country}`);
+    if (S.personId) S.person = await get(`person?id=${encodeURIComponent(S.personId)}&country=${S.country}`).catch((err) => { S.personId = null; throw err; });
+    S.data = await get(`overview?country=${S.country}&months=${S.months}`);
+  } catch (err) { S.error = err.message; }
+}
+async function loadSettings() {
+  try { S.set = await get(`settings?country=${S.country}`); } catch (err) { S.error = err.message; }
+}
+
+function redraw() {
+  const root = S.inSettings ? document.getElementById('pf-settings-root') : view;
+  if (!root) return;
+  const y = window.scrollY;
+  root.innerHTML = S.inSettings ? settingsHtml() : html();
+  window.scrollTo(0, y);
+}
+async function refresh() { if (S.inSettings) await loadSettings(); else await load(); redraw(); }
+
+const errHtml = () => { const e = S.error; S.error = null; return e ? `<div class="card notice"><p style="margin:0">${esc(e)}</p></div>` : ''; };
+
+function countrySwitch() {
+  return `<div class="pf-switch" role="group" aria-label="Country">${Object.entries(COUNTRY_NAMES).map(([k, l]) => `<button class="${S.country === k ? 'on' : ''}" data-pf-country="${k}" aria-pressed="${S.country === k}">${l}</button>`).join('')}</div>`;
+}
+
+function html() {
+  const d = S.data;
+  if (!d) return `<div class="pf">${errHtml()}<div class="card"><p>Performance couldn't be loaded.</p></div></div>`;
+  const depts = d.departments;
+  return `<div class="pf">
+    ${errHtml()}
+    <div class="pf-head">${countrySwitch()}
+      <label class="pf-period">Looking back over <select data-pf-months>${[1, 3, 6, 12].map((m) => `<option value="${m}"${S.months === m ? ' selected' : ''}>${m === 1 ? 'the last month' : `the last ${m} months`}${S.months === m && d.periodMonths.length ? ` (${esc(span(d.periodMonths))})` : ''}</option>`).join('')}</select></label></div>
+    ${d.missing ? `<div class="card notice"><p style="margin:0">${d.missing} ${d.missing === 1 ? 'person has' : 'people have'} no salary entered yet, so they aren't counted. <button class="linklike" data-pf-tab="people">Open People</button></p></div>` : ''}
+    <div class="pf-scores">
+      ${scoreCard('overview', `${COUNTRY_NAMES[S.country]} overall`, d.overall.score)}
+      ${depts.map((x) => scoreCard(x.id, x.name, x.score)).join('')}
+    </div>
+    <nav class="st-tabs" aria-label="Performance">${TABS.map(([k, l]) => `<button class="st-tab${S.tab === k ? ' on' : ''}" data-pf-tab="${k}">${l}</button>`).join('')}</nav>
+    ${S.personId && S.person ? personHtml() : S.tab === 'overview' ? overviewHtml() : S.tab === 'people' ? peopleHtml() : S.tab === 'fund' ? fundHtml() : deptHtml(depts.find((x) => x.id === S.tab))}
+  </div>`;
+}
+
+function stat(label, value, sub = '') {
+  return `<div class="pf-stat"><span>${esc(label)}</span><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+}
+
+function overviewHtml() {
+  const d = S.data, o = d.overall;
+  const sell = d.departments.filter((x) => x.sellable);
+  const f = d.fund;
+  return `<div class="card">
+      <h2 style="margin-top:0">${esc(COUNTRY_NAMES[S.country])} at a glance</h2>
+      <div class="pf-stats">
+        ${stat('Revenue', money(o.revenue), `over ${d.months === 1 ? 'the last month' : `the last ${d.months} months`}`)}
+        ${stat('Net margin', pct(o.netMargin), 'after every cost, before the rewards fund')}
+        ${stat('Revenue per head', money(o.revenuePerHead), 'a year, at this rate')}
+        ${stat('Profit per head', money(o.profitPerHead), 'a year, at this rate')}
+        ${stat('People counted', num(o.people, 0), 'with a salary entered')}
+        ${stat('Rewards fund', money(f.cashForPrice), f.basis === 'none' ? 'left out of prices' : f.basis === 'now' ? 'if everyone redeemed today' : 'worst case over a year')}
+      </div></div>
+    <div class="card"><h2 style="margin-top:0">Prices</h2>
+      <p class="muted small" style="margin-top:0">Cost includes each department's share of Sales, Operations${f.inPrice && f.basis !== 'none' ? ' and the rewards fund' : ''}. Price is cost plus the department's margin.</p>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>Cost per Unit</th><th>Price per Unit</th><th>Price per site day</th><th>Price per token</th><th>Units a year</th><th>Units a month</th><th>Break-even Units</th></tr></thead>
+      <tbody>${sell.map((x) => `<tr><td><button class="linklike" data-pf-tab="${x.id}">${esc(x.name)}</button></td><td>${money(x.costPerUnit, 2)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td>
+        <td>${money(x.pricePerSiteDay, 2)}</td><td>${money(x.pricePerToken, 2)}</td><td>${num(x.capacity.units, 0)}</td><td>${num(x.capacity.units / 12, 1)}</td><td>${num(x.breakEvenUnits, 0)}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2 style="margin-top:0">Costs a year</h2>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>People</th><th>Staff cost</th><th>Overheads</th><th>Direct costs</th><th>Share of Sales and Operations</th><th>Rewards fund</th><th>Full cost</th></tr></thead>
+      <tbody>${d.departments.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.counted}${x.missing ? ` <span class="muted small">(+${x.missing} without salary)</span>` : ''}</td><td>${money(x.headcountCost)}</td><td>${money(x.overheads)}</td><td>${money(x.directCosts)}</td>
+        <td>${x.sellable ? money(x.sharedShare) : '<span class="muted small">Spread over the selling departments</span>'}</td><td>${x.sellable ? money(x.fundShare) : ''}</td><td><b>${money(x.sellable ? x.fullCost + x.directCosts : x.fullCost)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
+function warnPrice(x) {
+  if (!x.requiredPrice || !x.pricePerUnit || x.requiredPrice <= x.pricePerUnit) return '';
+  return `<small class="pf-warn" title="Revenue target ÷ planned Units">Target needs ${money(x.requiredPrice, 2)}</small>`;
+}
+
+function kpiRow(k) {
+  return `<tr><td><b>${esc(k.name)}</b><small class="muted" style="display:block">${esc(k.about)}</small></td><td class="pf-kv">${fmt(k.value, k.format)}</td>
+    <td style="min-width:9rem">${k.score == null ? '<span class="muted small">Not enough data</span>' : `<div class="pf-mini"><span style="width:${k.score}%;background:${colourOf(k.score)}"></span></div><small>${k.score} of 100</small>`}</td>
+    <td class="muted small">${fmt(k.bad, k.format)} → ${fmt(k.good, k.format)}</td><td class="muted small">${k.weight}</td></tr>`;
+}
+
+function chart(series, { expected = null, money: isMoney = false, key = 'units', label = 'Units delivered' } = {}) {
+  const vals = series.map((s) => s[key] || 0);
+  const top = Math.max(1, ...vals, expected || 0) * 1.1;
+  return `<div class="pf-chart" role="img" aria-label="${esc(label)} by month"><div class="pf-plot">
+      ${expected ? `<span class="pf-chart-line" style="bottom:${(expected / top) * 100}%" title="Expected each month: ${num(expected, 1)}"></span>` : ''}
+      ${series.map((s) => `<div class="pf-col" title="${esc(monthLong(s.month))}: ${isMoney ? money(s[key]) : num(s[key], 1)}"><span style="height:${((s[key] || 0) / top) * 100}%"></span><small>${monthName(s.month)}</small></div>`).join('')}
+    </div></div>`;
+}
+
+function deptHtml(x) {
+  if (!x) return '';
+  const fg = x.figures, d = S.data;
+  const peopleHere = (S.people?.people || []).filter((p) => p.department === x.id);
+  const kpis = x.kpis.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Measure</th><th>Now</th><th>Score</th><th>0 → 100 at</th><th>Weight</th></tr></thead><tbody>${x.kpis.map(kpiRow).join('')}</tbody></table></div>` : '';
+  const head = `<div class="card"><div class="pf-dept-head">${face(x.score, 56)}<div><h2 style="margin:0">${esc(x.name)} <span style="color:${colourOf(x.score)}">${x.score == null ? '' : `${x.score} of 100`}</span></h2>
+      <p class="muted" style="margin:.2rem 0 0">${esc(moodOf(x.score)[0])}. ${x.counted} ${x.counted === 1 ? 'person' : 'people'} counted${x.missing ? `, ${x.missing} without a salary yet` : ''}.</p></div></div>${kpis}</div>`;
+  if (!x.sellable) {
+    const extra = x.id === 'sales'
+      ? `${stat('Quotes won', num(fg.quotesWon, 0), 'last 12 months')}${stat('Quotes lost', num(fg.quotesLost, 0), 'last 12 months')}${stat('Average order', money(fg.averageJob), 'last 12 months')}${stat('Order book', money(fg.orderBook))}${stat('Work still to do', money(fg.workToDo), 'won, not yet earned')}`
+      : `${stat('Invoiced, not yet paid', money(fg.awaiting))}${stat('Sales and Operations a year', money(fg.sharedCost), 'spread over the selling departments')}`;
+    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}</div>
+      <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
+      ${peopleTable(peopleHere, true)}`;
+  }
+  const expectedMonth = (x.capacity.units * x.settings.plannedUtilisation) / 12;
+  return `${head}
+    <div class="card"><h2 style="margin-top:0">${d.months === 1 ? 'Last month' : `The last ${d.months} months`}</h2>
+      <div class="pf-stats">
+        ${stat('Units delivered', num(fg.unitsDelivered, 1), `${num(fg.billableHours, 0)} billable hours`)}
+        ${stat('Utilisation', pct(fg.availableHours ? fg.billableHours / fg.availableHours : null), `of ${num(fg.availableHours, 0)} hours available`)}
+        ${stat('Revenue', money(fg.revenue), fg.revenue == null ? 'none recorded yet' : `${money(fg.revenuePerUnit, 2)} per Unit delivered`)}
+        ${stat('Profit', money(fg.profit), `net margin ${pct(fg.netMargin)}`)}
+        ${stat('Contribution margin', pct(fg.contributionMargin), 'before Sales, Operations and the fund')}
+        ${stat('Labour cost', pct(fg.labourCostPct), 'of revenue')}
+        ${stat('Revenue per head', money(fg.revenuePerHead), 'a year, at this rate')}
+        ${fg.averageJob != null ? stat('Average order', money(fg.averageJob), 'last 12 months') : ''}
+      </div>
+      <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth })}
+      <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
+      ${x.series.some((s) => s.revenue != null) ? `<h3>Revenue each month</h3>${chart(x.series, { key: 'revenue', money: true, label: 'Revenue' })}` : ''}
+    </div>
+    <div class="card"><h2 style="margin-top:0">Capacity and prices</h2>
+      <div class="pf-stats">
+        ${stat('Units a year', num(x.capacity.units, 0), `${num(x.capacity.units / 12, 1)} a month`)}
+        ${stat('Engineering Units', num(x.capacity.engineeringUnits, 0), `${num(x.capacity.engineeringUnits / 12, 1)} a month, after site days and product Units`)}
+        ${stat('Site days', num(x.capacity.siteDays, 0), `${num(x.capacity.siteDays / 12, 1)} a month`)}
+        ${x.capacity.productUnits ? stat('Product Units', num(x.capacity.productUnits, 0), `${num(x.capacity.productUnits / 12, 1)} a month`) : ''}
+        ${x.id === 'service' ? stat('Tokens', num(x.capacity.tokens, 0), `${num(x.capacity.tokens / 12, 1)} a month, ${S.data.settings.tokenHours} hours each`) : ''}
+        ${stat('Billable hours', num(x.billableHours, 0), 'a year')}
+      </div>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th></th><th>Cost</th><th>Margin</th><th>Price</th></tr></thead><tbody>
+        <tr><td>Per Unit</td><td>${money(x.costPerUnit, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td></tr>
+        <tr><td>Per site day</td><td>${money(x.costPerSiteDay, 2)}</td><td>${pct(x.settings.siteMargin)}</td><td><b>${money(x.pricePerSiteDay, 2)}</b></td></tr>
+        <tr><td>Per token</td><td>${money(x.costPerToken, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerToken, 2)}</b></td></tr>
+        <tr><td>Per hour (average)</td><td>${money(x.costPerHour, 2)}</td><td></td><td></td></tr>
+      </tbody></table></div>
+      <p class="muted small">Full cost ${money(x.fullCost)} a year: staff ${money(x.headcountCost)}, overheads ${money(x.overheads)}, Sales and Operations ${money(x.sharedShare)}${x.fundShare ? `, rewards fund ${money(x.fundShare)} (${money(x.fundPerUnit, 2)} per Unit)` : ''}. Direct costs of ${money(x.directCosts)} are left out of the Unit price, as hardware and licences are quoted on their own.
+      ${x.requiredPrice ? ` The revenue target of ${money(x.settings.revenueTarget)} over ${num(x.plannedUnits, 0)} planned Units needs ${money(x.requiredPrice, 2)} a Unit.` : ''}
+      Break-even is ${num(x.breakEvenUnits, 0)} Units a year.</p>
+    </div>
+    ${peopleTable(peopleHere, false)}`;
+}
+
+function peopleTable(list, overhead) {
+  if (!S.people) return '';
+  if (!list.length) return '<div class="card"><p class="muted" style="margin:0">Nobody in this department yet. Move people here from People.</p></div>';
+  return `<div class="card"><h2 style="margin-top:0">People</h2><div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th class="pf-l">Role</th><th>Cost a year</th>${overhead ? '' : '<th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Cost per Unit</th>'}</tr></thead>
+    <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button>${p.counted ? '' : `<small class="muted" style="display:block">${p.included ? 'No salary yet' : 'Not counted'}</small>`}</td><td class="pf-l">${esc(p.role || '')}</td><td>${money(p.cost)}</td>
+      ${overhead ? '' : `<td>${num(p.velocity, 2)}</td><td>${num(p.billableHours, 0)}</td><td>${num(p.capacity.units, 0)}</td><td>${num(p.capacity.units / 12, 1)}</td><td>${money(p.costPerUnit, 2)}</td>`}</tr>`).join('')}</tbody></table></div></div>`;
+}
+
+function peopleHtml() {
+  const P = S.people;
+  if (!P) return '<div class="card"><p>Loading people…</p></div>';
+  const list = P.people.filter((p) => !S.deptFilter || p.department === S.deptFilter);
+  return `<div class="card">
+      <div class="pf-row"><h2 style="margin:0">People in ${esc(COUNTRY_NAMES[S.country])}</h2>
+        <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
+      <p class="muted small">Velocity is each person's cost against their department's average. Choose someone to change their pay, time split or department.</p>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th></tr></thead>
+      <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button>${p.counted ? (p.role ? `<small class="muted" style="display:block">${esc(p.role)}</small>` : '') : `<small class="muted" style="display:block">${p.included ? 'No salary yet' : 'Not counted'}</small>`}</td>
+        <td>${esc(DEPT_NAMES[p.department])}</td><td>${money(p.cost)}</td><td>${num(p.velocity, 2)}</td><td>${num(p.billableHours, 0)}</td><td>${num(p.capacity.units, 0)}</td><td>${num(p.capacity.units / 12, 1)}</td>
+        <td>${num(p.capacity.siteDays, 0)}</td><td>${p.department === 'service' ? num(p.capacity.tokens, 0) : ''}</td></tr>`).join('')}</tbody></table></div>
+      ${P.elsewhere ? `<p class="muted small">${P.elsewhere} ${P.elsewhere === 1 ? 'person has' : 'people have'} been moved to ${S.country === 'uk' ? 'Africa' : 'the UK'} and ${P.elsewhere === 1 ? 'is' : 'are'} listed there.</p>` : ''}
+    </div>`;
+}
+
+const FIELD_GROUPS = [
+  ['Cost a year', [['salary', 'Base salary'], ['bonus', 'Bonus provision'], ['employer_tax', 'Employer NI / UIF'], ['pension', 'Pension'], ['training', 'External training'], ['other_cost', 'Other costs (vehicle, equipment)']], 'money'],
+  ['Time off (days a year)', [['holidays', 'Holidays'], ['stat_holidays', 'Bank holidays']], 'days'],
+  ['Time not billed (hours a year)', [['prof_dev_h', 'Professional development'], ['mentoring_h', 'Mentoring'], ['sales_support_h', 'Sales support'], ['testing_h', 'Testing'], ['management_h', 'Team management']], 'hours'],
+  ['Sold time (a year)', [['site_days', 'Site days'], ['product_units', 'Product Units (Condor and StoraWeigh functional Units)']], 'sold'],
+];
+
+function personHtml() {
+  const { person: p, months, log } = S.person;
+  const s = S.people?.settings || S.data.settings;
+  const v = p.velocity;
+  const unitsOf = (h) => (v && h ? `<span class="muted small">${num((h * v) / s.unitHours, 1)} Units</span>` : '');
+  const field = (k, label, kind) => {
+    const val = p[k] == null ? '' : p[k];
+    const ph = kind === 'days' ? (k === 'holidays' ? s.holidays : s.statHolidays) : '';
+    const hint = kind === 'hours' ? unitsOf(p[k]) : kind === 'sold' && k === 'site_days' && p[k] ? ` <span class="muted small">${num(p[k] * s.siteDayHours, 0)} hours</span>` : '';
+    return `<label class="pf-field"><span>${esc(label)}</span><input type="number" step="any" min="0" name="${k}" value="${esc(String(val))}"${ph !== '' ? ` placeholder="${ph}"` : ''} inputmode="decimal">${hint ? `<small>${hint}</small>` : ''}</label>`;
+  };
+  const vh = (p.velocityHistory || []).slice().reverse();
+  return `<div class="card"><button class="linklike" data-pf-back>← Back</button>
+      <div class="pf-row" style="margin-top:.5rem"><h2 style="margin:0">${esc(p.name)}</h2><span class="muted">${esc(DEPT_NAMES[p.department])}${p.role ? ` · ${esc(p.role)}` : ''}</span></div>
+      <div class="pf-stats" style="margin-top:.75rem">
+        ${stat('Cost a year', money(p.cost))}
+        ${stat('Velocity', num(v, 2), p.counted && p.sellable ? 'own cost ÷ department average' : p.sellable ? 'once a salary is in' : 'doesn\'t sell time')}
+        ${stat('Billable hours', num(p.billableHours, 0), `of ${num(p.workingHours, 0)} working hours`)}
+        ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`)}
+        ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
+        ${stat('Cost per Unit', money(p.costPerUnit, 2))}
+      </div>
+      ${p.capacity.overbooked ? '<p class="pf-warn">Site days and product Units take up more than this person\'s billable time.</p>' : ''}
+    </div>
+    <form class="card pf-form" data-pf-person-form="${esc(p.account_id)}">
+      <h2 style="margin-top:0">Details</h2>
+      <div class="pf-grid">
+        <label>Department<select name="department">${DEPTS.map((k) => `<option value="${k}"${p.department === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label>
+        <label>Country<select name="country">${Object.entries(COUNTRY_NAMES).map(([k, l]) => `<option value="${k}"${p.country === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label>Role<input name="role" value="${esc(p.role || '')}" maxlength="80"></label>
+        <label class="pf-check"><input type="checkbox" name="included"${p.included ? ' checked' : ''}> Count in the figures</label>
+      </div>
+      ${FIELD_GROUPS.map(([title, fields, kind]) => `<h3>${esc(title)}${kind === 'money' ? ` <span class="muted small">(${sym()})</span>` : ''}</h3><div class="pf-grid">${fields.map(([k, l]) => field(k, l, kind)).join('')}</div>`).join('')}
+      <p class="muted small">Blank holidays use the ${s.holidays} and ${s.statHolidays} days in the settings. Whatever billable time is left after site days and product Units is ${p.department === 'service' ? `tokens of ${s.tokenHours} hours` : 'engineering Units'}.</p>
+      <label>Notes<textarea name="notes" rows="2" maxlength="500">${esc(p.notes || '')}</textarea></label>
+      <div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button>${p.updated_at ? `<span class="muted small">Last changed ${esc(when(p.updated_at))}${p.updated_by ? ` by ${esc(p.updated_by)}` : ''}</span>` : ''}</div>
+    </form>
+    <div class="card"><h2 style="margin-top:0">Units delivered each month</h2>${chart(months, { expected: p.capacity.units / 12 })}
+      <p class="muted small">Billable time on customer and service work${p.department === 'condor' ? ' and Condor development' : ''}, at the Velocity in force at the time. The line is a twelfth of a year's capacity.</p>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Month</th><th>Billable hours</th><th>Other hours</th><th>Units</th></tr></thead><tbody>
+        ${months.slice().reverse().map((m) => `<tr><td>${esc(monthLong(m.month))}</td><td>${num(m.billable, 1)}</td><td>${num(m.internal, 1)}</td><td>${num(m.units, 1)}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2 style="margin-top:0">Velocity over time</h2>
+      ${vh.length ? `<ul class="pf-list">${vh.map((h) => `<li><b>${num(h.velocity, 3)}</b> from ${esc(day(h.from))}</li>`).join('')}</ul>` : '<p class="muted">Recorded once a salary is entered.</p>'}
+      <p class="muted small">Time keeps the Velocity it was logged at, so a pay change counts from the day it's made.</p></div>
+    ${log.length ? `<div class="card"><h2 style="margin-top:0">Changes</h2><ul class="pf-list">${log.map((l) => `<li><b>${esc(l.action)}</b> by ${esc(l.actor_name || '')} on ${esc(when(l.at))}<small class="muted" style="display:block">${esc(l.changes.map((c) => c.label).join(', '))}</small></li>`).join('')}</ul></div>` : ''}`;
+}
+
+function fundHtml() {
+  const f = S.data.fund, t = f.totals;
+  const picks = (list) => list.map((x) => `${esc(x.name)}${x.times > 1 ? ` ×${x.times}` : ''}`).join(', ') || '—';
+  return `<div class="card"><h2 style="margin-top:0">XP rewards fund</h2>
+      <p class="muted" style="margin-top:0">What the rewards would cost if everyone took the best they could. Cash is money paid out. Time off costs nothing up front but takes Units out of capacity, shown at what those Units cost to provide.</p>
+      <div class="pf-fund">
+        <div><h3>If everyone redeemed today</h3><div class="pf-stats">${stat('Cash', money(t.now.cash))}${stat('Time off', `${num(t.now.units, 1)} Units`, `${num(t.now.hours, 0)} hours, worth ${money(t.now.unitValue)} at cost`)}</div></div>
+        <div><h3>Worst case over the next 12 months</h3><div class="pf-stats">${stat('Cash', money(t.year.cash))}${stat('Time off', `${num(t.year.units, 1)} Units`, `${num(t.year.hours, 0)} hours, worth ${money(t.year.unitValue)} at cost`)}</div></div>
+      </div>
+      <p class="small">${f.basis === 'none' ? 'The fund isn\'t added to prices.' : `${f.basis === 'now' ? 'Today\'s' : 'The 12-month'} cash figure of ${money(f.cashForPrice)} is ${f.inPrice ? 'spread over the selling departments\' Units and included in their prices' : 'shown but not added to prices'}.`} Time off is never added to prices, as it's capacity lost rather than money spent.</p>
+      <p class="muted small">The 12 months assume each person earns the XP they earned over the last year${S.data.settings.fund.growth !== 1 ? `, times ${S.data.settings.fund.growth}` : ''}, and spends all of it, as well as what they have now. Cash assumes they take the dearest reward they can each time, as often as each reward allows. Time off assumes they take the most days their XP buys, up to ${S.data.settings.fund.maxTimeOffDays} days. Each is worked out as if the XP went only on that kind of reward, so the two together are more than anyone could actually take.
+      ${f.unpriced.length ? ` Not priced yet, so not counted: ${esc(f.unpriced.map((u) => u.name).join(', '))}. A value can be set in the settings.` : ''}</p></div>
+    <div class="card"><h2 style="margin-top:0">By person</h2><div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Level</th><th>XP now</th><th>XP a year</th><th>Cash today</th><th>Time off today</th><th>Cash, 12 months</th><th>Time off, 12 months</th></tr></thead>
+      <tbody>${f.people.map((r) => `<tr><td>${esc(r.name)}<small class="muted" style="display:block">${esc(DEPT_NAMES[r.department])}${r.year.cashPicks.length || r.year.timePicks.length ? ` · 12 months: ${picks([...r.year.cashPicks, ...r.year.timePicks])}` : ''}</small></td><td>${num(r.level, 0)}</td><td>${num(r.xpNow, 0)}</td><td>${num(r.xpYear, 0)}</td>
+        <td>${money(r.now.cash)}</td><td>${num(r.now.units, 1)} Units</td><td>${money(r.year.cash)}</td><td>${num(r.year.units, 1)} Units</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
+// ---------- settings ----------
+
+function settingsHtml() {
+  const z = S.set;
+  if (!z) return `<div class="pf">${errHtml()}<div class="card"><p>The settings couldn't be loaded.</p></div></div>`;
+  return `<div class="pf">${errHtml()}
+    <div class="pf-head">${countrySwitch()}<span class="muted small">Settings are kept separately for the UK and Africa. Africa is in rand.</span></div>
+    <nav class="st-tabs" aria-label="Performance settings">${SET_TABS.map(([k, l]) => `<button class="st-tab${S.setTab === k ? ' on' : ''}" data-pf-settab="${k}">${l}</button>`).join('')}</nav>
+    ${({ general: setGeneral, departments: setDepts, scores: setScores, fund: setFund, expenses: setExpenses, revenue: setRevenue, access: setAccess })[S.setTab]()}
+  </div>`;
+}
+const inp = (name, value, { step = 'any', min = 0, max = '', suffix = '' } = {}) => `<span class="pf-cell"><input type="number" name="${name}" value="${value == null ? '' : esc(String(value))}" step="${step}" min="${min}"${max !== '' ? ` max="${max}"` : ''} inputmode="decimal">${suffix ? `<span class="muted small"> ${suffix}</span>` : ''}</span>`;
+
+function setGeneral() {
+  const s = S.set.settings;
+  const row = (name, label, hint) => `<label>${esc(label)}${inp(name, s[name])}<small class="muted" style="display:block">${esc(hint)}</small></label>`;
+  return `<form class="card pf-form" data-pf-setform="general"><h2 style="margin-top:0">General</h2><div class="pf-grid">
+      ${row('unitHours', 'Hours in a Unit', 'A standard working day.')}
+      ${row('siteDayHours', 'Hours in a site day', 'Site days are priced on these hours.')}
+      ${row('tokenHours', 'Hours in a service token', 'Tokens are sold in blocks of this many hours.')}
+      ${row('workDays', 'Working days in a year', 'Before holidays.')}
+      ${row('holidays', 'Holidays', 'Days a year, unless set for the person.')}
+      ${row('statHolidays', 'Bank holidays', 'Days a year, unless set for the person.')}
+    </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
+function setDepts() {
+  const s = S.set.settings;
+  return `<form class="card pf-form" data-pf-setform="departments"><h2 style="margin-top:0">Departments</h2>
+      <p class="muted small" style="margin-top:0">Margins are the share of the price that's profit: a 69% margin makes the price cost ÷ 0.31. Planned utilisation is the share of capacity expected to be sold. The revenue target is for a year; a price below what the target needs is flagged.</p>
+      <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Department</th><th>Margin per Unit and token</th><th>Margin per site day</th><th>Planned utilisation</th><th>Revenue target a year (${sym()})</th><th>Weight in Overall</th></tr></thead><tbody>
+      ${S.set.departments.map((d) => { const x = s.departments[d.id]; return `<tr><td>${esc(d.name)}</td>
+        <td>${d.sellable ? inp(`${d.id}.margin`, Math.round(x.margin * 1000) / 10, { max: 95, suffix: '%' }) : ''}</td>
+        <td>${d.sellable ? inp(`${d.id}.siteMargin`, Math.round(x.siteMargin * 1000) / 10, { max: 95, suffix: '%' }) : ''}</td>
+        <td>${d.sellable ? inp(`${d.id}.plannedUtilisation`, Math.round(x.plannedUtilisation * 1000) / 10, { max: 100, suffix: '%' }) : ''}</td>
+        <td>${d.sellable ? inp(`${d.id}.revenueTarget`, x.revenueTarget) : ''}</td>
+        <td>${inp(`${d.id}.overallWeight`, x.overallWeight, { max: 100 })}</td></tr>`; }).join('')}
+      </tbody></table></div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
+function setScores() {
+  const s = S.set.settings, K = S.set.kpis;
+  const asShown = (k, v) => (K[k].format === 'pct' ? Math.round(v * 1000) / 10 : v);
+  const unit = (k) => (K[k].format === 'pct' ? '%' : K[k].format === 'x' ? '×' : K[k].format);
+  return `<form class="card pf-form" data-pf-setform="scores"><h2 style="margin-top:0">Scores</h2>
+      <p class="muted small" style="margin-top:0">Each measure scores 0 at the first figure and 100 at the second, in a straight line between. A department's score is the weighted average of the measures it has figures for.</p>
+      ${S.set.departments.map((d) => `<h3>${esc(d.name)}</h3><div class="pf-grid">${Object.keys(s.weights[d.id]).map((k) => `<label>${esc(K[k].name)} weight${inp(`w.${d.id}.${k}`, s.weights[d.id][k], { max: 100 })}</label>`).join('')}</div>`).join('')}
+      <h3>Where each measure scores 0 and 100</h3>
+      <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Measure</th><th>Scores 0 at</th><th>Scores 100 at</th></tr></thead><tbody>
+      ${Object.keys(K).map((k) => { const t = s.thresholds[k] || K[k]; return `<tr><td>${esc(K[k].name)}<small class="muted" style="display:block">${esc(K[k].about)}</small></td>
+        <td>${inp(`t.${k}.bad`, asShown(k, t.bad), { min: '', suffix: unit(k) })}</td><td>${inp(`t.${k}.good`, asShown(k, t.good), { min: '', suffix: unit(k) })}</td></tr>`; }).join('')}
+      </tbody></table></div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
+function setFund() {
+  const f = S.set.settings.fund;
+  return `<form class="card pf-form" data-pf-setform="fund"><h2 style="margin-top:0">Rewards fund</h2>
+      <div class="pf-grid">
+        <label>Price with<select name="basis"><option value="yearly"${f.basis === 'yearly' ? ' selected' : ''}>The worst case over 12 months</option><option value="now"${f.basis === 'now' ? ' selected' : ''}>Everyone redeeming today</option><option value="none"${f.basis === 'none' ? ' selected' : ''}>Nothing</option></select></label>
+        <label class="pf-check"><input type="checkbox" name="inPrice"${f.inPrice ? ' checked' : ''}> Add the cash to the Unit price</label>
+        <label>XP over the next year${inp('growth', f.growth, { max: 5, suffix: '× last year\'s' })}</label>
+        <label>Most days off a person takes in a year${inp('maxTimeOffDays', f.maxTimeOffDays, { max: 100 })}</label>
+      </div>
+      <h3>What each money reward costs (${sym()})</h3>
+      <p class="muted small" style="margin-top:0">Rewards set to 0 aren't counted, so a pay review or equity award can be left out until there's a figure for it.</p>
+      <div class="pf-grid">${S.set.rewards.map((r) => `<label>${esc(r.name)}${inp(`v.${r.id}`, f.values[r.id])}</label>`).join('')}</div>
+      <div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button></div></form>`;
+}
+
+function setExpenses() {
+  const z = S.set;
+  const deptSel = (v) => `<select name="department">${z.departments.map((d) => `<option value="${d.id}"${v === d.id ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select>`;
+  const catSel = (v) => `<select name="category">${z.expenseCategories.map((c) => `<option${v === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  const total = (id) => z.expenses.filter((e) => e.department === id).reduce((t, e) => t + e.annual, 0);
+  return `<div class="card"><h2 style="margin-top:0">Expenses</h2>
+      <p class="muted small" style="margin-top:0">Yearly running costs by department. Direct costs (hardware and licences bought for jobs) count towards margins but not the Unit price. Sales and Operations expenses are spread over the selling departments.</p>
+      ${z.departments.map((d) => { const list = z.expenses.filter((e) => e.department === d.id); return `<h3>${esc(d.name)} <span class="muted small">${money(total(d.id))} a year</span></h3>
+        ${list.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Expense</th><th>Category</th><th>A year (${sym()})</th><th></th></tr></thead><tbody>
+        ${list.map((e) => `<tr><td colspan="4"><form class="pf-inline" data-pf-expense="${e.id}"><input name="name" value="${esc(e.name)}" maxlength="120" aria-label="Expense">${catSel(e.category)}${deptSel(e.department)}<input type="number" step="any" min="0" name="annual" value="${e.annual}" aria-label="A year"><button class="btn secondary" type="submit">Save</button><button class="btn danger" type="button" data-pf-expense-remove="${e.id}">Remove</button></form></td></tr>`).join('')}
+        </tbody></table></div>` : '<p class="muted small">None yet.</p>'}`; }).join('')}
+    </div>
+    <form class="card pf-form" data-pf-expense="new"><h2 style="margin-top:0">Add an expense</h2><div class="pf-grid">
+      <label>Expense<input name="name" maxlength="120" required></label><label>Category${catSel('Other')}</label><label>Department${deptSel('projecting')}</label><label>A year (${sym()})<input type="number" step="any" min="0" name="annual" required></label>
+    </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Add</button></div></form>`;
+}
+
+function setRevenue() {
+  const z = S.set;
+  const sell = z.departments.filter((d) => d.sellable);
+  return `<div class="card"><h2 style="margin-top:0">Revenue</h2>
+      <p class="muted small" style="margin-top:0">Projecting and Service revenue comes from the WIP each month: the value of work done. Condor product sales aren't in the WIP, so add them here. A figure added here for a department and month replaces the WIP's for that month.</p>
+      ${z.revenue.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Month</th><th>Department</th><th>Amount (${sym()})</th><th>Note</th><th></th></tr></thead><tbody>
+      ${z.revenue.map((r) => `<tr><td>${esc(monthLong(r.month))}</td><td>${esc(DEPT_NAMES[r.department])}</td><td>${money(r.amount, 2)}</td><td>${esc(r.note || '')}</td><td><button class="btn danger" type="button" data-pf-revenue-remove="${r.id}">Remove</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted small">Nothing added yet.</p>'}</div>
+    <form class="card pf-form" data-pf-revenue="new"><h2 style="margin-top:0">Add revenue</h2><div class="pf-grid">
+      <label>Month<input type="month" name="month" required></label>
+      <label>Department<select name="department">${sell.map((d) => `<option value="${d.id}"${d.id === 'condor' ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+      <label>Amount (${sym()})<input type="number" step="any" name="amount" required></label><label>Note<input name="note" maxlength="200"></label>
+    </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Add</button></div></form>`;
+}
+
+function setAccess() {
+  const a = S.set.access;
+  const have = new Set(a.people.map((p) => p.id));
+  return `<div class="card"><h2 style="margin-top:0">Who can open Performance</h2>
+      <p class="muted small" style="margin-top:0">Only the people listed here, and hub admins. Everyone listed can see and change everyone's figures, including pay, and can add or remove others.</p>
+      ${a.people.length ? `<ul class="pf-list">${a.people.map((p) => `<li class="pf-row"><span>${esc(p.name)}</span><button class="btn danger" type="button" data-pf-access-remove="${esc(p.id)}">Remove</button></li>`).join('')}</ul>` : '<p class="muted">Nobody yet besides hub admins.</p>'}
+      <form class="pf-inline" data-pf-access-add style="margin-top:1rem"><select name="person" aria-label="Person to add"><option value="">Choose someone…</option>${a.everyone.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
+    </div>`;
+}
+
+// ---------- events ----------
+
+async function act(fn, ok) {
+  if (S.busy) return;
+  S.busy = true;
+  try { await fn(); if (ok) H.toast(ok); await refresh(); }
+  catch (err) { H.toast(err.message); }
+  finally { S.busy = false; }
+}
+
+function onClick(e) {
+  const t = e.target.closest('button');
+  if (!t) return;
+  if (t.dataset.pfCountry) { if (S.country === t.dataset.pfCountry) return; S.country = t.dataset.pfCountry; S.personId = null; S.person = null; S.people = null; refresh(); return; }
+  if (t.dataset.pfTab) { S.tab = t.dataset.pfTab; S.personId = null; S.person = null; if ((DEPTS.includes(S.tab) || S.tab === 'people') && !S.people) { refresh(); return; } redraw(); return; }
+  if (t.dataset.pfPerson) { S.personId = t.dataset.pfPerson; refresh().then(() => window.scrollTo(0, 0)); return; }
+  if (t.hasAttribute('data-pf-back')) { S.personId = null; S.person = null; redraw(); return; }
+  if (t.dataset.pfSettab) { S.setTab = t.dataset.pfSettab; redraw(); return; }
+  if (t.dataset.pfExpenseRemove) { act(() => post('expense-remove', { id: t.dataset.pfExpenseRemove }), 'Removed'); return; }
+  if (t.dataset.pfRevenueRemove) { act(() => post('revenue-remove', { id: t.dataset.pfRevenueRemove }), 'Removed'); return; }
+  if (t.dataset.pfAccessRemove) {
+    const people = S.set.access.people.map((p) => p.id).filter((id) => id !== t.dataset.pfAccessRemove);
+    act(() => post('access', { people }), 'Access changed');
+  }
+}
+
+function onChange(e) {
+  if (e.target.matches('[data-pf-months]')) { S.months = Number(e.target.value); refresh(); }
+  if (e.target.matches('[data-pf-dept]')) { S.deptFilter = e.target.value; redraw(); }
+}
+function onInput() { /* nothing live yet */ }
+
+const val = (form, name) => form.elements[name]?.value ?? '';
+const n = (v) => (v === '' || v == null ? null : Number(v));
+const fromPct = (v) => (v === '' ? null : Number(v) / 100);
+
+function onSubmit(e) {
+  const form = e.target;
+  if (form.dataset.pfPersonForm) {
+    e.preventDefault();
+    const body = { accountId: form.dataset.pfPersonForm, department: val(form, 'department'), country: val(form, 'country'), role: val(form, 'role'), included: form.elements.included.checked, notes: val(form, 'notes') };
+    for (const [, fields] of FIELD_GROUPS) for (const [k] of fields) body[k] = n(val(form, k));
+    const moved = body.country !== S.country;
+    act(async () => { await post('person', body); if (moved) { S.personId = null; S.person = null; } }, moved ? `Saved, and moved to ${COUNTRY_NAMES[body.country]}` : 'Saved');
+    return;
+  }
+  if (form.dataset.pfSetform) {
+    e.preventDefault();
+    const s = JSON.parse(JSON.stringify(S.set.settings));
+    const kind = form.dataset.pfSetform;
+    if (kind === 'general') for (const k of ['unitHours', 'siteDayHours', 'tokenHours', 'workDays', 'holidays', 'statHolidays']) s[k] = n(val(form, k));
+    if (kind === 'departments') for (const d of S.set.departments) {
+      const x = s.departments[d.id];
+      if (d.sellable) { x.margin = fromPct(val(form, `${d.id}.margin`)); x.siteMargin = fromPct(val(form, `${d.id}.siteMargin`)); x.plannedUtilisation = fromPct(val(form, `${d.id}.plannedUtilisation`)); x.revenueTarget = n(val(form, `${d.id}.revenueTarget`)); }
+      x.overallWeight = n(val(form, `${d.id}.overallWeight`));
+    }
+    if (kind === 'scores') {
+      for (const d of S.set.departments) for (const k of Object.keys(s.weights[d.id])) s.weights[d.id][k] = n(val(form, `w.${d.id}.${k}`));
+      s.thresholds = {};
+      for (const k of Object.keys(S.set.kpis)) {
+        const conv = S.set.kpis[k].format === 'pct' ? fromPct : n;
+        const bad = conv(val(form, `t.${k}.bad`)), good = conv(val(form, `t.${k}.good`));
+        const d = S.set.kpis[k];
+        if (bad != null && good != null && (Math.abs(bad - d.bad) > 1e-9 || Math.abs(good - d.good) > 1e-9)) s.thresholds[k] = { bad, good };
+      }
+    }
+    if (kind === 'fund') {
+      s.fund.basis = val(form, 'basis'); s.fund.inPrice = form.elements.inPrice.checked; s.fund.growth = n(val(form, 'growth')); s.fund.maxTimeOffDays = n(val(form, 'maxTimeOffDays'));
+      for (const r of S.set.rewards) s.fund.values[r.id] = n(val(form, `v.${r.id}`)) ?? 0;
+    }
+    act(() => post('settings', { country: S.country, settings: s }), 'Settings saved');
+    return;
+  }
+  if (form.dataset.pfExpense) {
+    e.preventDefault();
+    const id = form.dataset.pfExpense === 'new' ? null : form.dataset.pfExpense;
+    act(() => post('expense', { id, country: S.country, name: val(form, 'name'), category: val(form, 'category'), department: val(form, 'department'), annual: n(val(form, 'annual')) }), id ? 'Saved' : 'Added');
+    return;
+  }
+  if (form.dataset.pfRevenue) {
+    e.preventDefault();
+    act(() => post('revenue', { country: S.country, month: val(form, 'month'), department: val(form, 'department'), amount: n(val(form, 'amount')), note: val(form, 'note') }), 'Added');
+    return;
+  }
+  if (form.hasAttribute('data-pf-access-add')) {
+    e.preventDefault();
+    const id = val(form, 'person');
+    if (!id) return;
+    act(() => post('access', { people: [...S.set.access.people.map((p) => p.id), id] }), 'Access changed');
+  }
+}

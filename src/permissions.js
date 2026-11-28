@@ -93,6 +93,8 @@ export const TILES = {
   org: { name: 'Company chart' },
   reports: { name: 'Reports', groups: ['management', 'lead'] },
   stock: { name: 'Stock', groups: ['developer'] },
+  // Opened only by the people named in its own settings (and hub admins), never by a group.
+  performance: { name: 'Performance', named: true },
 };
 
 // A rule: open to everyone, or to the roles, teams and leads of teams listed.
@@ -107,6 +109,7 @@ export function cleanRule(rule, { tile = false } = {}) {
 }
 export const defaultTileRule = (id) => {
   const t = TILES[id] || {};
+  if (t.named) return { open: false, groups: [], teams: [], leads: [] };
   return { open: !t.groups && !t.teams && !t.leads, groups: t.groups || [], teams: t.teams || [], leads: t.leads || [] };
 };
 export const defaultPermissionRule = (key) => ({ open: false, groups: PERMISSIONS[key]?.groups || [], teams: [], leads: PERMISSIONS[key]?.leads || [] });
@@ -114,7 +117,7 @@ export const defaultPermissionRule = (key) => ({ open: false, groups: PERMISSION
 // What's in force: the defaults, with whatever admins have changed on top.
 export function rulesFrom(config) {
   const c = config && typeof config === 'object' ? config : {};
-  const tiles = Object.fromEntries(Object.keys(TILES).map((id) => [id, c.tiles?.[id] ? cleanRule(c.tiles[id], { tile: true }) : defaultTileRule(id)]));
+  const tiles = Object.fromEntries(Object.keys(TILES).map((id) => [id, c.tiles?.[id] && !TILES[id].named ? cleanRule(c.tiles[id], { tile: true }) : defaultTileRule(id)]));
   const permissions = Object.fromEntries(Object.keys(PERMISSIONS).map((k) => [k,
     !PERMISSIONS[k].fixed && c.permissions?.[k] ? cleanRule(c.permissions[k]) : defaultPermissionRule(k)]));
   return { tiles, permissions };

@@ -1123,6 +1123,24 @@ The release notes come with the code (`src/features.js`), so each update that ad
 
 **Setting it up:** run every line of `schema-086.sql` in the D1 console.
 
+## Part 20f: Performance
+
+**Performance** turns each person's cost into what their time is worth in Units, works out what each department needs to charge, and scores how each department is doing, for the UK and Africa separately (Africa in rand).
+
+**Who can open it.** Only hub admins and the people added by name in its settings (the cog, then **Access**). Groups and teams never open it, and it isn't changed from Admin's Who can use what. Everyone added can see and change everyone's figures, including pay, and add or remove others. Nobody can take themselves off.
+
+**How it works out the figures:**
+- **Cost a year:** salary, bonus, employer NI (UIF in Africa), pension, external training and other costs, all typed in on each person (People, then their name).
+- **Billable hours:** working days (260, less holidays and bank holidays) × 7.5, less the hours set aside for professional development, mentoring, sales support, testing and team management. Operations and Sales have none.
+- **Velocity:** a person's cost ÷ their department's average cost. Above 1 means each of their hours counts for more than a standard hour. It's recorded by date whenever it changes, and time logged keeps the Velocity in force when it was logged.
+- **Units:** hours × Velocity ÷ 7.5. Each person's Units a year and a month, split into site days, product Units and what's left as engineering Units (Service: tokens of 4 hours).
+- **Prices:** each selling department's full cost (its people, its overheads, its share of Sales and Operations, and of the rewards fund) ÷ its Units gives the cost per Unit; the price is cost ÷ (1 − margin). Site days use the department's average hourly cost × 12 hours. Sales and Operations are shared over Projecting, Service and Condor by billable hours. Direct costs (hardware and licences for jobs) count in margins but not the Unit price.
+- **What happened:** billable time is time on customer projects and PSC (and MES for Condor); other time is internal. Revenue is the WIP's value of work done each month, for Projecting and Service; Condor's is typed in under **Revenue** in the settings.
+- **Scores:** each department has a few measures (utilisation, realisation, quote accuracy, gross margin, cost recovery; win rate, order book cover and revenue against target for Sales; debtor days, labour cost and overheads for Operations), each scored 0 to 100 between two figures that can be changed, and weighted. Overall is the weighted average of the departments.
+- **Rewards fund:** what the XP shop would cost if everyone took the best rewards they could, today and over the next 12 months. Cash is kept apart from time off, which is shown as Units of capacity lost. The cash figure can be added to prices.
+
+**Setting it up:** run every line of `schema-087.sql` in the D1 console. Then, in the tile's settings, add the people who should have access, check the general figures, margins and rewards values for each country, and add each department's expenses. Then enter each person's pay and time split under People. Anyone without a salary is listed but not counted until one is entered.
+
 ## Part 21: Sales (prospects and quotes)
 
 **Prospects.** New potential customers, with no project in Jira yet, are kept in the **Prospects** tab rather than as quotes. Each one records:

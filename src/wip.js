@@ -1108,7 +1108,11 @@ export async function recurring(env, viewer, { region } = {}) {
 
 export async function history(env, viewer, { region } = {}) {
   mustSee(viewer);
-  region = regionArg(region);
+  return historyRows(env, regionArg(region));
+}
+
+// The month-by-month figures, for the tiles that build on the WIP (Performance) and check their own access.
+export async function historyRows(env, region) {
   const { results } = await env.DB.prepare('SELECT month, data, source FROM wip_history WHERE region = ? ORDER BY month').bind(region).all();
   const rows = results.map((r) => { let d = {}; try { d = JSON.parse(r.data); } catch { /* empty */ } return { month: r.month, source: r.source, ...d }; });
   // This month so far, from the live figures.

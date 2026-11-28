@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS perf_people (account_id TEXT PRIMARY KEY, country TEXT, department TEXT, role TEXT, included INTEGER NOT NULL DEFAULT 1, salary REAL, bonus REAL, employer_tax REAL, pension REAL, training REAL, other_cost REAL, holidays REAL, stat_holidays REAL, prof_dev_h REAL, mentoring_h REAL, sales_support_h REAL, testing_h REAL, management_h REAL, site_days REAL, product_units REAL, notes TEXT, updated_at TEXT, updated_by TEXT);
+CREATE TABLE IF NOT EXISTS perf_velocity (account_id TEXT NOT NULL, from_date TEXT NOT NULL, velocity REAL NOT NULL, PRIMARY KEY (account_id, from_date));
+CREATE TABLE IF NOT EXISTS perf_expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL, department TEXT NOT NULL, name TEXT NOT NULL, category TEXT, annual REAL NOT NULL DEFAULT 0, updated_at TEXT, updated_by TEXT);
+CREATE TABLE IF NOT EXISTS perf_revenue (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL, department TEXT NOT NULL, month TEXT NOT NULL, amount REAL NOT NULL, note TEXT, updated_at TEXT, updated_by TEXT);
+CREATE INDEX IF NOT EXISTS idx_perf_revenue ON perf_revenue(country, month);
+CREATE TABLE IF NOT EXISTS perf_settings (country TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT, updated_by TEXT);

@@ -14,7 +14,7 @@ export const FEATURE_TILES = {
   pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', coshh: 'COSHH', nearmiss: 'Near misses',
   psc: 'PSC', contracts: 'Service contracts', capacity: 'Capacity', ims: 'IMS', training: 'Training & Policy', wip: 'WIP', invoicing: 'Invoicing',
   calls: '8x8 calls', it: 'IT support', requests: 'Requests', feedback: 'Feedback', vehicles: 'Vehicles', eotq: 'Employee of the Quarter',
-  shop: 'XP shop', org: 'Company chart', reports: 'Reports', admin: 'Admin',
+  shop: 'XP shop', org: 'Company chart', reports: 'Reports', performance: 'Performance', admin: 'Admin',
 };
 
 const f = (tile, id, text, added = null) => ({ id: `${tile}.${id}`, tile, text, added });
@@ -110,6 +110,14 @@ export const FEATURES = [
   f('stock', 'labels', 'Supplier labels read for part numbers, quantity, lot, serial and PO', '2026-11-25'),
   f('stock', 'eachscan', 'Boxed items scanned in one at a time, each with its own label and batch number', '2026-11-25'),
   f('stock', 'deleted', 'Deleting required stock asks why, and deleted lines can be restored from the settings', '2026-11-25'),
+
+  // Performance
+  f('performance', 'tile', 'Performance tile for the people named in its settings: each person\'s costs, time split and Velocity, kept by date', '2026-11-28'),
+  f('performance', 'units', 'Capacity in Units, site days and 4-hour tokens, yearly and monthly, for each person and department', '2026-11-28'),
+  f('performance', 'pricing', 'Cost and quote price per Unit, site day and token, with Sales, Operations and the rewards fund spread over the selling departments', '2026-11-28'),
+  f('performance', 'scores', 'A 0 to 100 score for each department and the business, with UK and Africa side by side', '2026-11-28'),
+  f('performance', 'kpis', 'Utilisation, realisation, quote accuracy, margins, cost recovery, win rate, order book cover and debtor days', '2026-11-28'),
+  f('performance', 'fund', 'XP rewards fund: what it would cost if everyone took the best rewards they could, cash kept apart from time off', '2026-11-28'),
 
   // COSHH
   f('coshh', 'assessments', 'An assessment for each substance kept, filed as a PDF laid out like the paper form'),

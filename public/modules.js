@@ -90,6 +90,13 @@ export const MODULES = [
     detail: () => 'Parts for each job, intake, picking and stock checks',
   },
   {
+    id: 'performance',
+    name: 'Performance',
+    route: '#/performance',
+    icon: icon('<path d="M4 18.5a8 8 0 1116 0"/><path d="M12 18.5l4-6"/><path d="M7.2 14.5h.01M9 11.2h.01M12 10h.01M16.8 14.5h.01"/>'),
+    detail: () => 'Units, Velocity, pricing and how each department is doing',
+  },
+  {
     id: 'coshh',
     name: 'COSHH',
     route: '#/coshh',

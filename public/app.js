@@ -750,6 +750,14 @@ const pages = {
     },
   },
 
+  '#/performance': {
+    band: () => '<h1>Performance</h1><p>What each department costs, what its time is worth in Units, and how it\'s doing.</p>',
+    async render() {
+      const ui = await perfUi();
+      return ui.render();
+    },
+  },
+
   '#/custfeedback': {
     band: () => '<h1>Customer Feedback</h1><p>What customers say at the end of a visit, before they sign off the point of work assessment.</p>',
     render: () => cfRender(),
@@ -2353,6 +2361,7 @@ async function renderSettings(route) {
   if (route === '#/feedback') settingsData.feedback = await api('/api/feedback/settings').catch((err) => ({ error: err.message }));
   if (route === '#/jobs' && !jsData) await jobsSettingsLoad();
   if (route === '#/stock') settingsData.stock = await (await stockUi()).settingsRender();
+  if (route === '#/performance') settingsData.performance = await (await perfUi()).settingsRender();
   const back = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-settings="close">Back to the app</button></div>`;
   if (me.user.isAdmin) await loadAccess().catch(() => null);
   return back + TILE_SETTINGS[route].render() + accessCardHtml(route);
@@ -9367,7 +9376,7 @@ function accRuleHtml(kind, item, { title = item.name, about = '', expanded = fal
   return `<div class="acc-rule" data-acc-rule="${esc(id)}" data-kind="${kind}" data-key="${esc(item.key || item.id)}"${expanded ? ' data-expanded' : ''}>
       <div class="acc-head"><span><b>${esc(title)}</b>${item.changed ? ' <span class="acc-changed">Changed</span>' : ''}${about ? `<small class="muted">${esc(about)}</small>` : ''}</span>
         <button class="linklike acc-count" data-acc-people>${n(people.length)} ${people.length === 1 ? 'person' : 'people'}</button></div>
-      ${item.fixed ? '<p class="muted" style="margin:.25rem 0 0">Admins only. This can\'t be changed, so nobody is locked out.</p>' : `
+      ${item.named ? '<p class="muted" style="margin:.25rem 0 0">Only admins and the people named in the tile\'s own settings.</p>' : item.fixed ? '<p class="muted" style="margin:.25rem 0 0">Admins only. This can\'t be changed, so nobody is locked out.</p>' : `
       <p class="acc-summary">${esc(accSay(r))}${expanded ? '' : ` <button class="linklike" data-acc-edit>${editing ? 'Done' : 'Change'}</button>`}</p>
       <div class="acc-edit"${editing ? '' : ' hidden'}>
       ${kind === 'tile' ? `<label class="inline-check"><input type="checkbox" data-acc-open${r.open ? ' checked' : ''}> Everyone</label>` : ''}
@@ -9472,6 +9481,7 @@ function accessCardHtml(route) {
   const tile = mod && accessData.tiles.find((t) => t.id === mod.id);
   const perms = mod ? accessData.permissions.filter((p) => p.tile === mod.id) : [];
   if (!tile && !perms.length) return '';
+  if (tile?.named) return '';
   return `<div class="card acc-card" style="margin-top:1rem">
       <h2 style="margin-top:0">Who can use this</h2>
       <div class="acc-list">${tile ? accRuleHtml('tile', tile, { title: 'Open the tile', expanded: true }) : ''}
@@ -17096,6 +17106,7 @@ const WAITING_FOR = {
   '#/docs': () => 'Loading the documents',
   '#/custfeedback': () => 'Loading customer feedback',
   '#/stock': () => 'Loading stock',
+  '#/performance': () => 'Loading performance',
   '#/features': () => 'Loading features',
   '#/quotes': () => (quotesView?.kind === 'new' ? 'Fetching customers from Jira' : quotesOpenRefresh ? 'Reading quotes from Jira' : 'Loading'),
   '#/condor': () => (condorTab === 'triage' || condorTab === 'plan' ? 'Fetching releases from Jira' : condorTab === 'notes' && (rn.stale || !rn.data) ? 'Reading the release from Jira' : 'Loading'),
@@ -17137,13 +17148,15 @@ const TILE_SETTINGS = {
   '#/wip': { label: 'WIP settings', render: () => settingsWipHtml(), who: 'Management and admins.', can: 'wip' },
   '#/jobs': { label: 'Jobs settings', render: () => settingsJobsHtml(), who: 'Admins, team leads, Management and developers.', can: 'jobDocs' },
   '#/stock': { label: 'Stock settings', render: () => settingsData.stock || '', who: 'Admins, team leads, management and developers.', can: 'stockManage' },
+  '#/performance': { label: 'Performance settings', render: () => settingsData.performance || '', who: 'Admins and the people given access below.', tile: 'performance' },
 };
 let settingsOpen = null;
 let settingsData = null;
 
 function cogButton(route) {
   if (PRACTICE || !TILE_SETTINGS[route]) return '';
-  if (!me?.user?.isAdmin && !(TILE_SETTINGS[route].can && me?.user?.can?.[TILE_SETTINGS[route].can])) return '';
+  const ts = TILE_SETTINGS[route];
+  if (!me?.user?.isAdmin && !(ts.can && me?.user?.can?.[ts.can]) && !(ts.tile && me?.user?.tiles?.[ts.tile])) return '';
   return `<button class="cog" data-settings="${route}" aria-label="${esc(TILE_SETTINGS[route].label)}" title="${esc(TILE_SETTINGS[route].label)}">
       ${svgIcon('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>')}
     </button>`;
@@ -19839,6 +19852,13 @@ function featuresNew() {
 }
 
 // The Stock tile lives in its own module, loaded when it's first opened.
+let perfMod = null;
+async function perfUi() {
+  perfMod ||= await import('./performance-ui.js');
+  perfMod.init({ api, esc, toast, saveFile, me: () => me });
+  return perfMod;
+}
+
 let stockMod = null;
 async function stockUi() {
   stockMod ||= await import('./stock-ui.js');

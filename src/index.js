@@ -302,7 +302,7 @@ async function devRoute(request, env, url, real) {
 // The requests that belong to one tile alone.
 const TILE_APIS = {
   condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'],
-  requests: ['/api/requests'], feedback: ['/api/feedback'], stock: ['/api/stock'], vehicles: ['/api/vehicles'], eotq: ['/api/eotq'], nearmiss: ['/api/nearmiss'],
+  requests: ['/api/requests'], feedback: ['/api/feedback'], stock: ['/api/stock'], performance: ['/api/performance/'], vehicles: ['/api/vehicles'], eotq: ['/api/eotq'], nearmiss: ['/api/nearmiss'],
 };
 
 // Developers can reach the hub's technical side of Admin, and nothing else there.
@@ -1176,6 +1176,27 @@ async function route(request, env, url, user) {
     }
   }
 
+  // Performance: costs, Units and Velocity, prices and department scores. Named people only.
+  if (pathname.startsWith('/api/performance/')) {
+    const P = await import('./performance.js');
+    const q = (k) => url.searchParams.get(k);
+    const sub = pathname.slice('/api/performance/'.length);
+    if (method === 'GET') {
+      const get = {
+        overview: () => P.overview(env, user, { country: q('country'), months: q('months') }),
+        people: () => P.people(env, user, { country: q('country') }),
+        person: () => P.personDetail(env, user, { id: q('id'), country: q('country') }),
+        settings: () => P.settingsView(env, user, { country: q('country') }),
+      };
+      if (get[sub]) return json(await get[sub]());
+    }
+    if (method === 'POST') {
+      const post = { person: P.savePerson, settings: P.saveSettings, expense: P.saveExpense, 'expense-remove': P.removeExpense,
+        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess };
+      if (post[sub]) return json(await post[sub](env, user, await request.json().catch(() => ({}))));
+    }
+  }
+
   // Job documents: chosen per category, filled in on the job, laid out by the hub and put on the category in Jira.
   if (pathname.startsWith('/api/docs')) {
     const D = await import('./docs.js');
@@ -1706,7 +1727,7 @@ async function accessOverview(env) {
   return {
     groups: Object.entries(GROUPS).map(([k, g]) => [k, g.name]), teams: ALL_TEAMS,
     tiles: Object.entries(TILES).map(([id, t]) => ({ id, name: t.name, rule: rules.tiles[id], changed: !same(rules.tiles[id], defaultTileRule(id)),
-      admins: Array.isArray(config.tileAdmins?.[id]) ? config.tileAdmins[id] : [], split: COUNTRY_TILES.includes(id) })),
+      admins: Array.isArray(config.tileAdmins?.[id]) ? config.tileAdmins[id] : [], split: COUNTRY_TILES.includes(id), named: Boolean(t.named) })),
     permissions: Object.entries(PERMISSIONS).map(([key, p]) => ({ key, name: p.name, about: p.about, tile: p.tile || null, fixed: Boolean(p.fixed),
       rule: rules.permissions[key], changed: !same(rules.permissions[key], defaultPermissionRule(key)) })),
     people: results.map((e) => {
@@ -1742,6 +1763,7 @@ async function saveAccess(env, user, body) {
   const bad = (message) => { const err = new Error(message); err.status = 400; return err; };
   if (!kind || !(kind === 'tile' ? TILES[key] : PERMISSIONS[key])) throw bad('That isn\'t a tile or permission the hub knows.');
   if (kind === 'permission' && PERMISSIONS[key].fixed) throw bad('Admin access can\'t be changed, so nobody is locked out.');
+  if (kind === 'tile' && TILES[key].named) throw bad(`${TILES[key].name} is opened only by the people named in its own settings.`);
   const config = JSON.parse(JSON.stringify(await loadAccessConfig(env)));
   const bucket = kind === 'tile' ? 'tiles' : 'permissions';
   config[bucket] ||= {};
