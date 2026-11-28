@@ -1,11 +1,6 @@
-// Today's price for a part from its supplier's own website, against the cost in Quoter's item list.
-//
-// Each supplier has a search address with {part} where the part number goes (in the quote settings),
-// and any part can be given its exact product page instead. The page is read for a price the way
-// shops publish it for search engines (structured product data), then from price tags, then from the
-// first price after the part number in the page. Sites that need a login for trade prices, that build
-// their prices in the browser, or that turn away automated visits can't be read; the quote says so.
-// Results are kept, so the quote shows the last price found and when.
+// Price checks: each part's cost is checked against its supplier's page at least once a month
+// before a quote with it goes to Quoter. The page opens in the person's own browser (suppliers'
+// sites turn away the hub itself), from the part's own link if it has one, or the supplier's search.
 
 export const SUPPLIER_SITES = `RS Components | https://uk.rs-online.com/web/c/?searchTerm={part} | ex VAT
 Radwell | https://www.radwell.co.uk/en-GB/Search/?q={part} | ex VAT
@@ -19,9 +14,7 @@ Comms Express | https://www.comms-express.com/search/?q={part} | ex VAT
 Broadband Buyer | https://www.broadbandbuyer.com/search/?q={part} | ex VAT
 Scales and Balances | https://www.scalesandbalances.co.uk/search?q={part} | ex VAT`;
 
-const VAT = 1.2;
-const PER_RUN = 20;   // pages read in one go, well inside the Worker's 50 calls out
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+export const CHECK_MONTHS = 1;
 
 // "Name | search address | ex VAT" lines.
 export function parseSites(text) {
@@ -36,116 +29,64 @@ export function siteFor(sites, supplier) {
   return sites.find((s) => { const n = words(s.name); return n && (w.includes(n) || n.includes(w.split(' ')[0])); }) || null;
 }
 
-const money = (v) => { const x = Number(String(v ?? '').replace(/[^0-9.]/g, '')); return Number.isFinite(x) && x > 0 ? x : null; };
-const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export const norm = (s) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// A line's (or item's) part: its part number, supplier code or name.
+export const keyOf = (l) => norm(l.part_number || l.code || l.supplier_sku || l.name);
 
-// The price on a page, preferring one tied to the part number.
-export function readPrice(html, part) {
-  const want = norm(part);
-  const found = [];
-  // 1. Structured product data.
-  for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
-    let data; try { data = JSON.parse(m[1].trim()); } catch { continue; }
-    const walk = (o) => {
-      if (!o || typeof o !== 'object') return;
-      if (Array.isArray(o)) { o.forEach(walk); return; }
-      const types = [].concat(o['@type'] || []).map(String);
-      if (types.includes('Product') || o.offers) {
-        const ids = [o.sku, o.mpn, o.productID, o.gtin13, o.name].map(norm);
-        const offers = [].concat(o.offers || []).flatMap((x) => (x?.offers ? [].concat(x.offers) : [x]));
-        for (const of of offers) {
-          const price = money(of?.price ?? of?.lowPrice ?? of?.priceSpecification?.price);
-          if (price) found.push({ price, currency: of.priceCurrency || of.priceSpecification?.priceCurrency || null, match: Boolean(want && ids.some((i) => i && (i.includes(want) || want.includes(i)) && i.length >= 3)),
-            incVat: of.priceSpecification?.valueAddedTaxIncluded ?? null, how: 'product data' });
-        }
-      }
-      for (const v of Object.values(o)) if (v && typeof v === 'object') walk(v);
-    };
-    walk(data);
-  }
-  const best = found.find((f) => f.match) || (found.length === 1 ? found[0] : null);
-  if (best) return best;
-  // 2. Price tags.
-  const meta = html.match(/<meta[^>]+(?:property|name|itemprop)=["'](?:product:price:amount|og:price:amount|price)["'][^>]*content=["']([^"']+)["']/i)
-    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name|itemprop)=["'](?:product:price:amount|og:price:amount|price)["']/i)
-    || html.match(/itemprop=["']price["'][^>]*content=["']([^"']+)["']/i);
-  if (meta && money(meta[1])) return { price: money(meta[1]), currency: (html.match(/(?:product:price:currency|og:price:currency|priceCurrency)["'][^>]*content=["']([A-Z]{3})/i) || [])[1] || null, match: false, incVat: null, how: 'price tag' };
-  // 3. The first pound price after the part number.
-  if (want) {
-    const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&pound;|&#163;/g, '£').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ');
-    const at = norm(text).indexOf(want);
-    if (at >= 0) {
-      // Find roughly the same place in the spaced text.
-      let i = 0, k = 0; while (i < text.length && k < at) { if (/[A-Za-z0-9]/.test(text[i])) k++; i++; }
-      const near = text.slice(i, i + 1500).match(/£\s?([0-9][0-9,]*\.?[0-9]{0,2})/);
-      if (near && money(near[1])) return { price: money(near[1]), currency: 'GBP', match: true, incVat: null, how: 'page text' };
-    }
-  }
-  if (found.length) return { ...found[0], how: `${found[0].how}, not tied to the part` };
+// Where to check a part: its own page, or its supplier's search for its code.
+export function linkFor(l, sites, pages) {
+  const page = pages.get(keyOf(l));
+  if (page) return { url: page, kind: 'page' };
+  const site = siteFor(sites, l.supplier);
+  const part = String(l.supplier_sku || l.part_number || l.code || '').split(/[|,]/)[0].trim();
+  if (site && part) return { url: site.url.replace('{part}', encodeURIComponent(part)), kind: 'search', site: site.name, incVat: site.incVat };
   return null;
 }
 
-async function fetchPage(url) {
-  const r = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml', 'accept-language': 'en-GB,en;q=0.9' }, redirect: 'follow' });
-  if (r.status === 403 || r.status === 429 || r.status === 503) return { blocked: r.status };
-  if (!r.ok) return { error: r.status };
-  return { html: (await r.text()).slice(0, 3_000_000), url: r.url || url };
+// Due when never checked, or last checked more than a month ago.
+export function isDue(checkedAt, today = new Date()) {
+  if (!checkedAt) return true;
+  const limit = new Date(today); limit.setUTCMonth(limit.getUTCMonth() - CHECK_MONTHS);
+  return new Date(checkedAt) < limit;
 }
 
-// Check the lines' parts. Returns what was found for each, and keeps it.
-export async function check(env, { lines, sites, pages = new Map(), limit = PER_RUN }) {
-  const now = new Date().toISOString();
-  const out = {};
-  let read = 0, left = 0;
-  for (const l of lines) {
-    const part = l.supplier_sku || l.part_number;
-    const key = norm(l.part_number || l.supplier_sku || l.name);
-    if (!key) continue;
-    const page = pages.get(key) || null;
-    const site = siteFor(sites, l.supplier);
-    if (!page && (!site || !part)) { out[l.id] = { status: 'no-site', supplier: l.supplier || null }; continue; }
-    if (read >= limit) { left++; continue; }
-    read++;
-    const url = page || site.url.replace('{part}', encodeURIComponent(String(part).split(/[|,]/)[0].trim()));
-    let res;
-    try {
-      const got = await fetchPage(url);
-      if (got.blocked) res = { status: 'blocked', detail: `${site?.name || 'The site'} turned the hub away (${got.blocked})` };
-      else if (got.error) res = { status: 'failed', detail: `The page answered ${got.error}` };
-      else {
-        const p = readPrice(got.html, part || l.name);
-        if (!p) res = { status: 'no-price', detail: 'No price on the page: it may need a login or be built in the browser' };
-        else {
-          const inc = p.incVat ?? (page ? false : site?.incVat ?? false);
-          const price = p.currency && p.currency !== 'GBP' ? null : inc ? p.price / VAT : p.price;
-          res = price == null ? { status: 'no-price', detail: `The price is in ${p.currency}` } : { status: 'found', price, how: p.how, matched: p.match };
-        }
-        res.url = got.url;
-      }
-    } catch (err) { res = { status: 'failed', detail: err.message }; }
-    res.url ||= url;
-    res.supplier = site?.name || l.supplier || null;
-    out[l.id] = { ...res, checkedAt: now };
-    await env.DB.prepare(`INSERT INTO supplier_prices (part_key, supplier, status, price, detail, how, url, checked_at, found_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(part_key) DO UPDATE SET supplier = excluded.supplier, status = excluded.status, price = COALESCE(excluded.price, supplier_prices.price),
-        detail = excluded.detail, how = excluded.how, url = excluded.url, checked_at = excluded.checked_at, found_at = COALESCE(excluded.found_at, supplier_prices.found_at)`)
-      .bind(key, res.supplier, res.status, res.status === 'found' ? res.price : null, res.detail || null, res.how || null, res.url, now, res.status === 'found' ? now : null)
-      .run().catch((err) => console.warn('Supplier price not kept:', err.message));
-  }
-  return { results: out, read, left };
-}
+// Which lines need their price checking: bought-in parts.
+export const needsCheck = (l) => l.stored !== false && (l.grp === 'hardware' || (l.grp === 'general' && Boolean(l.supplier)));
 
-// The last check of each line's part, and its product page if one was given.
 export async function known(env, lines) {
-  const keys = [...new Set(lines.map((l) => norm(l.part_number || l.supplier_sku || l.name)).filter(Boolean))];
-  const prices = new Map(), pages = new Map();
+  const keys = [...new Set(lines.map(keyOf).filter(Boolean))];
+  const checks = new Map(), pages = new Map();
   for (let i = 0; i < keys.length; i += 40) {
     const part = keys.slice(i, i + 40);
     const q = part.map(() => '?').join(', ');
-    const { results: p } = await env.DB.prepare(`SELECT * FROM supplier_prices WHERE part_key IN (${q})`).bind(...part).all().catch(() => ({ results: [] }));
-    for (const r of p) prices.set(r.part_key, r);
+    const { results: c } = await env.DB.prepare(`SELECT * FROM price_checks WHERE part_key IN (${q})`).bind(...part).all().catch(() => ({ results: [] }));
+    for (const r of c) checks.set(r.part_key, r);
     const { results: g } = await env.DB.prepare(`SELECT * FROM supplier_pages WHERE part_key IN (${q})`).bind(...part).all().catch(() => ({ results: [] }));
     for (const r of g) pages.set(r.part_key, r.url);
   }
-  return { prices, pages, keyOf: (l) => norm(l.part_number || l.supplier_sku || l.name) };
+  return { checks, pages };
+}
+
+export async function recordCheck(env, l, { by = null, cost = null } = {}) {
+  const key = keyOf(l);
+  if (!key) return;
+  await env.DB.prepare('INSERT INTO price_checks (part_key, checked_at, checked_by, cost) VALUES (?, ?, ?, ?) ON CONFLICT(part_key) DO UPDATE SET checked_at = excluded.checked_at, checked_by = excluded.checked_by, cost = excluded.cost')
+    .bind(key, new Date().toISOString(), by, cost).run().catch((err) => console.warn('Price check not kept:', err.message));
+}
+
+export async function setPage(env, key, url, by = null) {
+  const u = String(url || '').trim();
+  if (u && !/^https?:\/\/\S+$/i.test(u)) throw new Error('Paste the page\'s full address, starting https://');
+  if (u) await env.DB.prepare('INSERT INTO supplier_pages (part_key, url, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(part_key) DO UPDATE SET url = excluded.url, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
+    .bind(key, u.slice(0, 600), by, new Date().toISOString()).run();
+  else await env.DB.prepare('DELETE FROM supplier_pages WHERE part_key = ?').bind(key).run();
+}
+
+// Whether a page is there at all. A site that turns the hub away may still be fine in a browser, so only
+// "not found" counts.
+export async function pageStatus(url) {
+  try {
+    const r = await fetch(url, { method: 'GET', redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (Promtek Hub link check)', accept: 'text/html' } });
+    return { notFound: r.status === 404 || r.status === 410, status: r.status };
+  } catch { return { notFound: false, status: null }; }
 }

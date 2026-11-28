@@ -999,10 +999,10 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/quotes/spares') return json(await Quotes.setSpares(env, user, body));
     if (method === 'POST' && pathname === '/api/quotes/spare') return json(await Quotes.spareItem(env, user, body));
     if (method === 'POST' && pathname === '/api/quotes/spare-section') return json(await Quotes.spareSection(env, user, body));
-    if (method === 'POST' && pathname === '/api/quotes/supplier-prices') return json(await Quotes.supplierCheck(env, user, body));
-    if (method === 'POST' && pathname === '/api/quotes/supplier-typed') return json(await Quotes.supplierTyped(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/price-check') return json(await Quotes.priceCheck(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/link-status') return json(await Quotes.linkStatus(env, user, body));
     if (method === 'POST' && pathname === '/api/quotes/supplier-page') return json(await Quotes.supplierPage(env, user, body));
-    if (method === 'GET' && pathname === '/api/quotes/items') return json(await Quotes.searchItems(env, user, { q: url.searchParams.get('q'), quoteId: url.searchParams.get('quote') }));
+    if (method === 'GET' && pathname === '/api/quotes/items') return json(await Quotes.searchItems(env, user, { q: url.searchParams.get('q'), quoteId: url.searchParams.get('quote'), grp: url.searchParams.get('grp') }));
     if (method === 'POST' && pathname === '/api/quotes/build') {
       const r = await Quotes.buildInQuoter(env, user, { ...body, origin: url.origin });
       if (r.done) await Audit.record(env, user, { area: 'Quotes', action: 'Quote built in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: '', after: r.number || r.quoterId }] });
@@ -1016,7 +1016,12 @@ async function route(request, env, url, user) {
         const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;
         return json({ settings: await Qr.settings(env), configured: Qr.configured(env), templates, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
           items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
-          labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name) });
+          labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
+          itemLinks: await Quotes.itemLinks(env) });
+      }
+      if (method === 'POST' && sub === 'item-link') {
+        if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
+        return json(await Quotes.supplierPage(env, user, { key: body.key, url: body.url }));
       }
       if (method === 'POST' && sub === 'settings') return json(await Qr.saveSettings(env, user, body));
       if (method === 'POST' && sub === 'sync') return json(await Qr.syncItems(env, user));

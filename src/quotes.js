@@ -314,15 +314,16 @@ export async function get(env, viewer, id) {
   const Qr = await import('./quoter.js');
   const { plan: planned, country, items, lines, settings: qs, tokensLeft } = await planFor(env, q, { store: !q.quoter_built_at && !q.quoter_pending && !q.epic_key });
   for (const s of withHelp) if (s.help?.units) s.help.units.quotedLines = planned.quoted[s.discipline] || null;
+  planned.problems.push(...await priceProblems(env, lines));
   const bought = lines.length ? await Qr.lastBought(env, lines.filter((l) => l.grp !== 'invoicing').map((l) => ({ id: l.id, code: l.part_number, supplier_sku: l.supplier_sku, name: l.name }))) : new Map();
   const SP = await import('./supplierprices.js');
   const sup = await SP.known(env, lines);
+  const sites = SP.parseSites(qs.supplierSites);
   for (const g of planned.groups) for (const l of g.lines) if (l.stored) {
     l.bought = bought.get(l.id) || null;
-    const k = sup.keyOf(l);
-    const p = sup.prices.get(k);
-    l.supplierPrice = p ? { status: p.status, how: p.how, price: p.price, supplier: p.supplier, detail: p.detail, url: p.url, checkedAt: p.checked_at, foundAt: p.found_at } : null;
-    l.supplierPage = sup.pages.get(k) || null;
+    const c = sup.checks.get(SP.keyOf(l));
+    l.priceCheck = SP.needsCheck(l) ? { checkedAt: c?.checked_at || null, cost: c?.cost ?? null, due: SP.isDue(c?.checked_at) } : null;
+    l.link = SP.linkFor(l, sites, sup.pages);
     const it = l.item_id ? [...items.values()].find((x) => x.id === l.item_id) : null;
     l.itemCost = it ? (country === 'sa' ? it.cost_zar : it.cost_gbp) : null;
   }
@@ -947,6 +948,16 @@ export async function saveContact(env, viewer, input) {
 }
 
 const LINE_GROUPS = ['invoicing', ...DISCIPLINE_ORDER, 'general'];
+// The Quoter categories each section takes. Everything else takes whatever the others don't.
+export const GROUP_CATEGORIES = { hardware: ['Hardware'], software: ['Software'], condor: ['Condor Platform'], engineering: ['Engineering', 'Maintenance'], invoicing: ['Invoicing', 'Token Allocation'] };
+const GROUP_TITLES = { hardware: 'Hardware', software: 'Software', condor: 'Condor', engineering: 'Site visit', invoicing: 'Invoicing terms', general: 'Everything else' };
+const OWNED = ['Hardware', 'Software', 'Condor Platform'];
+export function fitsGroup(grp, category) {
+  const c = String(category || '').trim().toLowerCase();
+  if (grp === 'general') return !OWNED.some((x) => x.toLowerCase() === c);
+  const allowed = GROUP_CATEGORIES[grp];
+  return !allowed || allowed.some((x) => x.toLowerCase() === c);
+}
 export async function saveLine(env, viewer, input) {
   const q = await editableQuote(env, viewer, input.quoteId);
   const n = (v, lo = -1e9, hi = 1e9) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Math.min(hi, Math.max(lo, Number(v))));
@@ -981,6 +992,10 @@ export async function saveLine(env, viewer, input) {
   if (input.updateItem && v.item_id && input.unitCost !== undefined && v.unit_cost != null) {
     const Qr = await import('./quoter.js');
     itemCost = await Qr.setItemCost(env, { itemId: v.item_id, cost: v.unit_cost, country: await countryOfQuote(env, q) });
+    await (await import('./supplierprices.js')).recordCheck(env, v, { by: viewer.accountId || null, cost: v.unit_cost });
+  }
+  if (!input.anySection && (input.itemId || !before) && !fitsGroup(v.grp, v.category)) {
+    throw new Error(`${v.name} is ${v.category || 'uncategorised'}, so it can't go under ${GROUP_TITLES[v.grp] || 'this section'}.`);
   }
   v.grp ||= /invoic|token allocation/i.test(v.category || '') ? 'invoicing' : /hardware/i.test(v.category || '') ? 'hardware' : /condor/i.test(v.category || '') ? 'condor' : 'general';
   v.quantity ??= 1;
@@ -1021,11 +1036,12 @@ export async function moveLine(env, viewer, input) {
   return { ok: true };
 }
 
-export async function searchItems(env, viewer, { q, quoteId }) {
+export async function searchItems(env, viewer, { q, quoteId, grp = null }) {
   if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can add items to a quote.');
   const quote = quoteId ? await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(Number(quoteId)).first() : null;
   const Qr = await import('./quoter.js');
-  return { items: await Qr.searchItems(env, { q, country: quote ? await countryOfQuote(env, quote) : 'uk' }) };
+  const items = await Qr.searchItems(env, { q, country: quote ? await countryOfQuote(env, quote) : 'uk', limit: grp ? 50 : 20 });
+  return { items: (grp && LINE_GROUPS.includes(grp) ? items.filter((i) => fitsGroup(grp, i.category)) : items).slice(0, 20) };
 }
 
 // "Build Quote": the hub quote as a draft in Quoter, after which it's edited there.
@@ -1038,6 +1054,8 @@ export async function buildInQuoter(env, viewer, input) {
   if (!q.quote_key) throw new Error('The quote needs its Jira key first, for the quote number.');
   const Qr = await import('./quoter.js');
   const { plan: planned, country, lines, settings: qs } = await planFor(env, q);
+  if (!qs.enabled || !Qr.configured(env)) throw Object.assign(new Error('Building quotes in Quoter isn\'t switched on yet.'), { status: 400 });
+  planned.problems.push(...await priceProblems(env, lines));
   if (!q.quoter_pending && planned.problems.length) throw Object.assign(new Error(planned.problems.join(' ')), { status: 400 });
   const r = await Qr.build(env, viewer, { quote: q, all: planned.sendable, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`], origin: input.origin || '' });
   return { ...r, quoteKey: q.quote_key };
@@ -1249,7 +1267,7 @@ export async function condorItem(env, viewer, input) {
   const q = await editableQuote(env, viewer, input.quoteId);
   if (input.on) {
     const have = await env.DB.prepare("SELECT id FROM quote_lines WHERE quote_id = ? AND grp = 'condor' AND item_id = ?").bind(q.id, String(input.itemId)).first();
-    if (!have) await saveLine(env, viewer, { quoteId: q.id, itemId: input.itemId, group: 'condor' });
+    if (!have) await saveLine(env, viewer, { quoteId: q.id, itemId: input.itemId, group: 'condor', anySection: true });
   } else {
     await env.DB.prepare("DELETE FROM quote_lines WHERE quote_id = ? AND grp = 'condor' AND item_id = ?").bind(q.id, String(input.itemId)).run();
   }
@@ -1351,7 +1369,7 @@ async function putSpare(env, viewer, q, item, input, st, sa) {
   const groups = st.parsedOptions.get(item.name.toLowerCase());
   const extra = groups ? withOptions(item, groups, input.options ?? parse(have?.options, {}), sa) : null;
   if (!have) {
-    await saveLine(env, viewer, { quoteId: q.id, itemId: item.id, group: 'hardware', quantity: qty });
+    await saveLine(env, viewer, { quoteId: q.id, itemId: item.id, group: 'hardware', quantity: qty, anySection: true });
     const made = await env.DB.prepare("SELECT id FROM quote_lines WHERE quote_id = ? AND grp = 'hardware' AND item_id = ? ORDER BY id DESC").bind(q.id, item.id).first();
     if (extra) await env.DB.prepare('UPDATE quote_lines SET options = ?, unit_cost = ?, unit_price = ?, description = ? WHERE id = ?').bind(JSON.stringify(extra.options), extra.unit_cost, extra.unit_price, extra.description, made.id).run();
     return;
@@ -1380,50 +1398,65 @@ export async function spareSection(env, viewer, input) {
 
 // ---------- Supplier prices ----------
 
-// Today's price for each hardware part from its supplier's website, against the cost on the line.
-// A run reads up to 20 pages; the rest are read on the next press.
-export async function supplierCheck(env, viewer, input) {
-  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can check prices.');
+// Parts on the quote whose price hasn't been checked in the last month.
+async function priceProblems(env, lines) {
   const SP = await import('./supplierprices.js');
-  const Qr = await import('./quoter.js');
-  const st = await Qr.settings(env);
-  const { results } = await env.DB.prepare("SELECT * FROM quote_lines WHERE quote_id = ? AND grp NOT IN ('invoicing') ORDER BY grp, position, id").bind(Number(input.quoteId)).all();
-  const lines = results.filter((l) => !input.lineId || l.id === Number(input.lineId));
-  const { pages } = await SP.known(env, lines);
-  const r = await SP.check(env, { lines, sites: SP.parseSites(st.supplierSites), pages });
-  return { prices: r.results, read: r.read, left: r.left };
+  const parts = lines.filter((l) => SP.needsCheck(l));
+  if (!parts.length) return [];
+  const { checks } = await SP.known(env, parts);
+  const due = parts.filter((l) => SP.isDue(checks.get(SP.keyOf(l))?.checked_at));
+  return due.length ? [`${due.length === 1 ? `${due[0].name} needs` : `${due.length} items need`} a Price Check: ${due.length === 1 ? 'its' : 'their'} price hasn't been checked in the last month.`] : [];
 }
 
-// A price seen on the supplier's page, typed in when the hub can't read it.
-export async function supplierTyped(env, viewer, input) {
-  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can change this.');
-  const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), Number(input.quoteId)).first();
+// A Price Check: the cost is right, or here's the new one (which goes into the item list and Quoter too).
+export async function priceCheck(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), q.id).first();
   if (!l) throw new Error('That line has gone.');
   const SP = await import('./supplierprices.js');
-  const key = (await SP.known(env, [l])).keyOf(l);
-  const price = input.price === '' || input.price == null ? null : Number(input.price);
-  if (price != null && (!Number.isFinite(price) || price < 0)) throw new Error('The price has to be a number.');
-  const now = new Date().toISOString();
-  if (price == null) { await env.DB.prepare('DELETE FROM supplier_prices WHERE part_key = ?').bind(key).run(); return { ok: true }; }
-  await env.DB.prepare(`INSERT INTO supplier_prices (part_key, supplier, status, price, detail, how, url, checked_at, found_at) VALUES (?, ?, 'found', ?, NULL, 'typed', ?, ?, ?)
-    ON CONFLICT(part_key) DO UPDATE SET status = 'found', price = excluded.price, detail = NULL, how = 'typed', checked_at = excluded.checked_at, found_at = excluded.found_at, supplier = COALESCE(supplier_prices.supplier, excluded.supplier)`)
-    .bind(key, l.supplier || null, price, input.url || null, now, now).run();
-  return { ok: true };
+  let itemCost = null;
+  let cost = l.unit_cost;
+  if (input.cost !== undefined && input.cost !== '' && input.cost != null) {
+    cost = Number(input.cost);
+    if (!Number.isFinite(cost) || cost < 0) throw new Error('The cost has to be a number.');
+    const r = await saveLine(env, viewer, { quoteId: q.id, id: l.id, unitCost: cost, updateItem: true });
+    itemCost = r.itemCost;
+  } else {
+    await SP.recordCheck(env, l, { by: viewer.accountId || null, cost });
+  }
+  return { ok: true, itemCost };
 }
 
-// The exact page for a part on its supplier's website, when searching doesn't find it.
+// The link a part's Price Check opens, for when the supplier's search doesn't find it.
 export async function supplierPage(env, viewer, input) {
   if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can change this.');
-  const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), Number(input.quoteId)).first();
-  if (!l) throw new Error('That line has gone.');
   const SP = await import('./supplierprices.js');
-  const key = (await SP.known(env, [l])).keyOf(l);
-  const url = String(input.url || '').trim();
-  if (url && !/^https:\/\/\S+$/i.test(url)) throw new Error('Paste the page\'s full address, starting https://');
-  if (url) await env.DB.prepare('INSERT INTO supplier_pages (part_key, url, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(part_key) DO UPDATE SET url = excluded.url, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
-    .bind(key, url.slice(0, 600), viewer.accountId || null, new Date().toISOString()).run();
-  else await env.DB.prepare('DELETE FROM supplier_pages WHERE part_key = ?').bind(key).run();
+  let key = input.key ? SP.norm(input.key) : null;
+  if (!key) {
+    const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), Number(input.quoteId)).first();
+    if (!l) throw new Error('That line has gone.');
+    key = SP.keyOf(l);
+  }
+  await SP.setPage(env, key, input.url, viewer.accountId || null);
   return { ok: true };
+}
+
+// For the quote settings: hardware with no supplier, or a supplier with no website set, and their links.
+export async function itemLinks(env) {
+  const SP = await import('./supplierprices.js');
+  const Qr = await import('./quoter.js');
+  const sites = SP.parseSites((await Qr.settings(env)).supplierSites);
+  const { results } = await env.DB.prepare("SELECT id, name, code, supplier, supplier_sku FROM quoter_items WHERE category = 'Hardware' ORDER BY name").all().catch(() => ({ results: [] }));
+  const list = results.filter((i) => !String(i.supplier || '').trim() || !SP.siteFor(sites, i.supplier));
+  const { pages } = await SP.known(env, list);
+  return list.map((i) => ({ key: SP.keyOf(i), name: i.name, code: i.code, supplier: i.supplier || null, url: pages.get(SP.keyOf(i)) || '' }));
+}
+
+// Whether a link leads anywhere, so a missing page can be replaced.
+export async function linkStatus(env, viewer, input) {
+  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can check links.');
+  if (!/^https?:\/\/\S+$/i.test(String(input.url || ''))) return { notFound: false };
+  return (await import('./supplierprices.js')).pageStatus(String(input.url));
 }
 
 // ---------- Units ----------

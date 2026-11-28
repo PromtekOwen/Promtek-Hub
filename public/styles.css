@@ -3296,3 +3296,16 @@ p .cust-shield { width: 18px; height: 18px; }
 .q-cost input { margin: .1rem 0 0; }
 .q-use-cost { font-size: .78rem; margin-left: .25rem; }
 .q-sup-page label { font-size: .78rem; margin: .3rem 0 0; }
+.q-pc { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; margin: .35rem 0 .1rem; }
+.q-pc small { font-size: .78rem; }
+.q-pc-btn { padding: .3rem .8rem; font-size: .85rem; }
+.q-pc-btn.due { background: var(--danger); border-color: var(--danger); color: #fff; }
+.q-pc-panel { margin: .35rem 0 .45rem; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: var(--tint); display: grid; gap: .45rem; }
+.q-pc-panel label { font-size: .8rem; margin: 0; }
+.q-pc-row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.q-pc-row input { margin: 0; flex: 1 1 9rem; min-width: 7rem; }
+.q-pc-row label { flex: 1 1 10rem; }
+.q-item-links { margin: .3rem 0 .6rem; }
+.q-item-links summary { cursor: pointer; font-weight: 600; }
+.q-item-links label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: .6rem; align-items: center; font-size: .85rem; margin: .3rem 0; }
+.q-item-links input { margin: 0; }
