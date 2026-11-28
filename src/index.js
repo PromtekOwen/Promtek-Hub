@@ -994,7 +994,7 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/quotes/line-move') return json(await Quotes.moveLine(env, user, body));
     if (method === 'GET' && pathname === '/api/quotes/items') return json(await Quotes.searchItems(env, user, { q: url.searchParams.get('q'), quoteId: url.searchParams.get('quote') }));
     if (method === 'POST' && pathname === '/api/quotes/build') {
-      const r = await Quotes.buildInQuoter(env, user, body);
+      const r = await Quotes.buildInQuoter(env, user, { ...body, origin: url.origin });
       if (r.done) await Audit.record(env, user, { area: 'Quotes', action: 'Quote built in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: '', after: r.number || r.quoterId }] });
       return json(r);
     }

@@ -72,7 +72,7 @@ export const FEATURES = [
   f('quotes', 'others', 'See how long other engineers would take for the same Units', '2026-11-28'),
   f('quotes', 'items', 'Items on the quote picked from Quoter\'s item list, or new ones written in, with what Stock last paid for each part', '2026-11-28'),
   f('quotes', 'contact', 'The customer contact on the quote, filled in from the contacts known for the customer', '2026-11-28'),
-  f('quotes', 'businesscase', 'The description is now the Business Case, ready for the quote in Quoter', '2026-11-28'),
+  f('quotes', 'businesscase', 'The description is now the Business Case, with bold, italic, underline, headings and lists that carry across to Jira and Quoter', '2026-11-28'),
 
   // Jobs
   f('jobs', 'list', 'Every open order with each category\'s job ELO and time logged against the estimate'),

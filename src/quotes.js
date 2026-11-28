@@ -58,7 +58,9 @@ const cleanDescription = (v) => String(v || '').replace(/\r\n/g, '\n').trim().sl
 // once the quote is ready to send, so neither ever overwrites the other.
 async function jiraDescription(env, q) {
   const parts = [];
-  if (q.description) parts.push(q.description);
+  // A formatted Business Case goes to Jira with its formatting; the estimates follow as plain paragraphs.
+  const R = q.business_case ? await import('./richtext.js') : null;
+  if (q.description && !R) parts.push(q.description);
   if (q.status === 'ready') {
     const { results } = await env.DB.prepare(
       'SELECT s.*, e.name AS estimator FROM quote_sections s LEFT JOIN employees e ON e.account_id = s.estimator_id WHERE quote_id = ?'
@@ -67,6 +69,11 @@ async function jiraDescription(env, q) {
       .map((s) => `${DISCIPLINE_LABELS[s.discipline]}: ${s.quoted_hours != null ? `${hoursText(s.quoted_hours)}${s.quoted_units != null ? ` (${Math.round(s.quoted_units * 10) / 10} Units)` : ''}` : 'hours not set'}`
         + `${s.job_elo ? `, job ELO ${Math.round(s.job_elo)}` : ''}${s.estimator ? `, estimated by ${s.estimator}` : ''}.`);
     parts.push(`Estimates from the Promtek Hub quote builder\n${lines.join('\n')}`);
+  }
+  if (R) {
+    const doc = R.toAdf(q.business_case);
+    if (parts.length) doc.content.push(...adf(parts.join('\n\n')).content);
+    return doc.content.length ? doc : null;
   }
   return parts.length ? adf(parts.join('\n\n')) : null;
 }
@@ -298,7 +305,7 @@ export async function get(env, viewer, id) {
   const qs = await Qr.settings(env);
   const locked = Boolean(q.quoter_built_at || q.quoter_pending);
   return {
-    quote: { ...q, contact: parse(q.contact, null) }, sections: withHelp, config: await config(env), totals,
+    quote: { ...q, contact: parse(q.contact, null), businessCaseHtml: (await import('./richtext.js')).toHtml(q.business_case || q.description || '') }, sections: withHelp, config: await config(env), totals,
     country, symbol: country === 'sa' ? 'R' : '£',
     lines: lines.map((l) => ({ ...l, bought: bought.get(l.id) || null })),
     contacts: canCreate(viewer) ? await knownContacts(env, q) : [],
@@ -388,9 +395,16 @@ export async function saveDescription(env, viewer, input) {
   if (!q) throw new Error('That quote has gone.');
   if (q.epic_key) throw new Error('This quote has become an order, so it can no longer change.');
   if (q.quoter_built_at || q.quoter_pending) throw new Error(LOCKED);
-  const description = cleanDescription(input.description) || null;
-  await env.DB.prepare('UPDATE quotes SET description = ?, updated_at = ? WHERE id = ?').bind(description, new Date().toISOString(), q.id).run();
-  return { ok: true, jiraUpdated: await syncDescription(env, { ...q, description }) };
+  // Formatted text keeps its formatting; plain text is kept for everything that can't show it.
+  const R = await import('./richtext.js');
+  const html = input.html != null ? R.sanitize(input.html) || null : null;
+  const description = html ? cleanDescription(R.toText(html)) || null : cleanDescription(input.description) || null;
+  await env.DB.prepare('UPDATE quotes SET description = ?, business_case = ?, updated_at = ? WHERE id = ?').bind(description, html, new Date().toISOString(), q.id).run().catch(async (err) => {
+    // Before schema-092, just the plain text.
+    if (!/business_case/.test(err.message)) throw err;
+    await env.DB.prepare('UPDATE quotes SET description = ?, updated_at = ? WHERE id = ?').bind(description, new Date().toISOString(), q.id).run();
+  });
+  return { ok: true, html, jiraUpdated: await syncDescription(env, { ...q, description, business_case: html }) };
 }
 
 export const DISCIPLINE_LABELS = { software: 'Software', hardware: 'Hardware', engineering: 'Site visit', condor: 'Condor' };
@@ -978,7 +992,7 @@ export async function buildInQuoter(env, viewer, input) {
   }
   const { results: lines } = await env.DB.prepare('SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY grp, position, id').bind(q.id).all();
   const qs = await Qr.settings(env);
-  const r = await Qr.build(env, viewer, { quote: q, sections, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`] });
+  const r = await Qr.build(env, viewer, { quote: q, sections, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`], origin: input.origin || '' });
   return { ...r, quoteKey: q.quote_key };
 }
 

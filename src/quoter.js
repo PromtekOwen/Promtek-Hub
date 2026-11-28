@@ -8,6 +8,7 @@
 // It allows 5 requests a second; a big quote is built over more than one request so no single
 // Worker run makes more than about 40 calls out.
 import { getState, setState, londonDate } from './sync.js';
+import { templateToHtml, toHtml } from './richtext.js';
 
 const BASE = 'https://api.quoter.com/v1';
 const CALLS_PER_RUN = 40;
@@ -36,7 +37,16 @@ export const DEFAULT_SETTINGS = {
   sprintUnits: 5,
   // Each template's Business Case as it stands in Quoter, with the marker where the hub's text goes.
   businessCase: {},
+  // The Promtek Delivery Process diagram at the bottom of the Business Case, as on Promtek's quotes.
+  // Blank uses the copy the hub serves at /quote/promtek-delivery-process.jpg.
+  deliveryImage: '',
+  deliveryProcess: true,
 };
+export const DELIVERY_IMAGE_PATH = '/quote/promtek-delivery-process.jpg';
+export const DELIVERY_TEXT = 'We like to be open and honest about how we conduct our work on your behalf, so we have provided a diagram below to illustrate how we will deliver your project. '
+  + 'We measure quality at Promtek according to how well we deliver the work detailed by our quotation, so it is very important that the quotation matches your requirements. '
+  + 'Please note that during the project if our engineers identify a requirement that in our opinion is a variation from the quoted scope of work, the project team will pause '
+  + 'the next delivery milestone until the amendment is quoted and agreed. Any delay that this causes will be classed as a delay beyond our control.';
 
 export async function settings(env) {
   let saved = {};
@@ -48,6 +58,8 @@ export async function settings(env) {
     labour: Object.fromEntries(Object.keys(d.labour).map((k) => [k, { ...d.labour[k], ...(saved.labour?.[k] || {}) }])),
     sprintUnits: Number(saved.sprintUnits) > 0 ? Number(saved.sprintUnits) : d.sprintUnits,
     businessCase: saved.businessCase && typeof saved.businessCase === 'object' ? saved.businessCase : {},
+    deliveryImage: typeof saved.deliveryImage === 'string' ? saved.deliveryImage : d.deliveryImage,
+    deliveryProcess: saved.deliveryProcess === undefined ? d.deliveryProcess : Boolean(saved.deliveryProcess),
   };
 }
 
@@ -64,6 +76,8 @@ export async function saveSettings(env, viewer, body) {
     }])),
     sprintUnits: Number(body.sprintUnits) > 0 ? Math.min(100, Number(body.sprintUnits)) : now.sprintUnits,
     businessCase: Object.fromEntries(Object.entries(body.businessCase || now.businessCase).filter(([, v]) => v).map(([k, v]) => [clip(k, 200), clip(v, 20000)])),
+    deliveryImage: body.deliveryImage === undefined ? now.deliveryImage : /^https:\/\/\S+$/i.test(String(body.deliveryImage).trim()) ? String(body.deliveryImage).trim().slice(0, 500) : '',
+    deliveryProcess: body.deliveryProcess === undefined ? now.deliveryProcess : Boolean(body.deliveryProcess),
   };
   if (next.enabled && !configured(env)) throw refuse('Add the Quoter API key to the Worker first (QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET).');
   await setState(env, 'quoter_settings', JSON.stringify(next));
@@ -253,12 +267,22 @@ export async function itemCount(env) {
 
 const html = (text) => String(text || '').split(/\n{2,}/).map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`).join('');
 
-// The template's Business Case with the hub's text where the marker is.
-export function businessCase(templateText, ours) {
+// The template's Business Case with the hub's text where the marker is, and the Promtek Delivery
+// Process diagram at the bottom (unless the template's text already has it).
+export function businessCase(templateText, ours, { deliveryProcess = true, imageUrl = '' } = {}) {
   if (!templateText) return null;
-  const at = templateText.indexOf(MARKER);
-  const body = html(ours);
-  return at < 0 ? `${templateText}${body}` : `${templateText.slice(0, at)}${body}${templateText.slice(at + MARKER.length)}`;
+  templateText = templateToHtml(templateText);
+  const body = toHtml(ours);
+  const esc = MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The marker's own paragraph is replaced whole, so the hub's paragraphs aren't put inside it.
+  const wrapped = new RegExp(`<p[^>]*>\\s*(?:<[^>]+>\\s*)*${esc}(?:\\s*<\\/[^>]+>)*\\s*<\\/p>`, 'i');
+  let out = wrapped.test(templateText) ? templateText.replace(wrapped, () => body)
+    : templateText.includes(MARKER) ? templateText.replace(MARKER, () => body) : `${templateText}${body}`;
+  if (deliveryProcess && imageUrl && !out.includes(imageUrl) && !/promtek-delivery-process/i.test(out)) {
+    const heading = /Promtek Delivery Process/i.test(out) ? '' : `<h2>Promtek Delivery Process</h2><p>${DELIVERY_TEXT}</p>`;
+    out += `${heading}<p><img src="${imageUrl}" alt="Promtek Delivery Process" style="width:100%;max-width:100%;" /></p>`;
+  }
+  return out;
 }
 
 // Everything that goes onto the quote, in order: invoicing terms, then each category's labour
@@ -312,7 +336,7 @@ async function contactId(env, c, budget) {
 }
 
 // Starts the quote in Quoter, or carries on one already started, until every line is on it.
-export async function build(env, viewer, { quote, sections, lines, country, templateTitle }) {
+export async function build(env, viewer, { quote, sections, lines, country, templateTitle, origin = '' }) {
   const s = await settings(env);
   if (!s.enabled || !configured(env)) throw refuse('Building quotes in Quoter isn\'t switched on yet.');
   const budget = { left: CALLS_PER_RUN };
@@ -331,7 +355,8 @@ export async function build(env, viewer, { quote, sections, lines, country, temp
       // New items for Quoter's item list go there first (pound prices only: the API takes one price).
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
       const cid = await contactId(env, c, budget);
-      const letter = businessCase(s.businessCase[templateTitle], quote.description);
+      const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
+        { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
       const made = await call(env, '/quotes', { method: 'POST', budget, body: {
         contact_id: cid, template_id: tpl.id, name: quote.title, currency_abbr: country === 'sa' ? 'ZAR' : 'GBP', ...(letter ? { cover_letter: letter } : {}),
       } });

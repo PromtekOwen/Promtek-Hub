@@ -2415,6 +2415,10 @@ function quoterSettingsHtml() {
     <h3>Business Case</h3>
     <p class="help">Paste each template's Business Case as it is in Quoter, including the line <code>${esc(d.marker)}</code>. The quote's Business Case from the hub goes in its place, and the rest is kept.</p>
     ${titles.map((t) => `<label>${esc(t)}<textarea rows="6" data-qr-case="${esc(t)}">${esc(st.businessCase[t] || '')}</textarea></label>`).join('')}
+    <label class="q-check" style="margin-top:.75rem"><input type="checkbox" data-qr-delivery${st.deliveryProcess ? ' checked' : ''}> Put the Promtek Delivery Process diagram at the bottom of the Business Case</label>
+    <p class="help"><img src="/quote/promtek-delivery-process.jpg" alt="" style="max-width:220px;display:block;margin:.4rem 0;border:1px solid var(--line);border-radius:8px">
+      Quoter fetches the picture from the hub. If the hub can't be reached from outside Promtek, upload the picture to Quoter and paste its address here instead.</p>
+    <label>Picture address (optional)<input data-qr-delivery-image value="${esc(st.deliveryImage || '')}" placeholder="https://promtek.quoter.com/images/..."></label>
     <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Show Build Quote on quotes</label>
     <div class="row" style="margin-top:1rem"><button class="btn" data-qr-save>Save</button></div>
     <div class="result" id="qr-result" role="status"></div></div>`;
@@ -2436,6 +2440,8 @@ async function quoterSettingsClick(event) {
       labour: Object.fromEntries(v('[data-qr-labour]').map((el) => [el.dataset.qrLabour, { item: el.value, per: view.querySelector(`[data-qr-per="${el.dataset.qrLabour}"]`).value }])),
       sprintUnits: Number(view.querySelector('[data-qr-sprint]')?.value) || 5,
       businessCase: Object.fromEntries(v('[data-qr-case]').map((el) => [el.dataset.qrCase, el.value])),
+      deliveryProcess: view.querySelector('[data-qr-delivery]')?.checked || false,
+      deliveryImage: view.querySelector('[data-qr-delivery-image]')?.value || '',
     };
     try { await api('/api/quotes/quoter/settings', { method: 'POST', body: JSON.stringify(body) }); settingsData.quoter = await api('/api/quotes/quoter/settings'); toast('Saved'); return render(); }
     catch (err) { if (out) out.textContent = err.message; }
@@ -7303,6 +7309,16 @@ async function qlPost(path, body) {
 }
 
 async function qlClick(event, t) {
+  const rich = t('[data-q-rich]');
+  if (rich) {
+    const box = view.querySelector('[data-q-description]');
+    box?.focus();
+    try { document.execCommand('defaultParagraphSeparator', false, 'p'); } catch { /* older browsers */ }
+    const arg = rich.dataset.arg;
+    document.execCommand(rich.dataset.qRich, false, arg ? `<${arg}>` : null);
+    if (rich.dataset.qRich === 'removeFormat') document.execCommand('formatBlock', false, '<p>');
+    return true;
+  }
   const add = t('[data-ql-add]');
   if (add) { try { await qlPost('line', { itemId: add.dataset.qlAdd }); toast('Added'); return render(); } catch (err) { toast(err.message); } return true; }
   if (t('[data-ql-new-open]')) { qlAdding = { name: document.getElementById('ql-search')?.value || '', quantity: 1, category: 'Hardware' }; return render(); }
@@ -7362,12 +7378,21 @@ async function qlChange(event) {
 function quoteDescriptionHtml(q) {
   const editable = quoteData.canEdit && !q.epic_key;
   const waiting = q.description_synced === 0 ? '<p class="help">Saved here; Jira will be updated shortly.</p>' : '';
+  // Shown as the hub keeps it: only a small set of formatting tags, checked when saved.
   if (!editable || quoteData.locked) {
-    return q.description ? `<div class="card"><h3 style="margin-top:0">Business Case</h3><p class="pre-wrap" style="margin:0">${esc(q.description)}</p></div>` : '';
+    return q.businessCaseHtml ? `<div class="card"><h3 style="margin-top:0">Business Case</h3><div class="q-rich-view">${q.businessCaseHtml}</div></div>` : '';
   }
-  return `<div class="card"><label style="margin:0">Business Case
-      <textarea rows="10" data-q-description placeholder="What the customer wants and why, the extent of supply, what's not included, customer responsibilities, commissioning, lead time and payment terms">${esc(q.description || '')}</textarea></label>
-    <p class="help">This is the description on the Quote in Jira, and the Business Case on the quote in Quoter, under the template's opening paragraph. A blank line starts a new paragraph. When the quote is ready to send, the estimates are added underneath it in Jira.</p>${waiting}
+  const tool = (cmd, label, title, arg = '') => `<button type="button" class="q-rich-btn" data-q-rich="${cmd}"${arg ? ` data-arg="${arg}"` : ''} title="${title}" aria-label="${title}">${label}</button>`;
+  return `<div class="card"><span class="q-rich-label" id="q-bc-label">Business Case</span>
+    <div class="q-rich" role="group" aria-labelledby="q-bc-label">
+      <div class="q-rich-bar" role="toolbar" aria-label="Formatting">${tool('bold', '<b>B</b>', 'Bold (Ctrl+B)')}${tool('italic', '<i>I</i>', 'Italic (Ctrl+I)')}${tool('underline', '<u>U</u>', 'Underline (Ctrl+U)')}
+        <span class="q-rich-sep"></span>${tool('formatBlock', 'Heading', 'Heading', 'h2')}${tool('formatBlock', 'Subheading', 'Subheading', 'h3')}${tool('formatBlock', 'Text', 'Normal text', 'p')}
+        <span class="q-rich-sep"></span>${tool('insertUnorderedList', '• List', 'Bulleted list')}${tool('insertOrderedList', '1. List', 'Numbered list')}
+        <span class="q-rich-sep"></span>${tool('removeFormat', 'Clear', 'Clear formatting')}</div>
+      <div class="q-rich-edit" contenteditable="true" data-q-description role="textbox" aria-multiline="true" aria-labelledby="q-bc-label"
+        data-placeholder="What the customer wants and why, the extent of supply, what's not included, customer responsibilities, commissioning, lead time and payment terms">${q.businessCaseHtml || ''}</div>
+    </div>
+    <p class="help">This is the description on the Quote in Jira, and the Business Case on the quote in Quoter, in place of the template's note to sales. Bold, italic, underline, headings and lists carry across to both. When the quote is ready to send, the estimates are added underneath it in Jira.</p>${waiting}
     <div class="row"><button class="btn secondary" data-q-description-save>Save Business Case</button></div>
     <div class="result" id="q-description-result" role="status"></div></div>`;
 }
@@ -7824,7 +7849,10 @@ async function quotesClick(event) {
     descSave.disabled = true;
     const out = document.getElementById('q-description-result');
     try {
-      const r = await api('/api/quotes/description', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id, description: view.querySelector('[data-q-description]').value }) });
+      const box = view.querySelector('[data-q-description]');
+      const r = await api('/api/quotes/description', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id, html: box.innerHTML }) });
+      quoteData.quote.businessCaseHtml = r.html || '';
+      if (r.html != null) box.innerHTML = r.html;
       out.textContent = r.jiraUpdated === false ? 'Saved here. Jira couldn\'t be reached, so it will be updated shortly.' : r.jiraUpdated ? 'Saved, and updated in Jira.' : 'Saved. It goes to Jira when the quote has a Jira key.';
     } catch (err) { out.textContent = err.message; }
     descSave.disabled = false;

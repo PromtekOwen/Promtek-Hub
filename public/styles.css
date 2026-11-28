@@ -3233,3 +3233,16 @@ p .cust-shield { width: 18px; height: 18px; }
 .q-new-item { margin-top: .75rem; padding: .75rem; border: 1px dashed var(--line); border-radius: 12px; }
 .q-lines td strong { word-break: break-word; white-space: normal; }
 .q-check { display: flex; align-items: center; gap: .5rem; } .q-check input { width: auto; margin: 0; }
+.q-rich-label { display: block; font-weight: 600; margin-bottom: .35rem; }
+.q-rich { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.q-rich:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--brand-hover); }
+.q-rich-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem; padding: .35rem; border-bottom: 1px solid var(--line); background: var(--bg); }
+.q-rich-btn { border: 1px solid transparent; background: none; color: var(--ink); font: inherit; font-size: .85rem; padding: .25rem .55rem; border-radius: 8px; cursor: pointer; min-width: 2rem; }
+.q-rich-btn:hover, .q-rich-btn:focus-visible { background: var(--surface); border-color: var(--line); }
+.q-rich-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 .2rem; }
+.q-rich-edit { min-height: 14rem; max-height: 60vh; overflow: auto; padding: .7rem .85rem; outline: none; line-height: 1.5; }
+.q-rich-edit:empty::before { content: attr(data-placeholder); color: var(--muted); }
+.q-rich-edit p, .q-rich-view p { margin: 0 0 .7rem; }
+.q-rich-edit h2, .q-rich-view h2 { font-size: 1.15rem; margin: .9rem 0 .4rem; }
+.q-rich-edit h3, .q-rich-view h3 { font-size: 1rem; margin: .8rem 0 .35rem; }
+.q-rich-edit ul, .q-rich-edit ol, .q-rich-view ul, .q-rich-view ol { margin: 0 0 .7rem; padding-left: 1.4rem; }
