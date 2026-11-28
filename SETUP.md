@@ -1246,6 +1246,20 @@ How the sharing works:
 
 Jira's own splitting automation should be off for orders created from hub quotes.
 
+### Quote status (from Quoter)
+
+The **Quote status** tab on the Sales tile lists every quote in Quoter with its status and totals, what sales expect of it (expected order acceptance month, confidence, milestone allocation and dates, lost feedback, comments) and a history of every change, with the conversion figures by customer and by who quoted, the status split, the next three months' expected orders and the average time to win. It replaces the quote status spreadsheet and the Zapier automations that fed it. It's for anyone with the Build quotes permission. Quotes are split by currency: pounds for the UK, rand for Africa.
+
+**Setting it up**
+1. Run every line of `schema-097.sql` in the D1 console.
+2. In Quoter, go to **Settings → Integrations → Webhooks** and add a webhook: the address is shown in the Sales tile's settings under **Quote status from Quoter** (`https://YOUR-HUB/hooks/quoter`), **Applies To** Quotes, format **JSON**, and a hash key (any long random text).
+3. In the Worker's **Settings → Variables and secrets**, add a secret `QUOTER_WEBHOOK_KEY` with the same hash key.
+4. Let Quoter past the sign-in for that one address: in **Zero Trust → Access → Applications**, add a **Self-hosted** application for your hub's hostname with the path `hooks/quoter`, and one policy with action **Bypass**, include **Everyone**. Every delivery is checked against the hash key, and anything that doesn't match is turned away.
+5. To start with what's in the spreadsheet, download its first tab as CSV (File → Download → Comma-separated values) and load it in the same settings card. It can be loaded again safely; quotes already there are recognised.
+6. Change a quote in Quoter and check **Latest deliveries** in the settings card shows it received. Then switch off the Zapier automations that fed the spreadsheet.
+
+Quoter sends a quote each time it's created or changed. A quote from the spreadsheet is taken over by Quoter's when Quoter first sends it (matched by number and, as one number can cover several quotes, its name and total). Quoter's status, totals, names and won date always come from Quoter; what sales add is kept. Drafts sit under **Drafts** and stay out of the figures until they're published. Confidence is the customer's conversion rate unless one is set on the quote. Admins can hide a quote (a test or duplicate) from the lists and figures.
+
 ## Part 22: Condor Dev
 
 **PSC tab.** Service items the service team sent over with the Condor button in PSC: each one's Bug in MES, the customer, the PSC it came from, who sent it and the Bug's status. Open lists the ones not yet done, with Estimate to estimate them.

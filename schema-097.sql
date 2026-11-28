@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS quoter_quotes (id INTEGER PRIMARY KEY AUTOINCREMENT, quoter_id TEXT UNIQUE, number TEXT, name TEXT, customer TEXT, owner_name TEXT, owner_email TEXT, status TEXT, won_date TEXT, one_time REAL, monthly REAL, currency TEXT, revision INTEGER, parent_quoter_id TEXT, expiry_date TEXT, contact_name TEXT, contact_email TEXT, created_at TEXT, published_at TEXT, quoter_updated_at TEXT, expected_month TEXT, milestones TEXT, milestone1 TEXT, milestone2 TEXT, milestone3 TEXT, confidence REAL, lost_feedback TEXT, comments TEXT, source TEXT, hidden INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS quoter_quotes_number ON quoter_quotes (number);
+CREATE TABLE IF NOT EXISTS quoter_quote_log (id INTEGER PRIMARY KEY AUTOINCREMENT, quote_row INTEGER NOT NULL, at TEXT NOT NULL, field TEXT NOT NULL, before TEXT, after TEXT, by_name TEXT, by_email TEXT, comment TEXT);
+CREATE INDEX IF NOT EXISTS quoter_quote_log_row ON quoter_quote_log (quote_row);
+CREATE TABLE IF NOT EXISTS quoter_hooks (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, ok INTEGER NOT NULL, detail TEXT, quoter_id TEXT);

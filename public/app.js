@@ -2351,6 +2351,7 @@ async function renderSettings(route) {
   if (route === '#/pow') settingsData.ra = await api('/api/admin/ra-library').catch(() => ({ items: [] }));
   if (route === '#/quotes') settingsData.quoteConfig = await api('/api/admin/quote-config');
   if (route === '#/quotes' && me.user.isAdmin) settingsData.quoter = await api('/api/quotes/quoter/settings').catch((err) => ({ error: err.message }));
+  if (route === '#/quotes' && me.user.isAdmin) settingsData.quoteHook = (await api('/api/quote-status').catch(() => null))?.hook || null;
   if (route === '#/condor') settingsData.bitbucket = await api('/api/admin/bitbucket').catch(() => ({ configured: false, last: null, week: null }));
   if (route === '#/org') settingsData.org = await api('/api/admin/org');
   if (route === '#/psc') {
@@ -2387,10 +2388,28 @@ function settingsQuotesHtml() {
     ${sections}
     <div class="row" style="margin-top:1rem"><button class="btn" data-qcfg-save="1">Save</button></div>
     <div class="result" id="qcfg-result" role="status"></div>
+    ${quoteHookHtml()}
     ${quoterSettingsHtml()}`;
 }
 
 // Quoter: the item list, and how a hub quote is built there.
+// Quote status: where Quoter sends its quotes, whether it's arriving, and loading the old spreadsheet.
+function quoteHookHtml() {
+  const h = settingsData.quoteHook;
+  if (!h) return '';
+  const url = `${location.origin}/hooks/quoter`;
+  return `<div class="card"><h2 style="margin-top:0">Quote status from Quoter</h2>
+    <p class="help">Quoter sends every quote here when it's created or changed, for the Quote status tab. In Quoter, add a webhook under Settings → Integrations → Webhooks with this address, applying to Quotes, in JSON, with a hash key. Put the same hash key in the hub's <code>QUOTER_WEBHOOK_KEY</code> secret.</p>
+    <label>Webhook address<span class="q-pc-row"><input readonly value="${esc(url)}" data-qh-url><button class="btn secondary" data-qh-copy>Copy</button></span></label>
+    <p>${h.keySet ? '<span class="good">The hash key secret is set.</span>' : '<span class="bad">The hash key secret (QUOTER_WEBHOOK_KEY) isn\'t set yet, so deliveries are turned away.</span>'}</p>
+    <h3>Latest deliveries</h3>
+    ${h.recent.length ? `<ul class="plain qs-log">${h.recent.map((r) => `<li><span class="muted">${new Date(r.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span> <span class="${r.ok ? 'good' : 'bad'}">${r.ok ? 'Received' : 'Refused'}</span> ${esc(r.detail || '')}</li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}
+    <h3>Load the spreadsheet</h3>
+    <p class="help">To start with the quotes already in the UK quote status sheet: in Google Sheets, open its first tab and choose File → Download → Comma-separated values, then load that file here. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
+    <label>The sheet's first tab as CSV<input type="file" accept=".csv,text/csv" data-qh-csv></label>
+    <div class="result" id="qh-result" role="status"></div></div>`;
+}
+
 function quoterSettingsHtml() {
   const d = settingsData.quoter;
   if (!d) return '';
@@ -2459,6 +2478,11 @@ function quoterSettingsHtml() {
 
 async function quoterSettingsClick(event) {
   const t = (sel) => event.target.closest(sel);
+  if (t('[data-qh-copy]')) {
+    const url = view.querySelector('[data-qh-url]')?.value || '';
+    try { await navigator.clipboard.writeText(url); toast('Copied'); } catch { view.querySelector('[data-qh-url]')?.select(); }
+    return true;
+  }
   const out = document.getElementById('qr-result');
   if (t('[data-qr-sync]')) {
     try { const r = await api('/api/quotes/quoter/sync', { method: 'POST', body: '{}' }); toast(`${n(r.items)} items read`); settingsData.quoter = await api('/api/quotes/quoter/settings'); return render(); }
@@ -2496,6 +2520,17 @@ async function quoterSettingsClick(event) {
 
 async function quoterCsvChange(event) {
   const el = event.target;
+  if (el.matches?.('[data-qh-csv]') && el.files?.[0]) {
+    const out = document.getElementById('qh-result');
+    out.textContent = 'Loading…';
+    try {
+      const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text() }) });
+      out.textContent = `${r.added} added, ${r.updated} already here.`;
+      if (quoteStatusMod) quoteStatusMod.forget();
+    } catch (err) { out.textContent = err.message; }
+    el.value = '';
+    return true;
+  }
   if (el.matches?.('[data-qr-item-link]')) {
     try { await api('/api/quotes/quoter/item-link', { method: 'POST', body: JSON.stringify({ key: el.dataset.qrItemLink, url: el.value }) }); toast(el.value ? 'Link saved' : 'Link removed'); }
     catch (err) { toast(err.message); }
@@ -7883,9 +7918,10 @@ async function quoteAnswerHtml() {
 
 async function quotesHomeHtml() {
   const data = await api(`/api/quotes?scope=${quotesScope}`);
-  const tabs = data.canCreate ? `<div class="tabs q-tabs">${[['prospects', 'Prospects'], ['builder', 'Quote builder'], ['open', 'Open quotes']].map(([k, l]) =>
+  const tabs = data.canCreate ? `<div class="tabs q-tabs">${[['prospects', 'Prospects'], ['builder', 'Quote builder'], ['open', 'Open quotes'], ['status', 'Quote status']].map(([k, l]) =>
     `<button class="tab${quotesTab === k ? ' on' : ''}" data-q-tab="${k}">${l}</button>`).join('')}</div>` : '';
   if (data.canCreate && quotesTab === 'open') return `${tabs}${await quotesOpenHtml()}`;
+  if (data.canCreate && quotesTab === 'status') return `${tabs}${await (await quoteStatusUi()).html()}`;
   if (data.canCreate && quotesTab === 'prospects') return `${tabs}${await prospectsHtml()}`;
   const asks = data.requests.length ? `<h2>Waiting for your estimate</h2><ul class="list approvals">${data.requests.map((r) => `<li>
       <span class="title">${esc(r.title)}, ${qDisc(r.discipline)}</span>
@@ -8218,7 +8254,7 @@ async function quotesClick(event) {
     } catch (err) { toast(err.message); }
     return true;
   }
-  if (t('[data-q-tab]')) { quotesTab = t('[data-q-tab]').dataset.qTab; if (quotesTab === 'open') quotesOpenData = null; return render(); }
+  if (t('[data-q-tab]')) { quotesTab = t('[data-q-tab]').dataset.qTab; if (quotesTab === 'open') quotesOpenData = null; if (quotesTab === 'status' && quoteStatusMod) quoteStatusMod.forget(); return render(); }
   if (t('[data-q-team-filter]')) { quotesTeam = t('[data-q-team-filter]').dataset.qTeamFilter; return render(); }
   if (t('[data-qo-clear]')) { quotesOpen = { customer: '', team: '', status: '', q: '', sort: quotesOpen.sort }; return render(); }
   if (t('[data-qo-reload]')) { quotesOpenData = null; quotesOpenRefresh = true; return render(); }
@@ -20637,6 +20673,14 @@ async function perfUi() {
   perfMod ||= await import('./performance-ui.js');
   perfMod.init({ api, esc, toast, saveFile, me: () => me });
   return perfMod;
+}
+
+// The Sales tile's Quote status tab, in its own module.
+let quoteStatusMod = null;
+async function quoteStatusUi() {
+  quoteStatusMod ||= await import('./quote-status-ui.js');
+  quoteStatusMod.init({ api, esc, toast, saveFile, render, me: () => me, openQuote: (id) => { quotesView = { kind: 'quote', id }; window.scrollTo(0, 0); return render(); } });
+  return quoteStatusMod;
 }
 
 let stockMod = null;

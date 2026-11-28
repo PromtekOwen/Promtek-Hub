@@ -103,6 +103,9 @@ export default {
     // so it goes on to the page once someone has signed in.
     const estimate = /^\/estimate\/([A-Za-z][A-Za-z0-9]*-\d+)\/?$/.exec(url.pathname);
     if (estimate) return Response.redirect(`${url.origin}/#/condor?estimate=${estimate[1].toUpperCase()}`, 302);
+    // Quoter's webhook: it can't sign in, so its deliveries are checked by their hash instead.
+    // Cloudflare Access needs a Bypass rule for this one path (SETUP.md, Part 21).
+    if (url.pathname === '/hooks/quoter') return (await import('./quotestatus.js')).webhook(request, rawEnv);
     if (!url.pathname.startsWith('/api/')) return rawEnv.ASSETS.fetch(request);
 
     if (fromAnotherSite(request, url)) return json({ error: 'That request didn\'t come from the hub.' }, 403);
@@ -936,6 +939,16 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/devtime/dismiss') return json(await DevTime.dismiss(env, user, body));
   }
 
+  if (pathname.startsWith('/api/quote-status')) {
+    const QS = await import('./quotestatus.js');
+    const sub = pathname.slice('/api/quote-status'.length).replace(/^\//, '');
+    const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
+    if (method === 'GET' && !sub) return json(await QS.list(env, user));
+    if (method === 'GET' && sub === 'history') return json(await QS.history(env, user, url.searchParams.get('id')));
+    if (method === 'POST' && sub === 'edit') return json(await QS.edit(env, user, body));
+    if (method === 'POST' && sub === 'hide') return json(await QS.hide(env, user, body));
+    if (method === 'POST' && sub === 'import') return json(await QS.importCsv(env, user, body));
+  }
   if (pathname.startsWith('/api/quotes')) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
     if (method === 'GET' && pathname === '/api/quotes') return json(await Quotes.list(env, user, { scope: url.searchParams.get('scope') || 'open' }));
