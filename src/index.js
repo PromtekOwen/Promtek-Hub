@@ -1183,7 +1183,7 @@ async function route(request, env, url, user) {
     const sub = pathname.slice('/api/performance/'.length);
     if (method === 'GET') {
       const get = {
-        overview: () => P.overview(env, user, { country: q('country'), months: q('months') }),
+        overview: () => P.overview(env, user, { country: q('country'), months: q('months'), live: q('live') === '1' }),
         people: () => P.people(env, user, { country: q('country') }),
         person: () => P.personDetail(env, user, { id: q('id'), country: q('country') }),
         settings: () => P.settingsView(env, user, { country: q('country') }),
@@ -1192,7 +1192,7 @@ async function route(request, env, url, user) {
     }
     if (method === 'POST') {
       const post = { person: P.savePerson, settings: P.saveSettings, expense: P.saveExpense, 'expense-remove': P.removeExpense,
-        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess, 'person-add': P.addPerson, 'person-remove': P.removePerson };
+        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess, 'person-add': P.addPerson, 'person-remove': P.removePerson, refresh: (e, u) => P.refreshNow(e, u) };
       if (post[sub]) return json(await post[sub](env, user, await request.json().catch(() => ({}))));
     }
   }

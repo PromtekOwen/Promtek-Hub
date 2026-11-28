@@ -490,6 +490,63 @@ async function orderSizes(env, country, since) {
   return { all: avg(results), service: avg(results.filter((r) => r.division_jira === 'ServiceTeam')), projecting: avg(results.filter((r) => r.division_jira !== 'ServiceTeam')), count: results.length };
 }
 
+// ---------- quoted against logged ----------
+
+// Finished categories (and Condor Dev tickets) in the months looked back over: the Units quoted
+// against the Units logged on them, at the Velocity of whoever logged the time. Quotes are in hours
+// for now, so a quoted hour is taken at the average Velocity of 1. The part of any overrun logged
+// as overtime (time over someone's contracted week) by people not paid for it shows how much of
+// the underquoting the team absorbed.
+async function quotedVsLogged(env, m, { country, regions, from, to, priceOf }) {
+  const s = m.settings;
+  const cats = [];
+  const { results: elo } = await env.DB.prepare('SELECT category_id, issue_key, summary, done_date, estimate_seconds FROM elo_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
+    .bind(from, to).all().catch(() => ({ results: [] }));
+  for (const r of elo) if ((regions?.get(String(r.issue_key).split('-')[0].toUpperCase()) || 'uk') === country) cats.push({ id: String(r.category_id), key: r.issue_key, summary: r.summary, dept: 'projecting', quotedH: r.estimate_seconds / 3600 });
+  if (country === 'uk') {
+    const { results: mes } = await env.DB.prepare('SELECT issue_id, issue_key, summary, done_date, estimate_seconds FROM mes_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
+      .bind(from, to).all().catch(() => ({ results: [] }));
+    for (const r of mes) cats.push({ id: String(r.issue_id), key: r.issue_key, summary: r.summary, dept: 'condor', quotedH: r.estimate_seconds / 3600 });
+  }
+  const byId = new Map(cats.map((c) => [c.id, { ...c, logged: 0, overtime: 0, hours: 0 }]));
+  const people = new Map(m.people.map((p) => [p.account_id, p]));
+  const ids = [...byId.keys()];
+  for (let i = 0; i < ids.length; i += 40) {
+    const part = ids.slice(i, i + 40);
+    const q = part.map(() => '?').join(', ');
+    const { results } = await env.DB.prepare(
+      `SELECT l.account_id, l.issue_id, j.parent_id, l.work_date, l.seconds, COALESCE(l.overtime_seconds, 0) AS ot
+         FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id WHERE l.issue_id IN (${q}) OR j.parent_id IN (${q})`
+    ).bind(...part, ...part).all();
+    for (const r of results) {
+      const c = byId.get(String(r.issue_id)) || byId.get(String(r.parent_id));
+      if (!c) continue;
+      const p = people.get(r.account_id);
+      const v = (p ? velocityOn(p.velocityHistory, r.work_date) ?? p.velocity : null) || 1;
+      c.hours += r.seconds / 3600;
+      c.logged += (r.seconds / 3600) * v / s.unitHours;
+      if (!p?.paidOvertime) c.overtime += (Math.min(r.ot, r.seconds) / 3600) * v / s.unitHours;
+    }
+  }
+  const out = {};
+  for (const dept of ['projecting', 'condor']) {
+    const list = [...byId.values()].filter((c) => c.dept === dept).map((c) => {
+      const quoted = c.quotedH / s.unitHours;
+      const over = Math.max(0, c.logged - quoted);
+      return { key: c.key, summary: c.summary, quotedHours: c.quotedH, hours: c.hours, quoted, logged: c.logged, over, under: Math.max(0, quoted - c.logged), overtime: c.overtime, overtimeInOver: Math.min(c.overtime, over) };
+    });
+    if (!list.length) continue;
+    const price = priceOf.get(dept) || 0;
+    out[dept] = {
+      categories: list.length, quoted: sum(list.map((c) => c.quoted)), logged: sum(list.map((c) => c.logged)),
+      over: sum(list.map((c) => c.over)), under: sum(list.map((c) => c.under)), overCount: list.filter((c) => c.over > 0.01).length,
+      overtimeInOver: sum(list.map((c) => c.overtimeInOver)), overValue: sum(list.map((c) => c.over)) * price,
+      worst: list.filter((c) => c.over > 0.01).sort((a, b) => b.over - a.over).slice(0, 10),
+    };
+  }
+  return out;
+}
+
 // ---------- professional development ----------
 
 export function financialYearStart(today) {
@@ -528,9 +585,9 @@ export function lastSunday(today) {
 // last week. Only a balance above zero is unpaid overtime; someone ticked as paid for overtime
 // isn't counted. Its worth: what paying it would cost, and, for the selling departments, what the
 // billable share of it (their billable share of time logged recently) sells for in Units.
-async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }) {
+async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false, live = false }) {
   const s = m.settings;
-  const asAt = lastSunday(m.today);
+  const asAt = live ? m.today : lastSunday(m.today);
   const T = await import('./toil.js');
   const [toilId, lunchId, holidayId, developmentId] = await Promise.all([T.toilIssueId(env).catch(() => null), (await import('./specialitems.js')).lunchIssueId(env).catch(() => null),
     T.holidayIssueId(env).catch(() => null), T.developmentIssueId(env).catch(() => null)]);
@@ -548,17 +605,11 @@ async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }
     const billable = sum(periodMonths.map((mo) => pm[mo]?.billable || 0));
     const internal = sum(periodMonths.map((mo) => pm[mo]?.internal || 0));
     const share = billable + internal ? billable / (billable + internal) : 0;
-    // Logging steadily: time logged on at least three in four working days over the four weeks to the Sunday.
-    // Hours owed only count for someone logging steadily, so a gap in logging doesn't read as time owed.
-    const windowFrom = shiftDays(asAt, -27);
-    let workDaysIn = 0;
-    for (let d = windowFrom; d <= asAt; d = shiftDays(d, 1)) if (b.workDays.includes(String(((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7) + 1))) workDaysIn += 1;
-    const gaps = (b.missing?.dates || []).filter((d) => d >= windowFrom && d <= asAt).length;
-    const steady = workDaysIn > 0 && gaps <= Math.floor(workDaysIn * 0.25);
-    const unpaid = p.paidOvertime ? 0 : hours > 0 ? hours : steady ? hours : 0;
+    // Only a balance above zero is overtime the company has had; time owed isn't counted.
+    const unpaid = p.paidOvertime ? 0 : Math.max(0, hours);
     const hourly = p.workingHours ? p.cost / p.workingHours : 0;
     const units = p.sellable && p.velocity ? (unpaid * share * p.velocity) / s.unitHours : 0;
-    const row = { name: p.name, department: p.department, balance: hours, unpaid, steady, gaps, paid: p.paidOvertime, billableShare: share, units,
+    const row = { name: p.name, department: p.department, balance: hours, unpaid, paid: p.paidOvertime, billableShare: share, units,
       value: units * (priceOf.get(p.department) || 0), cost: unpaid * hourly * s.overtimePayRate, asAt };
     if (weeks) {
       // Each week's change and the balance at its end, newest first.
@@ -571,7 +622,7 @@ async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }
   const forDept = (id) => {
     const list = [...people.values()].filter((r) => (id ? r.department === id : true));
     return { asAt, hours: sum(list.map((r) => r.unpaid)), units: sum(list.map((r) => r.units)), value: sum(list.map((r) => r.value)), cost: sum(list.map((r) => r.cost)),
-      people: list.filter((r) => r.balance !== 0 || r.paid).map((r) => ({ name: r.name, hours: r.paid ? 0 : r.balance, counted: r.unpaid, steady: r.steady, gaps: r.gaps, paid: r.paid })).sort((a, b) => b.hours - a.hours) };
+      people: list.filter((r) => r.unpaid > 0 || r.paid).map((r) => ({ name: r.name, hours: r.unpaid, paid: r.paid })).sort((a, b) => b.hours - a.hours) };
   };
   return { people, forDept, asAt };
 }
@@ -592,7 +643,7 @@ function weighted(list) {
 
 // ---------- the overview ----------
 
-export async function overview(env, viewer, { country, months } = {}) {
+export async function overview(env, viewer, { country, months, live = false } = {}) {
   mustSee(viewer);
   country = countryArg(country);
   const span = [1, 3, 6, 12].includes(Number(months)) ? Number(months) : 3;
@@ -604,7 +655,8 @@ export async function overview(env, viewer, { country, months } = {}) {
 
   // The months looked back over: the last whole months, not this one.
   const current = thisMonth();
-  const periodMonths = Array.from({ length: span }, (_, i) => shiftMonth(current, -(span - i)));
+  // Live: this month so far is the last month looked back over.
+  const periodMonths = Array.from({ length: span }, (_, i) => shiftMonth(current, -(span - i) + (live ? 1 : 0)));
   const chartMonths = Array.from({ length: 12 }, (_, i) => shiftMonth(current, -(11 - i)));
   const from = `${chartMonths[0]}-01`, to = m.today;
   const regions = await projectRegionsMap(env);
@@ -630,15 +682,18 @@ export async function overview(env, viewer, { country, months } = {}) {
     personMonths.set(p.account_id, pm);
   }
   // Unpaid overtime: everyone's overtime balance as it stood at the end of last week.
-  const ot = await overtimeFor(env, m, { personMonths, periodMonths });
+  const ot = await overtimeFor(env, m, { personMonths, periodMonths, live });
   const rev = await revenueByMonth(env, country);
   const revOf = (dept, mo) => rev.months.find((x) => x.month === mo)?.[dept] ?? null;
   const inPeriod = (fn) => sum(periodMonths.map(fn));
   const since12 = `${shiftMonth(current, -12)}-01`;
   const quotes = await quoteFigures(env, country, regions, since12);
   const acc = await accuracy(env, country, regions, `${periodMonths[0]}-01`);
+  const quoted = await quotedVsLogged(env, m, { country, regions, from: `${periodMonths[0]}-01`, to: `${periodMonths[periodMonths.length - 1]}-31`, priceOf: new Map(m.departments.map((d) => [d.id, d.pricePerUnit || 0])) });
   const sizes = await orderSizes(env, country, since12);
-  const share = span / 12;
+  // The share of a year looked back over; live, this month counts for the part of it gone so far.
+  const dom = Number(m.today.slice(8, 10)), dim = new Date(Date.UTC(Number(current.slice(0, 4)), Number(current.slice(5, 7)), 0)).getUTCDate();
+  const share = live ? (span - 1 + dom / dim) / 12 : span / 12;
 
   // Company-wide figures used by more than one department.
   const sellDepts = m.departments.filter((d) => d.sellable);
@@ -666,6 +721,7 @@ export async function overview(env, viewer, { country, months } = {}) {
     const periodCost = (d.fullCost + (d.sellable ? d.directCosts : 0)) * share;
     const fig = {
       overtime: ot.forDept(d.id),
+      quoted: quoted[d.id] || null,
       months: span, billableHours: billable, internalHours: inPeriod((mo) => ser[mo]?.internal || 0), availableHours: available, unitsDelivered: delivered,
       revenue: hasRevenue ? revenue : null, periodCost, profit: hasRevenue ? revenue - periodCost : null,
       revenuePerHead: hasRevenue && d.counted ? (revenue / span) * 12 / d.counted : null,
@@ -716,7 +772,7 @@ export async function overview(env, viewer, { country, months } = {}) {
     revenuePerHead: revenueKnown && m.people.some((p) => p.counted) ? (revenueAll / span * 12) / m.people.filter((p) => p.counted).length : null };
 
   return {
-    country, countryName: COUNTRIES[country].name, symbol: COUNTRIES[country].symbol, months: span, periodMonths,
+    country, countryName: COUNTRIES[country].name, symbol: COUNTRIES[country].symbol, months: span, periodMonths, live: Boolean(live), today: m.today,
     settings: s, kpiInfo: KPIS, overall,
     departments: m.departments.map((d) => ({ ...d })),
     fund: { ...f, people: f.people.slice(0, 200) },
@@ -729,6 +785,15 @@ export async function overview(env, viewer, { country, months } = {}) {
     peopleBrief: Object.fromEntries(m.people.filter((p) => p.included).map((p) => [p.account_id, { name: p.name, department: p.department, counted: p.counted,
       billableHours: p.billableHours, units: p.capacity.units, velocity: p.velocity, devPlanned: p.prof_dev_h || 0, devUsed: p.devUsedH || 0 }])),
   };
+}
+
+// Fetch the latest straight away, for a live view: time logs from Tempo and the WIP's orders.
+export async function refreshNow(env, viewer) {
+  mustSee(viewer);
+  const out = {};
+  try { const { pollRecent } = await import('./sync.js'); await pollRecent(env, { force: true }); out.time = true; } catch (err) { out.timeError = err.message; }
+  try { const W = await import('./wip.js'); await W.quick(env); out.wip = true; } catch (err) { out.wipError = err.message; }
+  return { ok: true, ...out, at: new Date().toISOString() };
 }
 
 // ---------- people: list, one person, saving ----------

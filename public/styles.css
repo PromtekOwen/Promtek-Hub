@@ -3199,3 +3199,4 @@ p .cust-shield { width: 18px; height: 18px; }
 .pf-checks .pf-check { padding-bottom: 0; }
 .pf-stat[data-tip] { cursor: help; outline: none; }
 .pf-stat[data-tip]:hover, .pf-stat[data-tip]:focus { box-shadow: inset 0 0 0 2px var(--brand-hover); }
+.pf-refresh { margin: 0; padding: .4rem .9rem; }

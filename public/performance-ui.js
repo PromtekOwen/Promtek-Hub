@@ -4,7 +4,7 @@ let H = null; // helpers from the hub: api, esc, toast, saveFile, me
 const view = document.getElementById('view');
 
 const S = {
-  country: 'uk', months: 3, tab: 'overview', data: null, people: null, person: null, personId: null, deptFilter: '',
+  country: 'uk', months: 3, live: false, liveAt: null, tab: 'overview', data: null, people: null, person: null, personId: null, deptFilter: '',
   setTab: 'general', set: null, inSettings: false, error: null, busy: false,
 };
 const TABS = [['overview', 'Overview'], ['projecting', 'Projecting'], ['service', 'Service'], ['condor', 'Condor'], ['operations', 'Operations'], ['sales', 'Sales'], ['people', 'People'], ['fund', 'Rewards fund']];
@@ -99,7 +99,8 @@ async function load() {
   try {
     if (S.tab === 'people' || DEPTS.includes(S.tab) || S.personId) S.people = await get(`people?country=${S.country}`);
     if (S.personId) S.person = await get(`person?id=${encodeURIComponent(S.personId)}&country=${S.country}`).catch((err) => { S.personId = null; throw err; });
-    S.data = await get(`overview?country=${S.country}&months=${S.months}`);
+    S.data = await get(`overview?country=${S.country}&months=${S.months}${S.live ? '&live=1' : ''}`);
+    if (S.live) S.data.liveAt = S.liveAt;
   } catch (err) { S.error = err.message; }
 }
 async function loadSettings() {
@@ -128,7 +129,9 @@ function html() {
   return `<div class="pf">
     ${errHtml()}
     <div class="pf-head">${countrySwitch()}
+      <button class="btn secondary pf-refresh" data-pf-refresh${S.busy ? ' disabled' : ''}>${S.busy ? 'Updating…' : d.live ? 'Update again' : 'Update to now'}</button>
       <label class="pf-period">Looking back over <select data-pf-months>${[1, 3, 6, 12].map((m) => `<option value="${m}"${S.months === m ? ' selected' : ''}>${m === 1 ? 'the last month' : `the last ${m} months`}${S.months === m && d.periodMonths.length ? ` (${esc(span(d.periodMonths))})` : ''}</option>`).join('')}</select></label></div>
+    ${d.live ? `<div class="card notice"><p style="margin:0"><strong>Live figures from ${esc(when(d.liveAt || ''))}.</strong> They include this month so far and today's overtime balances, so they'll move as time is logged. <button class="linklike" data-pf-weekly>Back to the weekly figures</button></p></div>` : ''}
     ${d.missing ? `<div class="card notice"><p style="margin:0">${d.missing} ${d.missing === 1 ? 'person has' : 'people have'} no salary entered yet, so they aren't counted. <button class="linklike" data-pf-tab="people">Open People</button></p></div>` : ''}
     <div class="pf-scores">
       ${scoreCard('overview', `${COUNTRY_NAMES[S.country]} overall`, d.overall.score, scoreTip('How Overall is made up', depts.map((x) => ({ name: x.name, score: x.score, weight: x.settings.overallWeight }))))}
@@ -180,11 +183,11 @@ const hrs = (h) => `${h < 0 ? '−' : ''}${num(Math.abs(h), 1)} h`;
 // Everyone's overtime balance at the end of last week; the pop-up shows who it comes from.
 function overtimeStat(o) {
   if (!o) return '';
-  const lines = o.people.map((r) => `${r.name}: ${r.paid ? 'paid for overtime' : r.hours >= 0 ? hrs(r.hours)
-    : r.steady ? `${hrs(r.hours)} owed, counted` : `${hrs(r.hours)} owed, not counted (${r.gaps} working day${r.gaps === 1 ? '' : 's'} with nothing logged in the last 4 weeks)`}`);
-  const tip = tipOf(`Overtime balances at the end of ${sunday(o.asAt)}`, lines);
-  const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price. ` : '';
-  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances at the end of ${sunday(o.asAt)}, less time owed by anyone logging steadily. ${worth}Paying it would cost ${money(o.cost)}`, tip);
+  const lines = o.people.map((r) => `${r.name}: ${r.paid ? 'paid for overtime' : hrs(r.hours)}`);
+  const when = S.data?.live && o.asAt === S.data.today ? 'today' : `at the end of ${sunday(o.asAt)}`;
+  const tip = tipOf(`Overtime balances ${when}`, lines);
+  const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price (not counted as revenue). ` : '';
+  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances ${when}. ${worth}Paying it would cost ${money(o.cost)}`, tip);
 }
 
 // Personal development logged to PMB-24 this financial year, against the hours set aside for it.
@@ -282,8 +285,29 @@ function deptHtml(x) {
       ${x.requiredPrice ? ` The revenue target of ${money(x.settings.revenueTarget)} over ${num(x.plannedUnits, 0)} planned Units needs ${money(x.requiredPrice, 2)} a Unit.` : ''}
       Break-even is ${num(x.breakEvenUnits, 0)} Units a year.</p>
     </div>
+    ${quotedCard(x)}
     ${peopleTable(peopleHere, false)}`;
 }
+
+// Units quoted against Units logged on finished work, and how much of the overrun was unpaid overtime.
+function quotedCard(x) {
+  const q = x.figures.quoted;
+  if (!q) return '';
+  const tip = tipOf('Most over their quote', q.worst.map((c) => `${c.key}: ${num(c.logged, 1)} Units logged against ${num(c.quoted, 1)} quoted (+${num(c.over, 1)}${c.overtimeInOver > 0.05 ? `, ${num(c.overtimeInOver, 1)} in overtime` : ''})`));
+  return `<div class="card"><h2 style="margin-top:0">Quoted against logged</h2>
+      <p class="muted small" style="margin-top:0">${q.categories} ${x.id === 'condor' ? 'Condor Dev tickets' : 'categories'} finished over ${periodText()}. Quotes are in hours for now, so each quoted hour is taken at the average Velocity of 1; logged time is at the Velocity of whoever logged it.</p>
+      <div class="pf-stats">
+        ${stat('Units quoted', num(q.quoted, 1))}
+        ${stat('Units logged', num(q.logged, 1), `${pct(q.quoted ? q.logged / q.quoted : null)} of what was quoted`)}
+        ${stat('Over the quote', `${num(q.over, 1)} Units`, `on ${q.overCount} of ${q.categories}, worth ${money(q.overValue)} at the Unit price`, tip)}
+        ${stat('Of that, unpaid overtime', `${num(q.overtimeInOver, 1)} Units`, `${pct(q.over ? q.overtimeInOver / q.over : null)} of the overrun was logged as overtime by people not paid for it`)}
+        ${stat('Under the quote', `${num(q.under, 1)} Units`, 'where less was logged than quoted')}
+      </div>
+      ${q.worst.length ? `<div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Most over</th><th>Quoted</th><th>Logged</th><th>Over</th><th>In overtime</th></tr></thead><tbody>
+        ${q.worst.map((c) => `<tr><td>${jira(c.key)}<small class="muted" style="display:block">${esc(c.summary || '')}</small></td><td>${num(c.quoted, 1)}</td><td>${num(c.logged, 1)}</td><td>+${num(c.over, 1)}</td><td>${c.overtimeInOver > 0.05 ? num(c.overtimeInOver, 1) : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    </div>`;
+}
+const jira = (key) => (H.me()?.jiraBaseUrl ? `<a href="${esc(H.me().jiraBaseUrl)}/browse/${esc(key)}" target="_blank" rel="noopener">${esc(key)}</a>` : esc(key));
 
 function peopleTable(list, overhead) {
   if (!S.people) return '';
@@ -351,7 +375,7 @@ function personHtml() {
       ${(() => { const o = S.person.overtime;
         if (p.paidOvertime) return stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid');
         if (!o) return '';
-        const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)}. ` : '';
+        const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)} (not counted as revenue). ` : '';
         return stat('Overtime balance', hrs(o.balance), o.balance > 0 ? `At the end of ${sunday(o.asAt)}. ${worth}Paying it would cost ${money(o.cost)}` : `At the end of ${sunday(o.asAt)}`); })()}
       </div>
       ${p.capacity.overbooked ? '<p class="pf-warn">Site days and product Units take up more than this person\'s billable time.</p>' : ''}
@@ -533,6 +557,14 @@ function onClick(e) {
   if (t.dataset.pfTab) { S.tab = t.dataset.pfTab; S.personId = null; S.person = null; if ((DEPTS.includes(S.tab) || S.tab === 'people') && !S.people) { refresh(); return; } redraw(); return; }
   if (t.dataset.pfPerson) { S.personId = t.dataset.pfPerson; refresh().then(() => window.scrollTo(0, 0)); return; }
   if (t.hasAttribute('data-pf-goto-scores')) { S.setTab = 'scores'; return; }
+  if (t.hasAttribute('data-pf-refresh')) {
+    if (S.busy) return;
+    S.busy = true; redraw();
+    post('refresh').then((r) => { S.live = true; S.liveAt = r.at; if (r.timeError || r.wipError) H.toast('Some figures couldn\'t be fetched, so they may be a few minutes old.'); })
+      .catch((err) => H.toast(err.message)).finally(async () => { S.busy = false; await refresh(); });
+    return;
+  }
+  if (t.hasAttribute('data-pf-weekly')) { S.live = false; S.liveAt = null; refresh(); return; }
   if (t.dataset.pfRemovePerson) {
     if (!confirmRemove()) return;
     act(async () => { await post('person-remove', { accountId: t.dataset.pfRemovePerson }); S.personId = null; S.person = null; }, 'Removed');

@@ -126,6 +126,9 @@ export const FEATURES = [
   f('performance', 'overtime', 'Unpaid overtime: everyone\'s overtime balance at the end of last week, what it\'s worth, and who it comes from', '2026-11-28'),
   f('performance', 'measures', 'Choose which measures count towards each department\'s score, and how much', '2026-11-28'),
   f('performance', 'development', 'Professional development logged to PMB-24 this financial year, against each person\'s budget', '2026-11-28'),
+  f('performance', 'quoted', 'Units quoted against Units logged on finished work, and how much of the overrun was unpaid overtime', '2026-11-28'),
+  f('performance', 'live', 'Update to now, for live figures including this month so far', '2026-11-28'),
+  f('performance', 'breakdowns', 'Hover over a score or figure to see what makes it up', '2026-11-28'),
 
   // COSHH
   f('coshh', 'assessments', 'An assessment for each substance kept, filed as a PDF laid out like the paper form'),
