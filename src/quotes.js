@@ -19,6 +19,8 @@ export const suggestTeam = (disciplines = []) => (disciplines.includes('condor')
 const MODEL_MIN_JOBS = 15;
 const NOVELTY = { exact: 0, similar: 0.5, never: 1 };
 const SPEC = { clear: 0, partly: 0.5, vague: 1 };
+// This job against a finished one: easier than it takes a fifth less, harder a quarter more.
+const REF_FACTOR = { easier: 0.8, same: 1, harder: 1.25 };
 
 export const DEFAULT_CONFIG = {
   common: ['New customer', 'New site'],
@@ -31,8 +33,8 @@ export const DEFAULT_CONFIG = {
     chips: ['ATEX', 'Custom enclosure', 'Drawings supplied by the customer', 'Legacy or obsolete kit', 'Reused design'],
   },
   engineering: {
-    jobTypes: ['Maintenance', 'Build', 'Commissioning', 'Repair', 'Calibration', 'Training'],
-    counts: [['days', 'Days on site'], ['devices', 'Devices'], ['weighpoints', 'Weigh points'], ['attendees', 'People to train']],
+    jobTypes: ['Commissioning', 'Training', 'Calibration', 'Maintenance', 'Breakdown'],
+    counts: [['devices', 'Devices'], ['weighpoints', 'Weigh points'], ['attendees', 'People to train']],
     chips: ['ATEX', 'Working at height', 'Permits needed', 'Out of hours', 'Customer staff available', 'Fault not yet known', 'Long travel'],
   },
   condor: {
@@ -93,7 +95,11 @@ async function syncDescription(env, q) {
 }
 
 export async function config(env) {
-  return parse(await getState(env, 'quote_config'), DEFAULT_CONFIG);
+  const c = parse(await getState(env, 'quote_config'), DEFAULT_CONFIG);
+  // Site visits aren't builds, and repairs are breakdowns.
+  if (c.engineering?.jobTypes) c.engineering.jobTypes = [...new Set(c.engineering.jobTypes.filter((t) => t !== 'Build').map((t) => (t === 'Repair' ? 'Breakdown' : t)))];
+  if (c.engineering?.counts) c.engineering.counts = c.engineering.counts.filter(([k]) => k !== 'days');
+  return c;
 }
 
 export async function saveConfig(env, input) {
@@ -164,6 +170,8 @@ export async function setTeam(env, viewer, input) {
   const q = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(Number(input.id)).first();
   if (!q) throw new Error('That quote has gone.');
   await env.DB.prepare('UPDATE quotes SET team = ?, updated_at = ? WHERE id = ?').bind(input.team, new Date().toISOString(), q.id).run();
+  // Critical Spares quotes are Service quotes.
+  if (input.team !== 'Service' && q.spares) await env.DB.prepare('UPDATE quotes SET spares = NULL WHERE id = ?').bind(q.id).run();
   let jiraUpdated = null;
   try { jiraUpdated = await syncTeam(env, { ...q, team: input.team }); } catch { jiraUpdated = false; }
   return { ok: true, jiraUpdated };
@@ -295,14 +303,27 @@ export async function get(env, viewer, id) {
     .map((s) => ({ ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) }));
   const withHelp = [];
   const seesVelocity = Boolean(viewer.isAdmin || viewer.tiles?.performance);
-  for (const s of out) withHelp.push({ ...s, help: await suggest(env, s, { quote: q, seesVelocity }) });
+  for (const s of out) {
+    const help = await suggest(env, s, { quote: q, seesVelocity });
+    s.extra = await rememberSuggestion(env, q.id, s, help.suggestedHours);
+    withHelp.push({ ...s, help });
+  }
   const priced = withHelp.map((s) => s.help?.units).filter((u) => u?.quoted != null);
   const totals = priced.length ? { units: priced.reduce((t, u) => t + u.quoted, 0),
     price: priced.reduce((t, u) => t + (u.sitePrice ?? u.price ?? 0), 0), symbol: priced[0].symbol, unpriced: priced.some((u) => (u.sitePrice ?? u.price) == null) } : null;
   const Qr = await import('./quoter.js');
-  const { plan: planned, country, items, lines, settings: qs, tokensLeft } = await planFor(env, q, withHelp);
-  const bought = lines.length ? await Qr.lastBought(env, lines.filter((l) => l.part_number || l.supplier_sku).map((l) => ({ id: l.id, code: l.part_number, supplier_sku: l.supplier_sku }))) : new Map();
-  for (const g of planned.groups) for (const l of g.lines) if (l.stored) l.bought = bought.get(l.id) || null;
+  const { plan: planned, country, items, lines, settings: qs, tokensLeft } = await planFor(env, q, { store: !q.quoter_built_at && !q.quoter_pending && !q.epic_key });
+  for (const s of withHelp) if (s.help?.units) s.help.units.quotedLines = planned.quoted[s.discipline] || null;
+  const bought = lines.length ? await Qr.lastBought(env, lines.filter((l) => l.grp !== 'invoicing').map((l) => ({ id: l.id, code: l.part_number, supplier_sku: l.supplier_sku, name: l.name }))) : new Map();
+  const SP = await import('./supplierprices.js');
+  const sup = await SP.known(env, lines);
+  for (const g of planned.groups) for (const l of g.lines) if (l.stored) {
+    l.bought = bought.get(l.id) || null;
+    const k = sup.keyOf(l);
+    const p = sup.prices.get(k);
+    l.supplierPrice = p ? { status: p.status, price: p.price, supplier: p.supplier, detail: p.detail, url: p.url, checkedAt: p.checked_at, foundAt: p.found_at } : null;
+    l.supplierPage = sup.pages.get(k) || null;
+  }
   const locked = Boolean(q.quoter_built_at || q.quoter_pending);
   return {
     quote: { ...q, contact: parse(q.contact, null), businessCaseHtml: (await import('./richtext.js')).toHtml(q.business_case || q.description || '') }, sections: withHelp, config: await config(env), totals,
@@ -310,6 +331,10 @@ export async function get(env, viewer, id) {
     lines: lines.map((l) => ({ ...l, bought: bought.get(l.id) || null })),
     plan: planned, tokensLeft,
     condor: withHelp.some((s) => s.discipline === 'condor') ? condorChecklist(items, lines, country, qs) : null,
+    spares: q.spares ? sparesChecklist(items, lines, country, { ...qs, parsedOptions: Qr.parseItemOptions(qs.itemOptions) }) : null,
+    hardwareCounts: withHelp.some((s) => s.discipline === 'hardware') ? QP.hardwareCounts(lines) : null,
+    visitTypes: (await config(env)).engineering?.jobTypes || [], rates: QP.RATES,
+    supplierPrices: true,
     siteAddresses: withHelp.some((s) => s.discipline === 'engineering') ? await siteAddresses(env, q) : [],
     products: QP.PRODUCTS,
     contacts: canCreate(viewer) ? await knownContacts(env, q) : [],
@@ -351,16 +376,15 @@ function cleanSection(input, cfg, discipline) {
 async function writeSection(env, quoteId, discipline, data, estimatorId) {
   const elo = quoteElo(data);
   await env.DB.prepare(
-    `UPDATE quote_sections SET job_type = ?, counts = ?, chips = ?, novelty = ?, spec = ?, best_hours = ?, likely_hours = ?, worst_hours = ?,
-       tech = ?, risk = ?, dep = ?, reference_id = ?, reference_compare = ?, quoted_hours = ?, job_elo = ?,
+    `UPDATE quote_sections SET counts = ?, chips = ?, novelty = ?, spec = ?, best_hours = ?, likely_hours = ?, worst_hours = ?,
+       tech = ?, risk = ?, dep = ?, reference_id = ?, reference_compare = ?, job_elo = ?,
        estimator_id = COALESCE(?, estimator_id), updated_at = ? WHERE quote_id = ? AND discipline = ?`
-  ).bind(data.job_type, data.counts, data.chips, data.novelty, data.spec, data.best_hours, data.likely_hours, data.worst_hours,
-    data.tech, data.risk, data.dep, data.reference_id, data.reference_compare, data.quoted_hours, elo,
+  ).bind(data.counts, data.chips, data.novelty, data.spec, data.best_hours, data.likely_hours, data.worst_hours,
+    data.tech, data.risk, data.dep, data.reference_id, data.reference_compare, elo,
     estimatorId, new Date().toISOString(), quoteId, discipline).run();
   if (data.line_description !== undefined && data.line_description !== null) {
     await env.DB.prepare('UPDATE quote_sections SET line_description = ? WHERE quote_id = ? AND discipline = ?').bind(data.line_description, quoteId, discipline).run().catch(() => null);
   }
-  await storeUnits(env, quoteId, discipline);
 }
 
 export async function saveSection(env, viewer, input) {
@@ -376,8 +400,15 @@ export async function saveSection(env, viewer, input) {
   await env.DB.prepare('UPDATE quotes SET updated_at = ? WHERE id = ?').bind(new Date().toISOString(), q.id).run();
   const s = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = ?').bind(q.id, input.discipline).first();
   const quote = await env.DB.prepare('SELECT q.*, COALESCE(q.team, (SELECT j.team FROM jira_quotes j WHERE j.issue_key = q.quote_key)) AS team FROM quotes q WHERE id = ?').bind(q.id).first();
+  if (Array.isArray(input.data?.countsTyped)) {
+    const ex = QP.extraOf(s);
+    ex.countsTyped = [...new Set(input.data.countsTyped.map(String))].slice(0, 20);
+    await setExtra(env, q.id, input.discipline, ex);
+    s.extra = JSON.stringify(ex);
+  }
   const help = await suggest(env, { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) }, { quote, seesVelocity: Boolean(viewer.isAdmin || viewer.tiles?.performance) });
-  return { help, plan: (await planFor(env, quote)).plan };
+  await rememberSuggestion(env, q.id, s, help.suggestedHours);
+  return { help, plan: await planOf(env, q.id) };
 }
 
 export async function setStatus(env, viewer, input) {
@@ -609,7 +640,14 @@ export async function suggest(env, section, { quote = null, seesVelocity = false
 
   // Units: the hours at the estimator's Velocity, and what similar jobs took in Units.
   let units = null;
-  const suggestedHours = pert != null ? pert * (refFactor ?? 1) : (model?.hours ?? null);
+  // A finished job picked as easier, about the same or harder than this one.
+  let picked = null;
+  if (section.reference_id && REF_FACTOR[section.reference_compare]) {
+    const h = past.find((x) => String(x.issue_id) === String(section.reference_id));
+    if (h?.actual_seconds) picked = { key: h.issue_key, compare: section.reference_compare, actualHours: h.actual_seconds / 3600, hours: (h.actual_seconds / 3600) * REF_FACTOR[section.reference_compare] };
+  }
+  const fromEstimate = pert != null ? pert * (refFactor ?? 1) : null;
+  const suggestedHours = fromEstimate != null ? (picked ? (fromEstimate + picked.hours) / 2 : fromEstimate) : picked ? picked.hours : (model?.hours ?? null);
   try {
     units = await unitsFor(env, quote, section, suggestedHours);
     if (!seesVelocity) delete units.velocity;
@@ -632,6 +670,7 @@ export async function suggest(env, section, { quote = null, seesVelocity = false
     references,
     pert,
     refFactor,
+    picked,
     suggestedHours,
     bias,
     model,
@@ -951,12 +990,14 @@ export async function saveLine(env, viewer, input) {
         v.supplier_sku || null, v.quantity, v.unit_price ?? null, v.unit_cost ?? null, v.recurring ? 1 : 0, v.taxable === 0 ? 0 : 1, v.add_to_catalogue ? 1 : 0, viewer.accountId || null, now).run();
   }
   await env.DB.prepare('UPDATE quotes SET updated_at = ? WHERE id = ?').bind(now, q.id).run();
+  if (v.grp === 'hardware' || before?.grp === 'hardware') await followHardware(env, q);
   return { ok: true };
 }
 
 export async function removeLine(env, viewer, input) {
   const q = await editableQuote(env, viewer, input.quoteId);
   await env.DB.prepare('DELETE FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.id), q.id).run();
+  await followHardware(env, q);
   return { ok: true };
 }
 
@@ -1007,32 +1048,69 @@ async function itemsByName(env) {
   return out;
 }
 
-// The quote as it'll go to Quoter. sections can be passed in when their Units are already known.
-async function planFor(env, q, sections = null) {
+// The quote as it'll go to Quoter, each category's Units from its suggestion and what's on its lines.
+async function planFor(env, q, { store = false } = {}) {
   const Qr = await import('./quoter.js');
-  if (!sections) {
-    const { results: secs } = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ?').bind(q.id).all();
-    sections = [];
-    for (const s of secs.sort((a, b) => DISCIPLINE_ORDER.indexOf(a.discipline) - DISCIPLINE_ORDER.indexOf(b.discipline))) {
-      const sec = { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) };
-      sections.push({ ...sec, help: { units: await unitsFor(env, q, sec, sec.quoted_hours) } });
-    }
-  } else {
-    // The Units at the hours to quote, whatever was suggested.
-    sections = await Promise.all(sections.map(async (s) => (s.help?.units && s.quoted_hours != null && s.help.units.quoted == null
-      ? { ...s, help: { ...s.help, units: await unitsFor(env, q, s, s.quoted_hours) } } : s)));
+  const { results: secs } = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ?').bind(q.id).all();
+  const sections = [];
+  for (const s of secs.sort((a, b) => DISCIPLINE_ORDER.indexOf(a.discipline) - DISCIPLINE_ORDER.indexOf(b.discipline))) {
+    const sec = { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) };
+    const hours = QP.extraOf(sec).suggestedHours ?? null;
+    sections.push({ ...sec, units: await unitsFor(env, q, sec, hours, { others: false }) });
   }
   const country = await countryOfQuote(env, q);
   const { results: lines } = await env.DB.prepare('SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY grp, position, id').bind(q.id).all().catch(() => ({ results: [] }));
   const settings = await Qr.settings(env);
   const items = await itemsByName(env);
   const tokensLeft = q.team === 'Service' && q.project_key ? await (await import('./contracts.js')).tokensLeftFor(env, q.project_key).catch(() => null) : null;
-  return { plan: QP.plan({ quote: q, sections, lines, settings, items, country, tokensLeft }), country, items, lines, settings, tokensLeft };
+  const planned = QP.plan({ quote: q, sections, lines, settings, items, country, tokensLeft });
+  if (store) await storeQuoted(env, q, sections, planned);
+  return { plan: planned, country, items, lines, settings, tokensLeft, sections };
+}
+
+// What each category is quoted at, from its lines, kept with it: the hours, Units, Velocity and price per
+// Unit then, so later pay or price changes don't move a quote already given, and the hours go to Jira with the order.
+async function storeQuoted(env, q, sections, planned) {
+  for (const s of sections) {
+    const v = planned.quoted[s.discipline];
+    const u = s.units || {};
+    const has = v && (v.units > 1e-9 || v.hours > 1e-9);
+    const first = QP.visitsOf(s)[0]?.type || null;
+    await env.DB.prepare(`UPDATE quote_sections SET quoted_hours = ?, quoted_units = ?, unit_velocity = ?, unit_price = ?, unit_country = ?, unit_department = ?${s.discipline === 'engineering' ? ', job_type = ?' : ''}
+      WHERE quote_id = ? AND discipline = ?`).bind(has ? v.hours : null, has ? v.units : null, has ? u.velocity ?? null : null, u.pricePerUnit ?? null, u.country ?? null, u.department ?? null,
+      ...(s.discipline === 'engineering' ? [first] : []), q.id, s.discipline).run().catch((err) => console.warn('Quoted figures not kept:', err.message));
+  }
+}
+
+async function setExtra(env, quoteId, discipline, ex) {
+  await env.DB.prepare('UPDATE quote_sections SET extra = ?, updated_at = ? WHERE quote_id = ? AND discipline = ?').bind(JSON.stringify(ex), new Date().toISOString(), quoteId, discipline).run();
+}
+
+// The suggested hours are kept with the category, so its lines can start from them.
+async function rememberSuggestion(env, quoteId, s, hours) {
+  const ex = QP.extraOf(s);
+  const h = hours == null ? null : Math.round(hours * 1000) / 1000;
+  if ((ex.suggestedHours ?? null) === h) return s.extra;
+  ex.suggestedHours = h;
+  await setExtra(env, quoteId, s.discipline, ex).catch(() => null);
+  return JSON.stringify(ex);
+}
+
+// The hardware "How much" counts follow the hardware on the quote, except those typed in.
+async function followHardware(env, q) {
+  const s = await env.DB.prepare("SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = 'hardware'").bind(q.id).first();
+  if (!s) return;
+  const { results: lines } = await env.DB.prepare("SELECT name, quantity, grp FROM quote_lines WHERE quote_id = ? AND grp = 'hardware'").bind(q.id).all();
+  const typed = new Set(QP.extraOf(s).countsTyped || []);
+  const counts = parse(s.counts, {});
+  for (const [k, v] of Object.entries(QP.hardwareCounts(lines))) if (!typed.has(k)) { if (v) counts[k] = v; else delete counts[k]; }
+  await env.DB.prepare("UPDATE quote_sections SET counts = ? WHERE quote_id = ? AND discipline = 'hardware'").bind(JSON.stringify(counts), q.id).run();
 }
 
 // The Condor modules and additions to tick: the list in the quote settings, or the item list's Condor items.
-const CONDOR_HEADINGS = [['Platform', 'Platform'], ['Module', 'Modules'], ['Sub-Modules', 'Sub-modules'], ['', 'Additions'], ['Professional Services', 'Set-up'],
+const CONDOR_HEADINGS = [['Professional Services', 'Set-up'], ['Module', 'Modules'], ['', 'Additions'], ['Platform', 'Platform'], ['Sub-Modules', 'Sub-modules'],
   ['Support', 'Continuous improvement']];
+const CONDOR_FIRST = /^condor module set up: manufacturing execution system/i;
 function condorChecklist(items, lines, country, st) {
   const sa = country === 'sa';
   const on = new Map(lines.filter((l) => l.grp === 'condor' && l.item_id).map((l) => [l.item_id, l.id]));
@@ -1054,7 +1132,7 @@ function condorChecklist(items, lines, country, st) {
   const labour = String(st.labour.condor?.item || '').toLowerCase();
   const all = [...items.values()].filter((i) => i.name.toLowerCase() !== labour && /^condor platform$/i.test(i.category || '') && !/sprint allocation/i.test(i.name));
   for (const [sub, title] of CONDOR_HEADINGS) {
-    const list = all.filter((i) => (i.subcategory || '') === sub).sort((a, b) => a.name.localeCompare(b.name)).map(out);
+    const list = all.filter((i) => (i.subcategory || '') === sub).sort((a, b) => Number(CONDOR_FIRST.test(b.name)) - Number(CONDOR_FIRST.test(a.name)) || a.name.localeCompare(b.name)).map(out);
     if (list.length) groups.push({ title, items: list });
   }
   return groups;
@@ -1076,7 +1154,7 @@ async function siteAddresses(env, q) {
   return out.filter((a) => { const k = a.address.toLowerCase().replace(/\W+/g, ''); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 
-const planOf = async (env, id) => (await planFor(env, await quoteRow(env, id))).plan;
+const planOf = async (env, id) => (await planFor(env, await quoteRow(env, id), { store: true })).plan;
 const quoteRow = (env, id) => env.DB.prepare('SELECT q.*, COALESCE(q.team, (SELECT j.team FROM jira_quotes j WHERE j.issue_key = q.quote_key)) AS team FROM quotes q WHERE id = ?').bind(Number(id)).first();
 
 // Invoicing milestones (each a percentage of the price), and on Service quotes how it's paid and with how many tokens.
@@ -1105,13 +1183,40 @@ export async function saveExtra(env, viewer, input) {
   const ex = QP.extraOf(s);
   const patch = input.patch || {};
   const n = (v) => (v === '' || v == null ? null : Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : undefined);
-  if (s.discipline === 'software') {
-    if (patch.products !== undefined) {
-      const list = (Array.isArray(patch.products) ? patch.products : []).filter((p) => QP.PRODUCTS[p]);
-      if (!list.length) throw new Error('Choose StoraWeigh, Kestrel or both.');
-      ex.products = [...new Set(list)];
+  if (s.discipline === 'software' && patch.products !== undefined) {
+    ex.products = [...new Set((Array.isArray(patch.products) ? patch.products : []).filter((p) => QP.PRODUCTS[p]))];
+    ex.units = Object.fromEntries(Object.entries(ex.units || {}).filter(([k]) => ex.products.includes(k)));
+  }
+  // Units typed on a labour line: a product's, or the category's.
+  if (patch.units && typeof patch.units === 'object') {
+    ex.units ||= {};
+    for (const [k, v] of Object.entries(patch.units)) {
+      if (!(QP.PRODUCTS[k] || k === 'labour')) continue;
+      const x = n(v);
+      if (x === undefined) throw new Error('Units have to be a number.');
+      if (x == null) delete ex.units[k]; else ex.units[k] = x;
     }
-    if (patch.split !== undefined) { const v = n(patch.split?.storaweigh); if (v === undefined) throw new Error('Units have to be a number.'); ex.split = { storaweigh: v }; }
+  }
+  if (s.discipline === 'engineering') {
+    const visits = QP.visitsOf(s);
+    const types = (await config(env)).engineering?.jobTypes || [];
+    if (patch.visitType !== undefined) {
+      const t = String(patch.visitType);
+      if (!types.includes(t)) throw new Error('That isn\'t a kind of visit.');
+      ex.visits = visits.some((v) => v.type === t) ? visits.filter((v) => v.type !== t) : [...visits, { type: t, rate: 'weekday', days: null }];
+    }
+    if (patch.visit && typeof patch.visit === 'object') {
+      const i = Number(patch.visit.index);
+      const v = visits[i];
+      if (!v) throw new Error('That visit has gone.');
+      if (patch.visit.remove) visits.splice(i, 1);
+      else {
+        if (patch.visit.rate !== undefined) v.rate = QP.RATES[patch.visit.rate] ? patch.visit.rate : 'weekday';
+        if (patch.visit.days !== undefined) { const x = n(patch.visit.days); if (x === undefined) throw new Error('Days have to be a number.'); v.days = x; }
+        if (patch.visit.another) visits.splice(i + 1, 0, { type: v.type, rate: v.rate === 'weekday' ? 'weekend' : 'weekday', days: 1 });
+      }
+      ex.visits = visits;
+    }
   }
   if (s.discipline === 'engineering') {
     for (const k of ['trips', 'milesEachWay']) if (patch[k] !== undefined) { const v = n(patch[k]); if (v === undefined) throw new Error('That has to be a number.'); ex[k] = v; if (k === 'milesEachWay') ex.milesHow = v == null ? null : 'typed'; }
@@ -1127,7 +1232,7 @@ export async function saveExtra(env, viewer, input) {
       if (Object.keys(cur).length) ex.lines[key] = cur; else delete ex.lines[key];
     }
   }
-  await env.DB.prepare('UPDATE quote_sections SET extra = ?, updated_at = ? WHERE quote_id = ? AND discipline = ?').bind(JSON.stringify(ex), new Date().toISOString(), q.id, s.discipline).run();
+  await setExtra(env, q.id, s.discipline, ex);
   return { ok: true, extra: ex, plan: await planOf(env, q.id) };
 }
 
@@ -1161,6 +1266,141 @@ export async function miles(env, viewer, input) {
   return { ok: true, extra: ex, miles: ex.milesEachWay, how: r.how, plan: await planOf(env, q.id) };
 }
 
+// ---------- Critical Spares ----------
+
+// The spares to tick, by section, with any options each item is configured with.
+function sparesChecklist(items, lines, country, st) {
+  const sa = country === 'sa';
+  const opts = st.parsedOptions || new Map();
+  const mine = new Map(lines.filter((l) => l.grp === 'hardware' && l.item_id).map((l) => [l.item_id, l]));
+  const groups = [];
+  let g = null;
+  for (const raw of String(st.sparesList || '').split('\n')) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (t.startsWith('#')) { g = { title: t.replace(/^#+\s*/, ''), items: [] }; groups.push(g); continue; }
+    const i = items.get(t.toLowerCase());
+    if (!i) continue;
+    if (!g) { g = { title: 'Critical Spares', items: [] }; groups.push(g); }
+    const l = mine.get(i.id);
+    g.items.push({ id: i.id, name: i.name, code: i.code, price: sa ? i.price_zar : i.price_gbp, cost: sa ? i.cost_zar : i.cost_gbp,
+      line: l?.id || null, qty: l?.quantity ?? null, chosen: parse(l?.options, null),
+      options: (opts.get(i.name.toLowerCase()) || null)?.map((g2) => ({ group: g2.group, options: g2.options.map((o) => ({ name: o.name, sku: o.sku, price: sa ? optionZar(i, o).price : o.price })) })) || null });
+  }
+  return groups.filter((x) => x.items.length);
+}
+
+async function spareSettings(env) {
+  const Qr = await import('./quoter.js');
+  const st = await Qr.settings(env);
+  return { ...st, parsedOptions: Qr.parseItemOptions(st.itemOptions) };
+}
+
+// Turning a Service quote into a Critical Spares quote, or back. It needs a hardware category for the spares.
+export async function setSpares(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const on = Boolean(input.on);
+  if (on && (await quoteRow(env, q.id)).team !== 'Service') throw new Error('Critical Spares quotes are Service quotes: choose Service first.');
+  await env.DB.prepare('UPDATE quotes SET spares = ?, updated_at = ? WHERE id = ?').bind(on ? 1 : null, new Date().toISOString(), q.id).run();
+  if (on) await env.DB.prepare("INSERT OR IGNORE INTO quote_sections (quote_id, discipline, updated_at) VALUES (?, 'hardware', ?)").bind(q.id, new Date().toISOString()).run();
+  return { ok: true };
+}
+
+// An item with its options: the options' costs and prices are added to the item's, and listed in its description.
+// Rand for an option: its own rand figure if given, or its pound figure at the item's rand-to-pound ratio.
+export function optionZar(item, o) {
+  const ratio = (zar, gbp) => (zar > 0 && gbp > 0 ? zar / gbp : null);
+  const pr = ratio(item.price_zar, item.price_gbp), cr = ratio(item.cost_zar, item.cost_gbp) ?? pr;
+  return { price: o.zarPrice ?? (pr != null ? o.price * pr : null), cost: o.zarCost ?? (cr != null ? o.cost * cr : null) };
+}
+function withOptions(item, groups, chosen, sa) {
+  const picked = {};
+  let cost = sa ? item.cost_zar : item.cost_gbp, price = sa ? item.price_zar : item.price_gbp;
+  const said = [];
+  for (const g of groups) {
+    const o = g.options.find((x) => x.name === chosen?.[g.group]) || g.options[0];
+    picked[g.group] = o.name;
+    const z = sa ? optionZar(item, o) : null;
+    cost = (cost || 0) + (sa ? z.cost ?? 0 : o.cost); price = (price || 0) + (sa ? z.price ?? 0 : o.price);
+    said.push(`${g.group}: ${o.name}${o.sku ? ` (${o.sku})` : ''}`);
+  }
+  return { options: picked, unit_cost: cost, unit_price: price, description: said.join('\n') };
+}
+
+// Ticking a spare puts it on the quote (with its options, if it has them); unticking takes it off.
+export async function spareItem(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const item = await env.DB.prepare('SELECT * FROM quoter_items WHERE id = ?').bind(String(input.itemId)).first();
+  if (!item) throw new Error('That item isn\'t in the item list any more.');
+  await putSpare(env, viewer, q, item, input, await spareSettings(env), (await countryOfQuote(env, q)) === 'sa');
+  await followHardware(env, q);
+  return { ok: true };
+}
+async function putSpare(env, viewer, q, item, input, st, sa) {
+  const have = await env.DB.prepare("SELECT * FROM quote_lines WHERE quote_id = ? AND grp = 'hardware' AND item_id = ?").bind(q.id, item.id).first();
+  if (input.on === false) { if (have) await env.DB.prepare('DELETE FROM quote_lines WHERE id = ?').bind(have.id).run(); return; }
+  const qty = input.qty === undefined || input.qty === '' || input.qty == null ? have?.quantity ?? 1 : Math.max(0, Number(input.qty) || 0);
+  const groups = st.parsedOptions.get(item.name.toLowerCase());
+  const extra = groups ? withOptions(item, groups, input.options ?? parse(have?.options, {}), sa) : null;
+  if (!have) {
+    await saveLine(env, viewer, { quoteId: q.id, itemId: item.id, group: 'hardware', quantity: qty });
+    const made = await env.DB.prepare("SELECT id FROM quote_lines WHERE quote_id = ? AND grp = 'hardware' AND item_id = ? ORDER BY id DESC").bind(q.id, item.id).first();
+    if (extra) await env.DB.prepare('UPDATE quote_lines SET options = ?, unit_cost = ?, unit_price = ?, description = ? WHERE id = ?').bind(JSON.stringify(extra.options), extra.unit_cost, extra.unit_price, extra.description, made.id).run();
+    return;
+  }
+  await env.DB.prepare('UPDATE quote_lines SET quantity = ?, options = COALESCE(?, options), unit_cost = COALESCE(?, unit_cost), unit_price = COALESCE(?, unit_price), description = COALESCE(?, description), updated_at = ? WHERE id = ?')
+    .bind(qty, extra ? JSON.stringify(extra.options) : null, extra?.unit_cost ?? null, extra?.unit_price ?? null, extra?.description ?? null, new Date().toISOString(), have.id).run();
+}
+
+// A whole section of spares ticked or unticked, or its quantity set for everything ticked in it.
+export async function spareSection(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const st = await spareSettings(env);
+  const sa = (await countryOfQuote(env, q)) === 'sa';
+  const items = await itemsByName(env);
+  const { results: lines } = await env.DB.prepare("SELECT * FROM quote_lines WHERE quote_id = ? AND grp = 'hardware'").bind(q.id).all();
+  const g = sparesChecklist(items, lines, sa ? 'sa' : 'uk', st).find((x) => x.title === input.title);
+  if (!g) throw new Error('That section of spares has gone.');
+  for (const it of g.items) {
+    const item = await env.DB.prepare('SELECT * FROM quoter_items WHERE id = ?').bind(it.id).first();
+    if (input.on === false) await putSpare(env, viewer, q, item, { on: false }, st, sa);
+    else if (input.on === true || it.line) await putSpare(env, viewer, q, item, { qty: input.qty }, st, sa);
+  }
+  await followHardware(env, q);
+  return { ok: true };
+}
+
+// ---------- Supplier prices ----------
+
+// Today's price for each hardware part from its supplier's website, against the cost on the line.
+// A run reads up to 20 pages; the rest are read on the next press.
+export async function supplierCheck(env, viewer, input) {
+  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can check prices.');
+  const SP = await import('./supplierprices.js');
+  const Qr = await import('./quoter.js');
+  const st = await Qr.settings(env);
+  const { results } = await env.DB.prepare("SELECT * FROM quote_lines WHERE quote_id = ? AND grp NOT IN ('invoicing') ORDER BY grp, position, id").bind(Number(input.quoteId)).all();
+  const lines = results.filter((l) => !input.lineId || l.id === Number(input.lineId));
+  const { pages } = await SP.known(env, lines);
+  const r = await SP.check(env, { lines, sites: SP.parseSites(st.supplierSites), pages });
+  return { prices: r.results, read: r.read, left: r.left };
+}
+
+// The exact page for a part on its supplier's website, when searching doesn't find it.
+export async function supplierPage(env, viewer, input) {
+  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can change this.');
+  const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), Number(input.quoteId)).first();
+  if (!l) throw new Error('That line has gone.');
+  const SP = await import('./supplierprices.js');
+  const key = (await SP.known(env, [l])).keyOf(l);
+  const url = String(input.url || '').trim();
+  if (url && !/^https:\/\/\S+$/i.test(url)) throw new Error('Paste the page\'s full address, starting https://');
+  if (url) await env.DB.prepare('INSERT INTO supplier_pages (part_key, url, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(part_key) DO UPDATE SET url = excluded.url, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
+    .bind(key, url.slice(0, 600), viewer.accountId || null, new Date().toISOString()).run();
+  else await env.DB.prepare('DELETE FROM supplier_pages WHERE part_key = ?').bind(key).run();
+  return { ok: true };
+}
+
 // ---------- Units ----------
 
 // The Performance department a quote is priced from: its team, or what its categories suggest.
@@ -1178,54 +1418,41 @@ async function countryOfQuote(env, q) {
   } catch { return 'uk'; }
 }
 
-// Hours turned into Units at the Velocity of whoever gave them, and priced from the Performance tile.
-async function unitsFor(env, q, section, hours) {
+// The suggested hours as Units at the Velocity of whoever gave the estimate, priced from the Performance tile.
+// Site visits are in days. others: how long each person in the department would take for the same Units.
+async function unitsFor(env, q, section, hours, { others: withOthers = true } = {}) {
   const P = await import('./performance.js');
   const country = await countryOfQuote(env, q);
   const dept = deptOf(q, section.discipline);
   const book = await P.priceBook(env, country);
   const est = section.estimator_id ? await P.velocityNow(env, section.estimator_id) : { velocity: 1, known: false };
   const d = book.departments[dept] || {};
-  const toUnits = (h) => (h == null ? null : (h * est.velocity) / book.unitHours);
-  const quoted = toUnits(section.quoted_hours);
   const site = section.discipline === 'engineering';
-  // How long the same Units would take anyone else in the department, at their own Velocity.
-  const base = quoted ?? toUnits(hours);
+  const suggested = hours == null ? null : (hours * est.velocity) / book.unitHours;
+  const base = section.quoted_units ?? suggested;
   let others = [];
-  if (base != null) {
-    const ids = Object.entries(book.people).filter(([id, p]) => p.department === dept && id !== section.estimator_id).map(([id]) => id);
+  if (withOthers && base != null && !site) {
+    const ids = Object.entries(book.people).filter(([, p]) => p.department === dept).map(([id]) => id);
+    if (section.estimator_id && !ids.includes(section.estimator_id)) ids.unshift(section.estimator_id);
     const names = new Map();
     for (let i = 0; i < ids.length; i += 80) {
       const part = ids.slice(i, i + 80);
       const { results } = await env.DB.prepare(`SELECT account_id, name FROM employees WHERE account_id IN (${part.map(() => '?').join(', ')})`).bind(...part).all();
       for (const r of results) names.set(r.account_id, r.name);
     }
-    others = ids.filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id), hours: (base * book.unitHours) / book.people[id].velocity }))
-      .sort((a, b) => a.name.localeCompare(b.name));
+    others = ids.filter((id) => names.has(id)).map((id) => ({ id, name: names.get(id), estimator: id === section.estimator_id,
+      hours: (base * book.unitHours) / (id === section.estimator_id ? est.velocity : book.people[id]?.velocity || 1) }))
+      .sort((a, b) => Number(b.estimator) - Number(a.estimator) || a.name.localeCompare(b.name));
   }
   return {
-    others, othersFrom: quoted != null ? 'quoted' : 'suggested',
+    others, othersFrom: section.quoted_units != null ? 'quoted' : 'suggested',
     country, department: dept, symbol: book.symbol, unitHours: book.unitHours, siteDayHours: book.siteDayHours,
     velocity: est.velocity, velocityKnown: est.known,
-    likely: toUnits(section.likely_hours), suggested: toUnits(hours), quoted,
-    pricePerUnit: d.pricePerUnit, price: quoted != null && d.pricePerUnit ? quoted * d.pricePerUnit : null,
-    siteDays: site && section.quoted_hours != null ? section.quoted_hours / book.siteDayHours : null,
-    pricePerSiteDay: site ? d.pricePerSiteDay : null,
-    sitePrice: site && section.quoted_hours != null && d.pricePerSiteDay ? (section.quoted_hours / book.siteDayHours) * d.pricePerSiteDay : null,
+    suggestedHours: hours, suggested, quoted: section.quoted_units ?? null,
+    likely: section.likely_hours == null ? null : (section.likely_hours * est.velocity) / book.unitHours,
+    suggestedDays: site && hours != null ? hours / book.siteDayHours : null,
+    pricePerUnit: d.pricePerUnit, pricePerSiteDay: d.pricePerSiteDay,
   };
-}
-
-// What a section is quoted at in Units and the price per Unit then, kept with it so later
-// changes to pay or prices don't move a quote already given.
-async function storeUnits(env, quoteId, discipline) {
-  try {
-    const q = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(quoteId).first();
-    const sec = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = ?').bind(quoteId, discipline).first();
-    if (!q || !sec) return;
-    const u = await unitsFor(env, q, sec, sec.quoted_hours);
-    await env.DB.prepare('UPDATE quote_sections SET quoted_units = ?, unit_velocity = ?, unit_price = ?, unit_country = ?, unit_department = ? WHERE quote_id = ? AND discipline = ?')
-      .bind(u.quoted, sec.quoted_hours != null ? u.velocity : null, u.pricePerUnit ?? null, u.country, u.department, quoteId, discipline).run();
-  } catch (err) { console.warn('Units not worked out:', err.message); }
 }
 
 export async function people(env) {

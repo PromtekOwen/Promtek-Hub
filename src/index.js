@@ -996,6 +996,11 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/quotes/extra') return json(await Quotes.saveExtra(env, user, body));
     if (method === 'POST' && pathname === '/api/quotes/condor-item') return json(await Quotes.condorItem(env, user, body));
     if (method === 'POST' && pathname === '/api/quotes/miles') return json(await Quotes.miles(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/spares') return json(await Quotes.setSpares(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/spare') return json(await Quotes.spareItem(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/spare-section') return json(await Quotes.spareSection(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/supplier-prices') return json(await Quotes.supplierCheck(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/supplier-page') return json(await Quotes.supplierPage(env, user, body));
     if (method === 'GET' && pathname === '/api/quotes/items') return json(await Quotes.searchItems(env, user, { q: url.searchParams.get('q'), quoteId: url.searchParams.get('quote') }));
     if (method === 'POST' && pathname === '/api/quotes/build') {
       const r = await Quotes.buildInQuoter(env, user, { ...body, origin: url.origin });

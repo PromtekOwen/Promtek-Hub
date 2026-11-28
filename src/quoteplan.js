@@ -1,21 +1,27 @@
 // What a quote will be in Quoter, line by line: its invoicing terms first, then each category
-// with its labour (from the hours to quote) and the items put with it, then everything else.
-// The quote page shows this and Build Quote sends it, so both always agree.
+// with its labour and the items put with it, then everything else. The quote page shows this and
+// Build Quote sends it, so both always agree.
 //
-// Service quotes can be paid for with service tokens. Only software and site visit labour can be,
-// at a set number of Units a token, and only so many tokens on one quote. Tokens pay for the
-// software first, then the site visits; whatever they don't cover is charged as usual.
+// Labour is quoted in Units (site visits in days), starting from the suggestion and changed on its
+// line. Software goes on as a line for each product chosen; a site visit as a line for each kind of
+// visit, at weekday or weekend rates.
+//
+// Service quotes with software or a site visit can be paid for with service tokens, at a set number
+// of Units a token and only so many on one quote. Tokens pay for software first, then site visit
+// days; whatever they don't cover is charged as usual. Travel is always charged.
 
 export const PRODUCTS = { storaweigh: 'StoraWeigh', kestrel: 'Kestrel' };
 export const DEFAULT_MILESTONE = 'Invoiced with Order Acknowledgement';
 export const NEW_MILESTONE = 'Invoiced with ';
 export const PAY = { invoice: 'Only Invoice', tokens: 'Only Tokens', both: 'Both' };
+export const RATES = { weekday: 'Weekday', weekend: 'Weekend' };
 const ORDER = ['software', 'hardware', 'engineering', 'condor'];
 const TITLES = { invoicing: 'Invoicing terms', software: 'Software', hardware: 'Hardware', engineering: 'Site visit', condor: 'Condor', general: 'Everything else' };
 const EPS = 1e-9;
 
 const parse = (v, fallback) => { try { return v ? (typeof v === 'string' ? JSON.parse(v) : v) : fallback; } catch { return fallback; } };
 const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+const round1 = (x) => Math.round(x * 10) / 10;
 
 export function invoicingOf(quote) {
   const v = parse(quote?.invoicing, {}) || {};
@@ -27,21 +33,25 @@ export function invoicingOf(quote) {
 
 export const extraOf = (section) => parse(section?.extra, {}) || {};
 
-// The Units of a software section going to each product.
 export function productsOf(section) {
-  const ex = extraOf(section);
-  const picked = (Array.isArray(ex.products) ? ex.products : []).filter((p) => PRODUCTS[p]);
-  return picked.length ? [...new Set(picked)].sort((a, b) => Object.keys(PRODUCTS).indexOf(a) - Object.keys(PRODUCTS).indexOf(b)) : ['storaweigh'];
-}
-export function splitOf(section, units) {
-  const products = productsOf(section);
-  if (products.length === 1) return { [products[0]]: units };
-  const asked = num(extraOf(section).split?.storaweigh);
-  const sw = Math.min(units, Math.max(0, asked ?? units / 2));
-  return { storaweigh: sw, kestrel: units - sw };
+  const picked = (Array.isArray(extraOf(section).products) ? extraOf(section).products : []).filter((p) => PRODUCTS[p]);
+  return [...new Set(picked)].sort((a, b) => Object.keys(PRODUCTS).indexOf(a) - Object.keys(PRODUCTS).indexOf(b));
 }
 
-// Site visit travel: round trips default to one a day.
+// A site visit's visits: one line each, by kind and rate, with days typed in or shared from the suggestion.
+export function visitsOf(section) {
+  const v = extraOf(section).visits;
+  return Array.isArray(v) ? v.filter((x) => x && x.type).map((x) => ({ type: String(x.type), rate: RATES[x.rate] ? x.rate : 'weekday', days: num(x.days) })) : [];
+}
+
+// What's typed stays; the rest of the suggestion is shared equally between the lines left blank.
+export function share(total, typed) {
+  const set = typed.reduce((t, v) => t + (v ?? 0), 0);
+  const blank = typed.filter((v) => v == null).length;
+  const each = blank ? Math.max(0, (total || 0) - set) / blank : 0;
+  return typed.map((v) => v ?? each);
+}
+
 export function travelOf(section, siteDays) {
   const ex = extraOf(section);
   const trips = num(ex.trips) ?? (siteDays ? Math.max(1, Math.ceil(siteDays - EPS)) : 0);
@@ -49,17 +59,30 @@ export function travelOf(section, siteDays) {
   return { address: ex.address || '', milesEachWay: each, milesHow: ex.milesHow || null, trips, miles: each != null ? Math.round(each * 2 * trips) : null };
 }
 
+// What the hardware on the quote says about the "How much" counts.
+export function hardwareCounts(lines) {
+  const hw = (lines || []).filter((l) => l.grp === 'hardware');
+  const qty = (l) => Number(l.quantity) || 0;
+  const io = hw.reduce((t, l) => { const m = String(l.name).match(/(\d+)\s*(?:point|pt|channel|ch)\b/i); return t + (m ? Number(m[1]) * qty(l) : 0); }, 0);
+  return {
+    panels: hw.filter((l) => /\b(panel|enclosure|pedestal|vdu|cabinet)\b/i.test(l.name)).reduce((t, l) => t + qty(l), 0),
+    io,
+    weighpoints: hw.filter((l) => /load ?cell|weigh|amplifier|indicator/i.test(l.name)).reduce((t, l) => t + qty(l), 0),
+    boughtout: hw.reduce((t, l) => t + qty(l), 0),
+  };
+}
+
 /**
- * quote: the quote row (team, invoicing). sections: with help.units (from unitsFor, at the hours to quote).
- * lines: stored quote_lines. settings: Quoter settings. items: Map of lower-case name → quoter_items row.
- * tokensLeft: { free } for the customer, or null.
+ * quote: the quote row. sections: each with units (unitsFor at its suggested hours). lines: stored quote_lines.
+ * settings: Quoter settings. items: Map of lower-case name → quoter_items row. tokensLeft: { free } or null.
  */
 export function plan({ quote, sections, lines, settings: st, items, country = 'uk', tokensLeft = null }) {
   const sa = country === 'sa';
-  const service = quote?.team === 'Service';
-  const inv = invoicingOf(quote);
-  const pay = service ? inv.pay : 'invoice';
   const bySec = Object.fromEntries((sections || []).map((s) => [s.discipline, s]));
+  const service = quote?.team === 'Service';
+  const tokenable = service && Boolean(bySec.software || bySec.engineering);
+  const inv = invoicingOf(quote);
+  const pay = tokenable ? inv.pay : 'invoice';
   const find = (name) => (name ? items.get(String(name).toLowerCase()) || null : null);
   const fromItem = (name, category) => {
     const it = find(name);
@@ -69,18 +92,44 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
       recurring: it?.recurring && it.recurring !== 'No' ? 1 : 0, itemPrice: it ? (sa ? it.price_zar : it.price_gbp) : null, itemCost: it ? (sa ? it.cost_zar : it.cost_gbp) : null,
     };
   };
-  const problems = [];   // stop Build Quote
-  const warnings = [];   // worth knowing
-  const quoted = (s) => (s && s.quoted_hours != null && s.help?.units?.quoted != null ? s.help.units : null);
+  const problems = [];
+  const warnings = [];
+  const unitsOf = (s) => s?.units || null;
+
+  // ---- what each category quotes, before tokens ----
+  const work = {};
+  for (const d of ORDER) {
+    const s = bySec[d];
+    if (!s) continue;
+    const u = unitsOf(s) || {};
+    const ex = extraOf(s);
+    if (d === 'software') {
+      const products = productsOf(s);
+      const amounts = share(u.suggested, products.map((p) => num(ex.units?.[p])));
+      work[d] = products.map((p, i) => ({ key: `sw:${p}`, product: p, units: amounts[i], typed: num(ex.units?.[p]) != null }));
+    } else if (d === 'engineering') {
+      const visits = visitsOf(s);
+      const suggestedDays = u.suggested != null && u.siteDayHours ? (u.suggestedHours ?? 0) / u.siteDayHours : null;
+      const days = share(suggestedDays, visits.map((v) => v.days));
+      work[d] = visits.map((v, i) => ({ key: `visit:${i}`, index: i, ...v, days: days[i], typed: v.days != null }));
+    } else {
+      const typed = num(ex.units?.labour);
+      const units = typed ?? u.suggested ?? null;
+      work[d] = units != null ? [{ key: `${d}:labour`, units, typed: typed != null }] : [];
+    }
+  }
 
   // ---- tokens ----
   const tokenUnits = st.tokenUnits, maxTokens = st.maxTokens;
-  const swU = quoted(bySec.software), siteU = quoted(bySec.engineering);
-  const payable = (swU?.quoted || 0) + (siteU?.quoted || 0);
+  const siteU = unitsOf(bySec.engineering);
+  const dayUnits = siteU?.siteDayHours && siteU.unitHours ? (siteU.siteDayHours * (siteU.velocity || 1)) / siteU.unitHours : 0;
+  const swUnits = (work.software || []).reduce((t, w) => t + (w.units || 0), 0);
+  const siteUnits = (work.engineering || []).reduce((t, w) => t + (w.days || 0), 0) * dayUnits;
+  const payable = swUnits + siteUnits;
   const tokensWorth = payable / tokenUnits;
   const cap = tokensLeft?.free != null ? Math.max(0, tokensLeft.free) : Infinity;
   const suggested = Math.max(0, Math.min(maxTokens, Math.ceil(tokensWorth - EPS), cap));
-  const usesTokens = service && pay !== 'invoice';
+  const usesTokens = tokenable && pay !== 'invoice';
   const tokens = usesTokens ? Math.max(0, inv.tokens ?? suggested) : 0;
   if (usesTokens && tokens > maxTokens + EPS) problems.push(`At most ${maxTokens} tokens can go on one quote.`);
   if (usesTokens && tokensLeft?.free != null && tokens > tokensLeft.free + EPS) warnings.push(`They have ${tokensLeft.free} ${tokensLeft.free === 1 ? 'token' : 'tokens'} left.`);
@@ -91,8 +140,8 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
   const groups = [];
   const group = (key) => { let g = groups.find((x) => x.key === key); if (!g) { g = { key, title: TITLES[key] || key, lines: [] }; groups.push(g); } return g; };
   const storedOf = (grp) => (lines || []).filter((l) => (l.grp || 'general') === grp).sort((a, b) => a.position - b.position || a.id - b.id)
-    .map((l) => ({ ...l, key: `line:${l.id}`, stored: true, total: l.unit_price != null ? l.unit_price * (l.quantity || 0) : null, send: true }));
-  const auto = (grp, key, base, { quantity, unitPrice, total, description = '', editable = {}, hint = null, qtyLabel = null, noPrice = false, send = true }) => {
+    .map((l) => ({ ...l, options: parse(l.options, null), key: `line:${l.id}`, stored: true, total: l.unit_price != null ? l.unit_price * (l.quantity || 0) : null, send: (l.quantity || 0) > EPS }));
+  const auto = (grp, key, base, { quantity, unitPrice, total, description = '', editable = {}, hint = null, qtyLabel = null, noPrice = false, send = true, extra = {} }) => {
     const ov = extraOf(bySec[grp]).lines?.[key] || {};
     const qty = editable.qty && num(ov.qty) != null ? num(ov.qty) : quantity;
     let each = editable.price && num(ov.price) != null ? num(ov.price) : unitPrice;
@@ -101,13 +150,14 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
       key, grp, auto: true, ...base, quantity: qty, unit_price: noPrice ? 0 : each, unit_cost: base.itemCost ?? null,
       total: noPrice ? 0 : each != null && qty != null ? each * qty : null, description: ov.description ?? description, editable, hint, qtyLabel, noPrice,
       edited: Boolean((editable.qty && num(ov.qty) != null) || (editable.price && num(ov.price) != null)),
-      send: send && qty != null && qty > EPS,
+      send: send && qty != null && qty > EPS, ...extra,
     };
     group(grp).lines.push(line);
     return line;
   };
   const per = (map, units, u, hours) => (map.per === 'unit' ? units : map.per === 'sprint' ? units / st.sprintUnits : map.per === 'hour' ? hours : hours / u.siteDayHours);
   const hoursOf = (units, u) => (units * u.unitHours) / (u.velocity || 1);
+  const quoted = {};
 
   // ---- invoicing terms ----
   const g0 = group('invoicing');
@@ -124,7 +174,7 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
   });
   if (pay !== 'tokens' && Math.abs(pct - 100) > 1e-6) problems.push(`The invoicing milestones add up to ${Math.round(pct * 100) / 100}%. They need to add up to 100%.`);
   if (pay !== 'tokens' && inv.milestones.some((m) => !m.text.trim() || /^invoiced with\s*$/i.test(m.text.trim()))) problems.push('Each invoicing milestone needs saying what it\'s invoiced with.');
-  if (service) {
+  if (tokenable) {
     const t = fromItem(st.tokenItems.invoice, 'Token Allocation');
     g0.lines.push({ key: 'inv:tokens', grp: 'invoicing', auto: true, tokenLine: true, ...t, quantity: tokens, unit_price: 0, total: 0, noPrice: true, send: usesTokens && tokens > EPS });
   }
@@ -137,47 +187,60 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
     if (!s) continue;
     done.add(d);
     group(d);
-    const u = quoted(s);
-    if (d === 'software' && u) {
-      const split = splitOf(s, u.quoted);
-      for (const p of productsOf(s)) {
-        const units = split[p] || 0;
-        const covered = Math.min(cover, units); cover -= covered;
-        const legacy = p === productsOf(s)[0] ? s.line_description || '' : '';
-        if (covered > EPS) auto(d, `sw:${p}:tokens`, fromItem(st.tokenItems[p], 'Software'), { quantity: covered / perToken, unitPrice: 0, noPrice: true, editable: { description: true } });
-        const map = st.labour[p === 'kestrel' ? 'kestrel' : 'software'];
-        const charged = units - covered;
-        if (charged > EPS || covered <= EPS) {
-          auto(d, `sw:${p}`, fromItem(map.item, 'Software'), { quantity: per(map, charged, u, hoursOf(charged, u)), total: u.pricePerUnit ? charged * u.pricePerUnit : null,
-            description: legacy, editable: { description: true }, hint: `${PRODUCTS[p]}: ${round1(charged)} Units` });
-        }
+    const u = unitsOf(s) || {};
+    const q = { units: 0, hours: 0, price: 0, priced: true };
+    if (d === 'software') {
+      if (!work.software.length) group(d).note = 'Choose StoraWeigh, Kestrel or both to put the work on the quote.';
+      for (const w of work.software) {
+        const covered = Math.min(cover, w.units); cover -= covered;
+        if (covered > EPS) auto(d, `${w.key}:tokens`, fromItem(st.tokenItems[w.product], 'Software'), { quantity: covered / perToken, unitPrice: 0, noPrice: true, editable: { description: true } });
+        const map = st.labour[w.product === 'kestrel' ? 'kestrel' : 'software'];
+        const charged = w.units - covered;
+        const line = auto(d, w.key, fromItem(map.item, 'Software'), {
+          quantity: per(map, charged, u, hoursOf(charged, u)), total: u.pricePerUnit != null ? charged * u.pricePerUnit : null,
+          description: w.product === productsOf(s)[0] ? s.line_description || '' : '', editable: { description: true },
+          send: charged > EPS, extra: { labour: true, units: w.units, unitsTyped: w.typed, unitsCharged: charged, per: map.per, product: w.product, hint: null } });
+        q.units += w.units; q.hours += hoursOf(w.units, u); q.price += line.total || 0; if (line.total == null) q.priced = false;
       }
-    } else if (d === 'engineering' && u) {
-      const coveredUnits = Math.min(cover, u.quoted); cover -= coveredUnits;
-      const coveredHours = hoursOf(coveredUnits, u);
-      const days = Math.max(0, (s.quoted_hours - coveredHours) / u.siteDayHours);
-      if (coveredUnits > EPS) auto(d, 'site:tokens', fromItem(st.tokenItems.site, 'Maintenance'), { quantity: coveredUnits / perToken, unitPrice: 0, noPrice: true, editable: { description: true } });
-      const map = st.labour.engineering;
-      const lab = auto(d, 'site:days', fromItem(map.item, 'Engineering'), {
-        quantity: map.per === 'siteDay' ? days : per(map, u.quoted - coveredUnits, u, days * u.siteDayHours),
-        unitPrice: map.per === 'siteDay' ? u.pricePerSiteDay ?? null : null, total: u.pricePerSiteDay ? days * u.pricePerSiteDay : null,
-        description: s.line_description || '', editable: { qty: map.per === 'siteDay', price: true, description: true } });
-      const tr = travelOf(s, (lab.quantity ?? days) + coveredHours / u.siteDayHours);
+    } else if (d === 'engineering') {
+      if (!work.engineering.length) group(d).note = 'Choose the kind of visit to put it on the quote.';
+      const dayPrice = u.pricePerSiteDay ?? null;
+      let coveredDays = dayUnits ? Math.min(cover, siteUnits) / dayUnits : 0; cover -= Math.min(cover, siteUnits);
+      const tokenDays = coveredDays;
+      for (const w of work.engineering) {
+        const map = st.visitItems[w.type] || st.visitItems.Commissioning || {};
+        const name = (w.rate === 'weekend' ? map.weekend : map.weekday) || map.weekday || st.labour.engineering.item;
+        const off = Math.min(coveredDays, w.days); coveredDays -= off;
+        const factor = w.rate === 'weekend' ? st.weekendFactor : 1;
+        const line = auto(d, w.key, fromItem(name, 'Engineering'), {
+          quantity: w.days - off, unitPrice: dayPrice != null ? dayPrice * factor : null, description: '', editable: { price: true, description: true },
+          send: w.days - off > EPS, extra: { visit: true, index: w.index, type: w.type, rate: w.rate, days: w.days, daysTyped: w.typed, daysCharged: w.days - off } });
+        q.units += w.days * dayUnits; q.hours += w.days * (u.siteDayHours || 0); q.price += line.total || 0; if (line.total == null) q.priced = false;
+      }
+      if (tokenDays > EPS) auto(d, 'site:tokens', fromItem(st.tokenItems.site, 'Maintenance'), { quantity: (tokenDays * dayUnits) / perToken, unitPrice: 0, noPrice: true, editable: { description: true } });
+      const totalDays = work.engineering.reduce((t, w) => t + (w.days || 0), 0);
+      q.days = totalDays;
+      const tr = travelOf(s, totalDays);
       const miles = fromItem(st.siteItems.miles, 'Engineering');
       auto(d, 'site:miles', miles, { quantity: tr.miles ?? 0, unitPrice: miles.itemPrice, description: tr.trips ? `${tr.trips} round ${tr.trips === 1 ? 'trip' : 'trips'} to site` : '',
         editable: { qty: true, price: true, description: true }, hint: tr.milesEachWay == null ? 'Work out the miles from the site address' : null });
       const ex = fromItem(st.siteItems.expenses, 'Maintenance');
-      auto(d, 'site:expenses', ex, { quantity: days + coveredHours / u.siteDayHours > EPS ? 1 : 0, unitPrice: ex.itemPrice, editable: { qty: true, price: true, description: true } });
+      auto(d, 'site:expenses', ex, { quantity: totalDays > EPS ? 1 : 0, unitPrice: ex.itemPrice, editable: { qty: true, price: true, description: true } });
       const hotel = fromItem(st.siteItems.hotel, 'Engineering');
       auto(d, 'site:hotel', hotel, { quantity: 0, unitPrice: hotel.itemPrice, editable: { qty: true, price: true, description: true }, hint: 'Nights away, if any' });
-    } else if (u && st.labour[d]?.item) {
+    } else {
       const map = st.labour[d];
-      auto(d, `${d}:labour`, fromItem(map.item, d === 'condor' ? 'Condor Platform' : 'Project'), {
-        quantity: per(map, u.quoted, u, s.quoted_hours), total: u.price, description: s.line_description || '', editable: { description: true } });
+      for (const w of work[d]) {
+        if (!map?.item) continue;
+        const line = auto(d, w.key, fromItem(map.item, d === 'condor' ? 'Condor Platform' : 'Project'), {
+          quantity: per(map, w.units, u, hoursOf(w.units, u)), total: u.pricePerUnit != null ? w.units * u.pricePerUnit : null,
+          description: s.line_description || '', editable: { description: true }, extra: { labour: true, units: w.units, unitsTyped: w.typed, unitsCharged: w.units, per: map.per } });
+        q.units += w.units; q.hours += hoursOf(w.units, u); q.price += line.total || 0; if (line.total == null) q.priced = false;
+      }
     }
+    quoted[d] = q;
     group(d).lines.push(...storedOf(d));
   }
-  // Items put with a category the quote doesn't have, then everything else.
   for (const d of ORDER) if (!done.has(d)) { const rows = storedOf(d); if (rows.length) group(d).lines.push(...rows); }
   const rest = storedOf('general');
   if (rest.length) group('general').lines.push(...rest);
@@ -188,13 +251,12 @@ export function plan({ quote, sections, lines, settings: st, items, country = 'u
   if (usesTokens && tokensWorth > maxTokens + EPS && pay === 'tokens') warnings.push(`The software and site visits come to ${round1(tokensWorth)} tokens, more than the ${maxTokens} a quote can use.`);
   const unpriced = sendable.filter((l) => !l.noPrice && l.unit_price == null);
   return {
-    groups, sendable,
+    groups, sendable, quoted,
     total: sendable.reduce((t, l) => t + (l.recurring ? 0 : l.total || 0), 0),
     monthly: sendable.reduce((t, l) => t + (l.recurring ? l.total || 0 : 0), 0),
     unpriced: unpriced.length,
-    invoicing: { milestones: inv.milestones, pct, pay, payOptions: service ? PAY : null, service },
-    tokens: service ? { units: tokenUnits, max: maxTokens, worth: tokensWorth, suggested, used: tokens, typed: inv.tokens != null, left: tokensLeft } : null,
+    invoicing: { milestones: inv.milestones, pct, pay, payOptions: tokenable ? PAY : null, service },
+    tokens: tokenable ? { units: tokenUnits, max: maxTokens, worth: tokensWorth, suggested, used: tokens, typed: inv.tokens != null, left: tokensLeft, dayUnits } : null,
     problems, warnings,
   };
 }
-const round1 = (x) => Math.round(x * 10) / 10;

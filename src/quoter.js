@@ -9,6 +9,7 @@
 // Worker run makes more than about 40 calls out.
 import { getState, setState, londonDate } from './sync.js';
 import { templateToHtml, toHtml } from './richtext.js';
+import { SUPPLIER_SITES } from './supplierprices.js';
 
 const BASE = 'https://api.quoter.com/v1';
 const CALLS_PER_RUN = 40;
@@ -21,6 +22,87 @@ export const TEMPLATE_KEYS = [['uk:Projecting', 'UK, Projecting'], ['uk:Service'
   ['sa:Projecting', 'Africa, Projecting'], ['sa:Service', 'Africa, Service'], ['sa:Condor', 'Africa, Condor']];
 // How a category's labour goes onto the quote: which Quoter item, and what its quantity counts.
 export const PER = { unit: 'Units', sprint: 'Sprints', siteDay: 'Site days', hour: 'Hours' };
+
+export const SPARES_LIST = `## Server Critical Spares
+Promtek Intime Server - ASUS Blade
+*Refurbished* Promtek INtime Control Server
+1TB 2.5" HDD
+2U Control Server Power Supply
+## Networking Critical Spares
+Network Switch 24 Port
+5 Port Network Switch
+Nport 5230 With Power Adapter HS 8517699000
+## Operations Critical Spares
+HP Pro Mini 400 G9 Desktop PC
+21.5" Monitor
+## Weighing Critical Spares
+PK486 Load Cell Amplifier
+PK430 Weight Indicator
+## PLC Critical Spares (Allen Bradley SLC 500)
+Allen Bradley SLC 500 Processor 5/03
+Allen Bradley SLC 500 Processor 5/04
+Allen Bradley SLC 500 Processor 5/05
+Allen Bradley SLC 500 Input Card 110Vac
+Allen Bradley SLC 500 Input Card 24Vdc
+Allen Bradley SLC 500 Relay Output Card
+Allen Bradley SLC 500 PSU
+## PLC Critical Spares (Allen Bradley CompactLogix)
+Allen Bradley CompactLogix L36 Processor
+Allen Bradley CompactLogix Input Card 24Vdc
+Allen Bradley CompactLogix Input Card 110Vac
+Allen Bradley CompactLogix Relay Output Card
+Allen Bradley CompactLogix Analogue Input Card
+Allen Bradley CompactLogix Analogue Output Card
+Allen Bradley CompactLogix Power Supply
+## PLC Critical Spares (Brainbox I/O)
+Brainbox Digital Input Card
+Brainbox Digital Output Card
+Brainbox Analogue Input Card
+Brainbox Analogue Output Card
+## MCC Critical Spares
+TeSys Island Bus Coupler
+TeSys Island Contactor (11kW)
+TeSys Island Contactor (4kW)
+TeSys Island I/O Module
+TeSys Island SIL Unit
+TeSys Island Voltage Interface Module
+Pilz Safety Relay`;
+
+export const ITEM_OPTIONS = `PK486 Load Cell Amplifier > Configuration Options > 4-20mA / 0-10V Analogue Output and Dual Trip Relays | A3 | 0 | 0
+PK486 Load Cell Amplifier > Configuration Options > 4-20mA / 0-10V Analogue Output and Dual Trip Relays, Additional Remote | AR3 | 60 | 90
+PK486 Load Cell Amplifier > Configuration Options > Modbus TCP Interface and Dual Trip Relays | E | 40 | 60
+PK486 Load Cell Amplifier > Configuration Options > Ethernet/IP Interface and Dual Trip Relays | EIP1 | 280 | 420
+PK486 Load Cell Amplifier > Configuration Options > Profibus DB Interface | P2 | 280 | 420
+PK430 Weight Indicator > Setup Options > Out of the Box |  | 0 | 0
+PK430 Weight Indicator > Setup Options > Pre-configured with customer settings | LABOUR | 25 | 80.65
+PK430 Weight Indicator > Comms Options > 4-20mA / 0-10V Analogue Output and Dual Trip Relays | A3 | 0 | 0
+PK430 Weight Indicator > Comms Options > 4-20mA / 0-10V Analogue Output and Dual Trip Relays, Additional Remote | AR3 | 60 | 92.31
+PK430 Weight Indicator > Comms Options > Ethernet Modbus TCP Interface and Dual Trip Relays | E | 40 | 61.54
+PK430 Weight Indicator > Comms Options > Ethernet/IP Interface and Dual Trip Relays | EIP1 | 280 | 430.77
+PK430 Weight Indicator > Comms Options > Profibus DB Interface | P2 | 280 | 430.77
+PK430 Weight Indicator > Comms Options > Serial Interface and Dual Trip Relays | S2 | 20 | 30.77
+PK430 Weight Indicator > Enclosure Options > Not Included |  | 0 | 0
+PK430 Weight Indicator > Enclosure Options > IP65 Transparent Front Cover | /TC | 10 | 15.38
+PK430 Weight Indicator > Enclosure Options > Complete IP65 Enclosure | E43X-1P | 95 | 146.15`;
+
+// "Item > Group > Option | SKU | cost | price" lines, with rand cost and price after if they're known,
+// as { item name (lower case): [{ group, options: [...] }] }.
+export function parseItemOptions(text) {
+  const out = new Map();
+  for (const raw of String(text || '').split('\n')) {
+    const [path, sku = '', cost = '0', price = '0', zarCost = '', zarPrice = ''] = raw.split('|').map((x) => x.trim());
+    const parts = (path || '').split('>').map((x) => x.trim());
+    if (parts.length !== 3 || !parts.every(Boolean)) continue;
+    const [item, group, name] = parts;
+    const k = item.toLowerCase();
+    if (!out.has(k)) out.set(k, []);
+    let g = out.get(k).find((x) => x.group === group);
+    if (!g) { g = { group, options: [] }; out.get(k).push(g); }
+    const zar = (v) => (v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+    g.options.push({ name, sku, cost: Number(cost) || 0, price: Number(price) || 0, zarCost: zar(zarCost), zarPrice: zar(zarPrice) });
+  }
+  return out;
+}
 
 export const DEFAULT_SETTINGS = {
   enabled: false,
@@ -47,6 +129,24 @@ export const DEFAULT_SETTINGS = {
   siteItems: { miles: 'Miles from Promtek to Site', expenses: 'Expenses', hotel: 'Hotel, subsistence and per diem expense allowances' },
   // Where miles to site are measured from.
   origins: { uk: 'Promtek Limited, Fisher Street, Brindley Ford, Stoke-on-Trent ST8 7QJ', sa: '' },
+  // Each kind of site visit's Quoter item at weekday and weekend rates. Weekend days are priced at
+  // the weekday site day price times weekendFactor.
+  visitItems: {
+    Commissioning: { weekday: 'Engineer Days for Planned Site Work (Weekday rate)', weekend: 'Engineer Days for Planned Site Work (Weekend rate)' },
+    Training: { weekday: 'Engineer Days for Operator Training', weekend: 'Engineer Days for Operator Training' },
+    Calibration: { weekday: 'Engineer Days for Calibration (Weekday rate)', weekend: 'Engineer Days for Calibration (Weekend rate)' },
+    Maintenance: { weekday: 'Engineer Days for Planned Site Work (Weekday rate)', weekend: 'Engineer Days for Planned Site Work (Weekend rate)' },
+    Breakdown: { weekday: 'Engineer Days for Planned Site Work (Weekday rate)', weekend: 'Engineer Days for Planned Site Work (Weekend rate)' },
+  },
+  weekendFactor: 2,
+  // Critical Spares quotes: the checklist, as for Condor.
+  sparesList: SPARES_LIST,
+  // Configuration options for items, chosen on the quote and added to the item's price:
+  // "Item > Option group > Option | SKU | cost | price", one a line, in pounds. Rand prices can follow;
+  // without them, Africa quotes convert at the item's own rand-to-pound ratio from the item list.
+  itemOptions: ITEM_OPTIONS,
+  // Suppliers' websites for checking today's prices: "Name | search address with {part} | ex VAT or inc VAT".
+  supplierSites: SUPPLIER_SITES,
   // The Condor checklist: item names, one a line, with "## " lines as headings. Blank lists the item list's Condor items.
   condorList: '',
   // Each template's Business Case as it stands in Quoter, with the marker where the hub's text goes.
@@ -79,6 +179,11 @@ export async function settings(env) {
     siteItems: { ...d.siteItems, ...pick(saved.siteItems) },
     origins: { ...d.origins, ...(saved.origins && typeof saved.origins === 'object' ? saved.origins : {}) },
     condorList: typeof saved.condorList === 'string' ? saved.condorList : d.condorList,
+    visitItems: Object.fromEntries([...new Set([...Object.keys(d.visitItems), ...Object.keys(saved.visitItems || {})])].map((k) => [k, { ...(d.visitItems[k] || {}), ...pick(saved.visitItems?.[k]) }])),
+    weekendFactor: Number(saved.weekendFactor) > 0 ? Number(saved.weekendFactor) : d.weekendFactor,
+    sparesList: typeof saved.sparesList === 'string' && saved.sparesList.trim() ? saved.sparesList : d.sparesList,
+    itemOptions: typeof saved.itemOptions === 'string' && saved.itemOptions.trim() ? saved.itemOptions : d.itemOptions,
+    supplierSites: typeof saved.supplierSites === 'string' && saved.supplierSites.trim() ? saved.supplierSites : d.supplierSites,
     businessCase: saved.businessCase && typeof saved.businessCase === 'object' ? saved.businessCase : {},
     deliveryImage: typeof saved.deliveryImage === 'string' ? saved.deliveryImage : d.deliveryImage,
     deliveryProcess: saved.deliveryProcess === undefined ? d.deliveryProcess : Boolean(saved.deliveryProcess),
@@ -103,6 +208,13 @@ export async function saveSettings(env, viewer, body) {
     siteItems: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.siteItems).map((k) => [k, clip(body.siteItems?.[k] ?? now.siteItems[k], 200).trim() || DEFAULT_SETTINGS.siteItems[k]])),
     origins: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.origins).map((k) => [k, clip(body.origins?.[k] ?? now.origins[k], 300).trim()])),
     condorList: clip(body.condorList ?? now.condorList, 8000),
+    visitItems: body.visitItems && typeof body.visitItems === 'object'
+      ? Object.fromEntries(Object.entries(body.visitItems).slice(0, 20).map(([k, v]) => [clip(k, 60), { weekday: clip(v?.weekday, 200).trim(), weekend: clip(v?.weekend, 200).trim() }]))
+      : now.visitItems,
+    weekendFactor: Number(body.weekendFactor) > 0 ? Math.min(10, Number(body.weekendFactor)) : now.weekendFactor,
+    sparesList: clip(body.sparesList ?? now.sparesList, 8000),
+    itemOptions: clip(body.itemOptions ?? now.itemOptions, 12000),
+    supplierSites: clip(body.supplierSites ?? now.supplierSites, 8000),
     businessCase: Object.fromEntries(Object.entries(body.businessCase || now.businessCase).filter(([, v]) => v).map(([k, v]) => [clip(k, 200), clip(v, 20000)])),
     deliveryImage: body.deliveryImage === undefined ? now.deliveryImage : /^https:\/\/\S+$/i.test(String(body.deliveryImage).trim()) ? String(body.deliveryImage).trim().slice(0, 500) : '',
     deliveryProcess: body.deliveryProcess === undefined ? now.deliveryProcess : Boolean(body.deliveryProcess),
@@ -262,7 +374,6 @@ export async function lastBought(env, items) {
   const out = new Map();
   const codes = new Map();
   for (const i of items) for (const c of [i.code, i.supplier_sku]) if (c) codes.set(String(c).toUpperCase(), i.id);
-  if (!codes.size) return out;
   const list = [...codes.keys()];
   for (let k = 0; k < list.length; k += 25) {
     const part = list.slice(k, k + 25);
@@ -278,6 +389,21 @@ export async function lastBought(env, items) {
       if (r.cost == null) continue;
       for (const c of [r.c1, r.c2, r.c3]) if (c && codes.has(c)) out.set(codes.get(c), { cost: r.cost, at: r.at, supplier: r.supplier });
     }
+  }
+  // Parts with no matching code are matched by name.
+  const byName = new Map();
+  for (const i of items) if (!out.has(i.id) && i.name) byName.set(String(i.name).trim().toLowerCase(), i.id);
+  const names = [...byName.keys()];
+  for (let k = 0; k < names.length; k += 40) {
+    const part = names.slice(k, k + 40);
+    const { results } = await env.DB.prepare(
+      `SELECT LOWER(TRIM(s.name)) AS n,
+              (SELECT u.unit_cost FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS cost,
+              (SELECT u.received_at FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS at,
+              (SELECT u.supplier FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS supplier
+         FROM stock_items s WHERE LOWER(TRIM(s.name)) IN (${part.map(() => '?').join(', ')})`
+    ).bind(...part).all().catch(() => ({ results: [] }));
+    for (const r of results) if (r.cost != null && byName.has(r.n)) out.set(byName.get(r.n), { cost: r.cost, at: r.at, supplier: r.supplier });
   }
   return out;
 }
