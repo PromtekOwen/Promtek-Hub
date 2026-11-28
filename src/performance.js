@@ -548,10 +548,17 @@ async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }
     const billable = sum(periodMonths.map((mo) => pm[mo]?.billable || 0));
     const internal = sum(periodMonths.map((mo) => pm[mo]?.internal || 0));
     const share = billable + internal ? billable / (billable + internal) : 0;
-    const unpaid = p.paidOvertime ? 0 : Math.max(0, hours);
+    // Logging steadily: time logged on at least three in four working days over the four weeks to the Sunday.
+    // Hours owed only count for someone logging steadily, so a gap in logging doesn't read as time owed.
+    const windowFrom = shiftDays(asAt, -27);
+    let workDaysIn = 0;
+    for (let d = windowFrom; d <= asAt; d = shiftDays(d, 1)) if (b.workDays.includes(String(((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7) + 1))) workDaysIn += 1;
+    const gaps = (b.missing?.dates || []).filter((d) => d >= windowFrom && d <= asAt).length;
+    const steady = workDaysIn > 0 && gaps <= Math.floor(workDaysIn * 0.25);
+    const unpaid = p.paidOvertime ? 0 : hours > 0 ? hours : steady ? hours : 0;
     const hourly = p.workingHours ? p.cost / p.workingHours : 0;
     const units = p.sellable && p.velocity ? (unpaid * share * p.velocity) / s.unitHours : 0;
-    const row = { name: p.name, department: p.department, balance: hours, unpaid, paid: p.paidOvertime, billableShare: share, units,
+    const row = { name: p.name, department: p.department, balance: hours, unpaid, steady, gaps, paid: p.paidOvertime, billableShare: share, units,
       value: units * (priceOf.get(p.department) || 0), cost: unpaid * hourly * s.overtimePayRate, asAt };
     if (weeks) {
       // Each week's change and the balance at its end, newest first.
@@ -564,7 +571,7 @@ async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }
   const forDept = (id) => {
     const list = [...people.values()].filter((r) => (id ? r.department === id : true));
     return { asAt, hours: sum(list.map((r) => r.unpaid)), units: sum(list.map((r) => r.units)), value: sum(list.map((r) => r.value)), cost: sum(list.map((r) => r.cost)),
-      people: list.filter((r) => r.unpaid > 0 || r.balance < 0).map((r) => ({ name: r.name, hours: r.paid ? 0 : r.balance, paid: r.paid })).sort((a, b) => b.hours - a.hours) };
+      people: list.filter((r) => r.balance !== 0 || r.paid).map((r) => ({ name: r.name, hours: r.paid ? 0 : r.balance, counted: r.unpaid, steady: r.steady, gaps: r.gaps, paid: r.paid })).sort((a, b) => b.hours - a.hours) };
   };
   return { people, forDept, asAt };
 }
@@ -718,6 +725,9 @@ export async function overview(env, viewer, { country, months } = {}) {
     personMonths: Object.fromEntries(personMonths),
     overtime: ot.forDept(null),
     personOvertime: Object.fromEntries(ot.people),
+    // Enough about each person to break the figures down by who they come from. No pay.
+    peopleBrief: Object.fromEntries(m.people.filter((p) => p.included).map((p) => [p.account_id, { name: p.name, department: p.department, counted: p.counted,
+      billableHours: p.billableHours, units: p.capacity.units, velocity: p.velocity, devPlanned: p.prof_dev_h || 0, devUsed: p.devUsedH || 0 }])),
   };
 }
 

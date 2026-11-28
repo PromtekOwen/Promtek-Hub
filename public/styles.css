@@ -1382,7 +1382,7 @@ details.wip-group[open] summary, details.wip-edit[open] summary { margin-bottom:
 .wipr-track span:last-child { border-radius: 0 4px 4px 0; }
 .wipr-val { text-align: right; font-weight: 700; font-size: .9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wip-tip { position: fixed; z-index: 90; pointer-events: none; background: var(--pop); color: var(--pop-ink); border: 1px solid var(--pop-line); font-size: .82rem; line-height: 1.45; padding: .5rem .7rem;
-  border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 43, 61, .25); opacity: 0; transition: opacity .12s; max-width: 18rem; }
+  border-radius: 10px; box-shadow: 0 6px 20px rgba(15, 43, 61, .25); opacity: 0; transition: opacity .12s; max-width: 24rem; }
 .wip-tip.show { opacity: 1; }
 @media (max-width: 520px) {
   .wipr li { grid-template-columns: minmax(0, 1fr) auto; }

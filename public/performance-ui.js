@@ -66,11 +66,19 @@ function scoreBar(score) {
   return `<div class="pf-bar" role="img" aria-label="${score == null ? 'No score yet' : `Score ${score} out of 100`}">
       <span class="pf-bar-mark" style="left:${score == null ? 0 : score}%;${score == null ? 'display:none' : ''}"></span></div>`;
 }
-function scoreCard(id, name, score) {
+function scoreCard(id, name, score, tip = '') {
   const [mood] = moodOf(score);
-  return `<button class="pf-score${S.tab === id ? ' on' : ''}" data-pf-tab="${id}">
+  return `<button class="pf-score${S.tab === id ? ' on' : ''}" data-pf-tab="${id}"${tip ? ` data-tip="${esc(tip)}"` : ''}>
       <span class="pf-score-top">${face(score)}<span><b>${esc(name)}</b><small style="color:${colourOf(score)}">${esc(mood)}</small></span></span>
       <span class="pf-score-low">${scoreBar(score)}<span class="pf-score-num" style="color:${colourOf(score)}">${score == null ? '–' : score}</span></span></button>`;
+}
+
+// Each part's score and its share of the whole, as the pop-up on a score card.
+function scoreTip(title, parts) {
+  const live = parts.filter((p) => p.weight > 0 && p.score != null);
+  const total = live.reduce((t, p) => t + p.weight, 0);
+  return tipOf(title, [...live.sort((a, b) => b.weight - a.weight).map((p) => `${p.name}: ${p.score} of 100, counts ${Math.round((p.weight / total) * 100)}%`),
+    ...parts.filter((p) => p.weight > 0 && p.score == null).map((p) => `${p.name}: no figures yet`)]);
 }
 
 // ---------- drawing ----------
@@ -123,8 +131,8 @@ function html() {
       <label class="pf-period">Looking back over <select data-pf-months>${[1, 3, 6, 12].map((m) => `<option value="${m}"${S.months === m ? ' selected' : ''}>${m === 1 ? 'the last month' : `the last ${m} months`}${S.months === m && d.periodMonths.length ? ` (${esc(span(d.periodMonths))})` : ''}</option>`).join('')}</select></label></div>
     ${d.missing ? `<div class="card notice"><p style="margin:0">${d.missing} ${d.missing === 1 ? 'person has' : 'people have'} no salary entered yet, so they aren't counted. <button class="linklike" data-pf-tab="people">Open People</button></p></div>` : ''}
     <div class="pf-scores">
-      ${scoreCard('overview', `${COUNTRY_NAMES[S.country]} overall`, d.overall.score)}
-      ${depts.map((x) => scoreCard(x.id, x.name, x.score)).join('')}
+      ${scoreCard('overview', `${COUNTRY_NAMES[S.country]} overall`, d.overall.score, scoreTip('How Overall is made up', depts.map((x) => ({ name: x.name, score: x.score, weight: x.settings.overallWeight }))))}
+      ${depts.map((x) => scoreCard(x.id, x.name, x.score, scoreTip(`How ${x.name}'s score is made up`, x.kpis.map((k) => ({ name: `${k.name} ${fmt(k.value, k.format)}`, score: k.score, weight: k.weight }))))).join('')}
     </div>
     <nav class="st-tabs" aria-label="Performance">${TABS.map(([k, l]) => `<button class="st-tab${S.tab === k ? ' on' : ''}" data-pf-tab="${k}">${l}</button>`).join('')}</nav>
     ${S.personId && S.person ? personHtml() : S.tab === 'overview' ? overviewHtml() : S.tab === 'people' ? peopleHtml() : S.tab === 'fund' ? fundHtml() : deptHtml(depts.find((x) => x.id === S.tab))}
@@ -142,13 +150,15 @@ function overviewHtml() {
   return `<div class="card">
       <h2 style="margin-top:0">${esc(COUNTRY_NAMES[S.country])} at a glance</h2>
       <div class="pf-stats">
-        ${stat('Revenue', money(o.revenue), `over ${d.months === 1 ? 'the last month' : `the last ${d.months} months`}`)}
+        ${stat('Revenue', money(o.revenue), `over ${periodText()}`, tipOf(`Revenue over ${periodText()}`, d.departments.filter((x) => x.sellable).map((x) => `${x.name}: ${money(x.figures.revenue)}`)))}
         ${stat('Net margin', pct(o.netMargin), 'after every cost, before the rewards fund')}
         ${stat('Revenue per head', money(o.revenuePerHead), 'a year, at this rate')}
         ${stat('Profit per head', money(o.profitPerHead), 'a year, at this rate')}
-        ${stat('People counted', num(o.people, 0), 'with a salary entered')}
-        ${stat('Rewards fund', money(f.cashForPrice), f.basis === 'none' ? 'left out of prices' : f.basis === 'now' ? 'if everyone redeemed today' : 'worst case over a year')}
+        ${stat('People counted', num(o.people, 0), 'with a salary entered', tipOf('People counted', d.departments.map((x) => `${x.name}: ${x.counted}${x.missing ? ` (${x.missing} without a salary)` : ''}`)))}
+        ${stat('Rewards fund', money(f.cashForPrice), f.basis === 'none' ? 'left out of prices' : f.basis === 'now' ? 'if everyone redeemed today' : 'worst case over a year',
+          tipOf(f.basis === 'now' ? 'Cash if everyone redeemed today' : 'Cash in the worst case over a year', f.people.filter((r) => (f.basis === 'now' ? r.now : r.year).cash > 0).map((r) => `${r.name}: ${money((f.basis === 'now' ? r.now : r.year).cash)}`)))}
         ${overtimeStat(d.overtime)}
+        ${devStat(d.departments.reduce((t, x) => ({ planned: t.planned + x.development.planned, used: t.used + x.development.used, from: x.development.from }), { planned: 0, used: 0 }), null)}
       </div></div>
     <div class="card"><h2 style="margin-top:0">Prices</h2>
       <p class="muted small" style="margin-top:0">Cost includes each department's share of Sales, Operations${f.inPrice && f.basis !== 'none' ? ' and the rewards fund' : ''}. Price is cost plus the department's margin.</p>
@@ -161,20 +171,29 @@ function overviewHtml() {
         <td>${x.sellable ? money(x.sharedShare) : '<span class="muted small">Spread over the selling departments</span>'}</td><td>${x.sellable ? money(x.fundShare) : ''}</td><td><b>${money(x.sellable ? x.fullCost + x.directCosts : x.fullCost)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
+// A pop-up breakdown: a heading, then one line each, the longest lists cut short.
+const tipOf = (title, lines, max = 20) => [title, ...(lines.length > max ? [...lines.slice(0, max), `and ${lines.length - max} more`] : lines.length ? lines : ['Nothing yet'])].join('\n');
+const briefIn = (dept) => Object.entries(S.data?.peopleBrief || {}).filter(([, b]) => !dept || b.department === dept);
+const periodOf = (id, key) => (S.data?.periodMonths || []).reduce((t, mo) => t + (S.data?.personMonths?.[id]?.[mo]?.[key] || 0), 0);
+const periodText = () => (S.data?.months === 1 ? 'the last month' : `the last ${S.data?.months} months`);
 const hrs = (h) => `${h < 0 ? '−' : ''}${num(Math.abs(h), 1)} h`;
 // Everyone's overtime balance at the end of last week; the pop-up shows who it comes from.
 function overtimeStat(o) {
   if (!o) return '';
-  const lines = o.people.map((r) => `${r.name}: ${r.paid ? 'paid for overtime' : r.hours < 0 ? `${hrs(r.hours)} (owes time, not counted)` : hrs(r.hours)}`);
-  const tip = [`Overtime balances at the end of ${sunday(o.asAt)}`, ...(lines.length > 20 ? [...lines.slice(0, 20), `and ${lines.length - 20} more`] : lines.length ? lines : ['Nobody has any'])].join('\n');
+  const lines = o.people.map((r) => `${r.name}: ${r.paid ? 'paid for overtime' : r.hours >= 0 ? hrs(r.hours)
+    : r.steady ? `${hrs(r.hours)} owed, counted` : `${hrs(r.hours)} owed, not counted (${r.gaps} working day${r.gaps === 1 ? '' : 's'} with nothing logged in the last 4 weeks)`}`);
+  const tip = tipOf(`Overtime balances at the end of ${sunday(o.asAt)}`, lines);
   const worth = o.units ? `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price. ` : '';
-  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances at the end of ${sunday(o.asAt)}. ${worth}Paying it would cost ${money(o.cost)}`, tip);
+  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances at the end of ${sunday(o.asAt)}, less time owed by anyone logging steadily. ${worth}Paying it would cost ${money(o.cost)}`, tip);
 }
 
 // Personal development logged to PMB-24 this financial year, against the hours set aside for it.
-function devStat(d) {
+function devStat(d, dept = undefined) {
   if (!d || !(d.planned || d.used)) return '';
-  return stat('Professional development', `${num(d.used, 1)} of ${num(d.planned, 0)} hours`, `logged to PMB-24 since ${day(d.from)}${d.planned ? `, ${pct(d.used / d.planned)} of the year's budget` : ''}`);
+  const tip = dept === undefined ? '' : tipOf(`Professional development since ${day(d.from)}`,
+    briefIn(dept).filter(([, b]) => b.devPlanned || b.devUsed).sort((a, b) => b[1].devUsed - a[1].devUsed)
+      .map(([, b]) => `${b.name}: ${num(b.devUsed, 1)} / ${num(b.devPlanned, 0)} h${b.devPlanned ? ` (${pct(b.devUsed / b.devPlanned)})` : ''}`));
+  return stat('Professional development', `${num(d.used, 1)} of ${num(d.planned, 0)} hours`, `logged to PMB-24 since ${day(d.from)}${d.planned ? `, ${pct(d.used / d.planned)} of the year's budget` : ''}`, tip);
 }
 
 function warnPrice(x) {
@@ -214,7 +233,7 @@ function deptHtml(x) {
       ? `${stat('Quotes won', num(fg.quotesWon, 0), 'last 12 months')}${stat('Quotes lost', num(fg.quotesLost, 0), 'last 12 months')}${stat('Average order', money(fg.averageJob), 'last 12 months')}${stat('Order book', money(fg.orderBook))}${stat('Work still to do', money(fg.workToDo), 'won, not yet earned')}`
       : `${stat('Invoiced, not yet paid', money(fg.awaiting))}${stat('Sales and Operations a year', money(fg.sharedCost), 'spread over the selling departments')}`;
     const ot = overtimeStat(fg.overtime);
-    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}${devStat(x.development)}</div>
+    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}${devStat(x.development, x.id)}</div>
       <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
       ${peopleTable(peopleHere, true)}`;
   }
@@ -222,16 +241,22 @@ function deptHtml(x) {
   return `${head}
     <div class="card"><h2 style="margin-top:0">${d.months === 1 ? 'Last month' : `The last ${d.months} months`}</h2>
       <div class="pf-stats">
-        ${stat('Units delivered', num(fg.unitsDelivered, 1), `${num(fg.billableHours, 0)} billable hours`)}
-        ${stat('Utilisation', pct(fg.availableHours ? fg.billableHours / fg.availableHours : null), `of ${num(fg.availableHours, 0)} hours available`)}
-        ${stat('Revenue', money(fg.revenue), fg.revenue == null ? 'none recorded yet' : `${money(fg.revenuePerUnit, 2)} per Unit delivered`)}
-        ${stat('Profit', money(fg.profit), `net margin ${pct(fg.netMargin)}`)}
+        ${stat('Units delivered', num(fg.unitsDelivered, 1), `${num(fg.billableHours, 0)} billable hours`,
+          tipOf(`Units delivered over ${periodText()}`, briefIn(x.id).map(([id, b]) => [b.name, periodOf(id, 'units'), periodOf(id, 'billable')]).sort((a, b) => b[1] - a[1]).map(([n, u, h]) => `${n}: ${num(u, 1)} Units from ${num(h, 1)} h`)))}
+        ${stat('Utilisation', pct(fg.availableHours ? fg.billableHours / fg.availableHours : null), `of ${num(fg.availableHours, 0)} hours available`,
+          tipOf(`Billable hours against available, ${periodText()}`, briefIn(x.id).filter(([, b]) => b.counted).map(([id, b]) => { const avail = (b.billableHours * S.data.months) / 12; const used = periodOf(id, 'billable'); return [b.name, used, avail]; })
+            .sort((a, b) => (b[2] ? b[1] / b[2] : 0) - (a[2] ? a[1] / a[2] : 0)).map(([n, u, a]) => `${n}: ${num(u, 0)} of ${num(a, 0)} h (${pct(a ? u / a : null)})`)))}
+        ${stat('Revenue', money(fg.revenue), fg.revenue == null ? 'none recorded yet' : `${money(fg.revenuePerUnit, 2)} per Unit delivered`,
+          tipOf('Revenue by month', x.series.filter((m) => S.data.periodMonths.includes(m.month)).map((m) => `${monthLong(m.month)}: ${money(m.revenue)}`)))}
+        ${stat('Profit', money(fg.profit), `net margin ${pct(fg.netMargin)}`, fg.revenue == null ? '' : tipOf(`Profit over ${periodText()}`, [`Revenue: ${money(fg.revenue)}`,
+          `Staff: −${money(x.headcountCost * S.data.months / 12)}`, `Overheads: −${money(x.overheads * S.data.months / 12)}`, `Direct costs: −${money(x.directCosts * S.data.months / 12)}`,
+          `Sales and Operations: −${money(x.sharedShare * S.data.months / 12)}`, ...(x.fundShare ? [`Rewards fund: −${money(x.fundShare * S.data.months / 12)}`] : []), `Profit: ${money(fg.profit)}`]))}
         ${stat('Contribution margin', pct(fg.contributionMargin), 'before Sales, Operations and the fund')}
         ${stat('Labour cost', pct(fg.labourCostPct), 'of revenue')}
         ${stat('Revenue per head', money(fg.revenuePerHead), 'a year, at this rate')}
         ${fg.averageJob != null ? stat('Average order', money(fg.averageJob), 'last 12 months') : ''}
         ${overtimeStat(fg.overtime)}
-        ${devStat(x.development)}
+        ${devStat(x.development, x.id)}
       </div>
       <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`] })}
       <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
@@ -239,7 +264,8 @@ function deptHtml(x) {
     </div>
     <div class="card"><h2 style="margin-top:0">Capacity and prices</h2>
       <div class="pf-stats">
-        ${stat('Units a year', num(x.capacity.units, 0), `${num(x.capacity.units / 12, 1)} a month`)}
+        ${stat('Units a year', num(x.capacity.units, 0), `${num(x.capacity.units / 12, 1)} a month`,
+          tipOf('Units a year', briefIn(x.id).filter(([, b]) => b.counted).sort((a, b) => b[1].units - a[1].units).map(([, b]) => `${b.name}: ${num(b.units, 0)} (${num(b.billableHours, 0)} h × ${num(b.velocity, 2)} ÷ ${S.data.settings.unitHours})`)))}
         ${stat('Engineering Units', num(x.capacity.engineeringUnits, 0), `${num(x.capacity.engineeringUnits / 12, 1)} a month, after site days and product Units`)}
         ${stat('Site days', num(x.capacity.siteDays, 0), `${num(x.capacity.siteDays / 12, 1)} a month`)}
         ${x.capacity.productUnits ? stat('Product Units', num(x.capacity.productUnits, 0), `${num(x.capacity.productUnits / 12, 1)} a month`) : ''}
@@ -311,9 +337,14 @@ function personHtml() {
       <div class="pf-row" style="margin-top:.5rem"><h2 style="margin:0">${esc(p.name)}</h2><span class="muted">${esc(DEPT_NAMES[p.department])}${p.role ? ` · ${esc(p.role)}` : ''}</span></div>
       <div class="pf-stats" style="margin-top:.75rem">
         ${stat('Cost a year', money(p.cost))}
-        ${stat('Velocity', num(v, 2), p.counted && p.sellable ? 'own cost ÷ department average' : p.sellable ? 'once a salary is in' : 'doesn\'t sell time')}
-        ${stat('Billable hours', num(p.billableHours, 0), `of ${num(p.workingHours, 0)} working hours`)}
-        ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`)}
+        ${stat('Velocity', num(v, 2), p.counted && p.sellable ? 'own cost ÷ department average' : p.sellable ? 'once a salary is in' : 'doesn\'t sell time',
+          v ? tipOf('Velocity', [`Their cost: ${money(p.cost)}`, `${DEPT_NAMES[p.department]} average: ${money(S.people?.deptPrices?.[p.department]?.avgCost)}`, `${money(p.cost)} ÷ ${money(S.people?.deptPrices?.[p.department]?.avgCost)} = ${num(v, 3)}`]) : '')}
+        ${stat('Billable hours', num(p.billableHours, 0), `of ${num(p.workingHours, 0)} working hours`, tipOf('Billable hours a year', [`Working days: ${num(p.days, 1)} (${S.people?.settings?.workDays ?? 260} less holidays and bank holidays)`,
+          `Working hours: ${num(p.workingHours, 1)}`, ...[['prof_dev_h', 'Professional development'], ['mentoring_h', 'Mentoring'], ['sales_support_h', 'Sales support'], ['testing_h', 'Testing'], ['management_h', 'Team management']]
+            .filter(([k]) => p[k]).map(([k, l]) => `${l}: −${num(p[k], 1)}`), `Billable: ${num(p.billableHours, 1)}`]))}
+        ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`, v ? tipOf('Units a year', [`${num(p.billableHours, 1)} billable hours × ${num(v, 3)} Velocity ÷ ${s.unitHours}`,
+          ...(p.capacity.siteDays ? [`Site days: ${num(p.capacity.siteDays, 0)}`] : []), ...(p.capacity.productUnits ? [`Product Units: ${num(p.capacity.productUnits, 0)}`] : []),
+          p.department === 'service' ? `Tokens: ${num(p.capacity.tokens, 0)}` : `Engineering Units: ${num(p.capacity.engineeringUnits, 1)}`]) : '')}
         ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
         ${stat('Cost per Unit', money(p.costPerUnit, 2))}
         ${devStat({ planned: p.prof_dev_h || 0, used: p.devUsedH || 0, from: p.devYearFrom })}
