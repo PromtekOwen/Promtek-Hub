@@ -2405,8 +2405,9 @@ function quoteHookHtml() {
     <h3>Latest deliveries</h3>
     ${h.recent.length ? `<ul class="plain qs-log">${h.recent.map((r) => `<li><span class="muted">${new Date(r.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span> <span class="${r.ok ? 'good' : 'bad'}">${r.ok ? 'Received' : 'Refused'}</span> ${esc(r.detail || '')}</li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}
     <h3>Load the spreadsheet</h3>
-    <p class="help">To start with the quotes already in the UK quote status sheet: in Google Sheets, open its first tab and choose File → Download → Comma-separated values, then load that file here. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
-    <label>The sheet's first tab as CSV<input type="file" accept=".csv,text/csv" data-qh-csv></label>
+    <p class="help">To start with the quotes already in the quote status sheets: in Google Sheets, open a sheet's first tab and choose File → Download → Comma-separated values, then choose which sheet it is and load that file here. The UK sheet's quotes go under the UK in pounds, and the South Africa sheet's under Africa in rand. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
+    <div class="q-contact"><label>Which sheet<select data-qh-country><option value="GBP">UK (pounds)</option><option value="ZAR">South Africa (rand)</option></select></label>
+      <label>The sheet's first tab as CSV<input type="file" accept=".csv,text/csv" data-qh-csv></label></div>
     <div class="result" id="qh-result" role="status"></div></div>`;
 }
 
@@ -2524,8 +2525,9 @@ async function quoterCsvChange(event) {
     const out = document.getElementById('qh-result');
     out.textContent = 'Loading…';
     try {
-      const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text() }) });
-      out.textContent = `${r.added} added, ${r.updated} already here.`;
+      const currency = view.querySelector('[data-qh-country]')?.value || 'GBP';
+      const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text(), currency }) });
+      out.textContent = `${currency === 'ZAR' ? 'South Africa' : 'UK'}: ${r.added} added, ${r.updated} already here.`;
       if (quoteStatusMod) quoteStatusMod.forget();
     } catch (err) { out.textContent = err.message; }
     el.value = '';

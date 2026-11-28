@@ -224,7 +224,8 @@ export function sheetDate(v) {
 
 // The quote status sheet's first tab, downloaded as CSV. Quotes already here (by number) are updated;
 // anything Quoter has since sent is left as Quoter has it.
-export async function importCsv(env, viewer, { csv, currency = 'GBP' }) {
+export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
+  const currency = cur === 'ZAR' ? 'ZAR' : 'GBP';
   mustSee(viewer);
   if (!viewer.isAdmin) throw Object.assign(new Error('Only admins can load the spreadsheet.'), { status: 403 });
   const { parseCsv } = await import('./stock.js');
@@ -248,7 +249,7 @@ export async function importCsv(env, viewer, { csv, currency = 'GBP' }) {
   const { results: existing } = await env.DB.prepare('SELECT * FROM quoter_quotes ORDER BY id').all();
   const keyOf = (number, customer, name, date, total) => `${String(number || '').toUpperCase()}|${String(customer || '').toLowerCase()}|${String(name || '').toLowerCase()}|${date || ''}|${total == null ? '' : Math.round(total * 100)}`;
   const have = new Map();
-  for (const e of existing) {
+  for (const e of existing.filter((x) => (x.currency || 'GBP') === currency)) {
     const k = keyOf(e.number, e.customer, e.name, String(e.published_at || e.created_at || '').slice(0, 10), e.one_time);
     if (!have.has(k)) have.set(k, []);
     have.get(k).push(e);
