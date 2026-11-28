@@ -12,7 +12,7 @@ import { canTile, countryOf, loadAccessConfig, saveAccessConfig, TILES } from '.
 import * as Audit from './audit.js';
 import { REWARDS, priceFor } from './shop.js';
 import { levelFromXp } from './progression.js';
-import { londonDate } from './sync.js';
+import { londonDate, getState, setState } from './sync.js';
 import { historyRows, thisMonth, shiftMonth } from './wip.js';
 
 export const DEPARTMENTS = [
@@ -915,7 +915,11 @@ export async function personDetail(env, viewer, { id, country } = {}) {
   // Their overtime balance week by week, and what it's worth, as at the end of last week.
   const pm = new Map([[p.account_id, Object.fromEntries(months.map((x) => [x.month, x]))]]);
   const ot = await overtimeFor(env, { ...m, people: [p] }, { personMonths: pm, periodMonths: months.slice(-4, -1).map((x) => x.month), weeks: true });
-  return { person: { ...p, emp: undefined }, months, overtime: ot.people.get(p.account_id) || null, log: log.map((r) => ({ ...r, changes: JSON.parse(r.changes || '[]') })) };
+  const xs = await xpSettings(env);
+  const mine = (await velocityFactors(env, { settings: xs })).get(p.account_id);
+  const held = await env.DB.prepare('SELECT perf_factor_week FROM employees WHERE account_id = ?').bind(p.account_id).first().catch(() => null);
+  const xp = { on: xs.on, week: held?.perf_factor_week ?? 1, now: mine?.factor ?? 1, raw: mine?.raw ?? null, earned: mine?.earned ?? 0, paid: mine?.paid ?? 0, jobs: mine?.jobs ?? 0, enough: Boolean(mine?.enough), list: (mine?.list || []).slice(0, 15) };
+  return { person: { ...p, emp: undefined }, months, xp, overtime: ot.people.get(p.account_id) || null, log: log.map((r) => ({ ...r, changes: JSON.parse(r.changes || '[]') })) };
 }
 
 export async function savePerson(env, viewer, body) {
@@ -1092,3 +1096,145 @@ export async function saveAccess(env, viewer, body) {
   return { ok: true, people: people.map((id) => ({ id, name: names.get(id) })) };
 }
 
+
+// ---------- XP from Velocity ----------
+// Each person's XP rate is scaled by how their finished work compares with what was quoted for it:
+// the quoted Units of every category finished in the last few months, shared between the people who
+// worked on it by their part of the time, against the Units their time cost (hours at their Velocity).
+// An accepted dispute's estimate counts as the quote. Time covered by an agreed modifier (unwell,
+// supporting apprentices and so on) is left out. The figure is worked out each Monday and held for
+// the week; time keeps the figure it was logged with, so it only ever applies from then on.
+export const XP_DEFAULTS = { on: false, floor: 0.8, ceiling: 1.25, months: 3, minHours: 20, minJobs: 2 };
+
+export async function xpSettings(env) {
+  let saved = {};
+  try { saved = JSON.parse((await getState(env, 'perf_xp')) || '{}'); } catch { saved = {}; }
+  const n = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v != null ? Number(v) : d);
+  return { on: Boolean(saved.on), floor: n(saved.floor, XP_DEFAULTS.floor), ceiling: n(saved.ceiling, XP_DEFAULTS.ceiling), months: n(saved.months, XP_DEFAULTS.months),
+    minHours: n(saved.minHours, XP_DEFAULTS.minHours), minJobs: n(saved.minJobs, XP_DEFAULTS.minJobs) };
+}
+
+export async function saveXpSettings(env, viewer, body) {
+  mustSee(viewer);
+  if (!viewer.isAdmin) throw refuse('Only admins can change how Velocity affects XP.', 403);
+  const now = await xpSettings(env);
+  const n = (v, lo, hi, d) => { const x = Number(v); return v === undefined || v === '' || !Number.isFinite(x) ? d : Math.min(hi, Math.max(lo, x)); };
+  const next = {
+    on: body.on === undefined ? now.on : Boolean(body.on),
+    floor: n(body.floor, 0.5, 1, now.floor), ceiling: n(body.ceiling, 1, 2, now.ceiling),
+    months: Math.round(n(body.months, 1, 12, now.months)), minHours: n(body.minHours, 0, 500, now.minHours), minJobs: Math.round(n(body.minJobs, 1, 50, now.minJobs)),
+  };
+  await setState(env, 'perf_xp', JSON.stringify(next));
+  await Audit.record(env, viewer, { area: 'Performance', action: 'XP from Velocity changed', subjectType: 'settings', subjectId: 'xp',
+    changes: Object.keys(next).filter((k) => next[k] !== now[k]).map((k) => ({ label: k, before: String(now[k]), after: String(next[k]) })) }).catch(() => {});
+  // Switching it on or off takes effect from now, for the rest of the week.
+  if (next.on !== now.on || next.floor !== now.floor || next.ceiling !== now.ceiling) await freezeXpFactors(env, { force: true });
+  return { ok: true, settings: next };
+}
+
+const minusMonths = (date, n) => { const d = new Date(`${date}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - n); return d.toISOString().slice(0, 10); };
+
+// Earned and paid Units for everyone with finished work in the window, from what's known today.
+export async function velocityFactors(env, { today = londonDate(), settings = null } = {}) {
+  const st = settings || await xpSettings(env);
+  const from = minusMonths(today, st.months);
+  const cats = new Map();
+  const { results: elo } = await env.DB.prepare(`SELECT m.category_id, m.epic_key, m.discipline, m.issue_key, COALESCE(o.estimate_seconds, m.estimate_seconds) AS est
+      FROM elo_matches m LEFT JOIN job_overrides o ON o.category_id = m.category_id WHERE m.done_date >= ? AND m.done_date <= ? AND COALESCE(o.estimate_seconds, m.estimate_seconds) > 0`)
+    .bind(from, today).all().catch(() => ({ results: [] }));
+  const { results: qs } = await env.DB.prepare(`SELECT q.epic_key, s.discipline, s.unit_velocity FROM quote_sections s JOIN quotes q ON q.id = s.quote_id
+     WHERE q.epic_key IS NOT NULL AND s.unit_velocity IS NOT NULL`).all().catch(() => ({ results: [] }));
+  const quotedV = new Map(qs.map((r) => [`${r.epic_key}|${r.discipline}`, r.unit_velocity]));
+  for (const r of elo) cats.set(String(r.category_id), { key: r.issue_key, quoted: (r.est / 3600) * (quotedV.get(`${r.epic_key}|${r.discipline}`) || 1), logged: 0, by: new Map() });
+  const { results: mes } = await env.DB.prepare('SELECT issue_id, issue_key, estimate_seconds FROM mes_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
+    .bind(from, today).all().catch(() => ({ results: [] }));
+  for (const r of mes) cats.set(String(r.issue_id), { key: r.issue_key, quoted: r.estimate_seconds / 3600, logged: 0, by: new Map() });
+  // Agreed modifiers: time they cover doesn't count either way.
+  const { results: mods } = await env.DB.prepare("SELECT account_id, start_date, end_date FROM modifiers WHERE status = 'approved' AND (end_date IS NULL OR end_date >= ?)").bind(minusMonths(from, 12)).all().catch(() => ({ results: [] }));
+  const covered = (id, date) => mods.some((m) => m.account_id === id && m.start_date <= date && (!m.end_date || m.end_date >= date));
+  const vh = await velocityHistory(env);
+  const ids = [...cats.keys()];
+  for (let i = 0; i < ids.length; i += 40) {
+    const part = ids.slice(i, i + 40);
+    const q = part.map(() => '?').join(', ');
+    const { results } = await env.DB.prepare(
+      `SELECT l.account_id, l.issue_id, j.parent_id, l.work_date, l.seconds FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+        WHERE l.issue_id IN (${q}) OR j.parent_id IN (${q})`
+    ).bind(...part, ...part).all();
+    for (const r of results) {
+      const c = cats.get(String(r.issue_id)) || cats.get(String(r.parent_id));
+      if (!c) continue;
+      // Everyone's time counts towards how far over or under the job came in.
+      const units = (r.seconds / 3600) * (velocityOn(vh.get(r.account_id), r.work_date) || 1);
+      c.logged += units;
+      const mine = c.by.get(r.account_id) || { units: 0, hours: 0, skipped: 0 };
+      if (covered(r.account_id, r.work_date)) mine.skipped += units; else { mine.units += units; mine.hours += r.seconds / 3600; }
+      c.by.set(r.account_id, mine);
+    }
+  }
+  const out = new Map();
+  for (const c of cats.values()) {
+    if (!c.logged) continue;
+    for (const [id, m] of c.by) {
+      if (!m.units) continue;
+      const p = out.get(id) || { earned: 0, paid: 0, hours: 0, jobs: 0, list: [] };
+      const share = m.units / c.logged;
+      p.earned += c.quoted * share; p.paid += m.units; p.hours += m.hours; p.jobs++;
+      p.list.push({ key: c.key, earned: c.quoted * share, paid: m.units });
+      out.set(id, p);
+    }
+  }
+  for (const p of out.values()) {
+    p.raw = p.paid ? p.earned / p.paid : null;
+    p.enough = p.hours >= st.minHours && p.jobs >= st.minJobs;
+    p.factor = p.enough && p.raw != null ? Math.min(st.ceiling, Math.max(st.floor, p.raw)) : 1;
+    p.list.sort((a, b) => b.paid - a.paid);
+  }
+  return out;
+}
+
+// Monday: this week's figure for everyone, kept for the record and, when switched on, for the XP rate.
+export async function freezeXpFactors(env, { force = false } = {}) {
+  const today = londonDate();
+  const d = new Date(`${today}T12:00:00Z`);
+  const monday = new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000).toISOString().slice(0, 10);
+  if (!force && (await getState(env, 'perf_xp_week_of')) === monday) return { skipped: 'Already worked out this week' };
+  const st = await xpSettings(env);
+  const f = await velocityFactors(env, { today, settings: st });
+  const { results: emps } = await env.DB.prepare('SELECT account_id FROM employees WHERE active = 1').all();
+  const stmts = [];
+  for (const e of emps) {
+    const p = f.get(e.account_id);
+    const factor = st.on && p ? Math.round(p.factor * 1000) / 1000 : 1;
+    stmts.push(env.DB.prepare('UPDATE employees SET perf_factor_week = ? WHERE account_id = ?').bind(factor, e.account_id));
+    if (p) stmts.push(env.DB.prepare(`INSERT INTO perf_factors (account_id, week_start, factor, raw, earned, paid, hours, jobs, applied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, week_start) DO UPDATE SET factor = excluded.factor, raw = excluded.raw, earned = excluded.earned, paid = excluded.paid, hours = excluded.hours, jobs = excluded.jobs, applied = excluded.applied`)
+      .bind(e.account_id, monday, p.factor, p.raw, p.earned, p.paid, p.hours, p.jobs, st.on ? 1 : 0));
+  }
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  await setState(env, 'perf_xp_week_of', monday);
+  return { week: monday, people: f.size, on: st.on };
+}
+
+// For the Performance tile: everyone's figure now, and this week's held one.
+export async function xpView(env, viewer) {
+  mustSee(viewer);
+  const st = await xpSettings(env);
+  const f = await velocityFactors(env, { settings: st });
+  const { results: emps } = await env.DB.prepare('SELECT account_id, name, perf_factor_week FROM employees WHERE active = 1 ORDER BY name').all();
+  const people = emps.filter((e) => f.has(e.account_id) || (e.perf_factor_week != null && e.perf_factor_week !== 1)).map((e) => {
+    const p = f.get(e.account_id);
+    return { id: e.account_id, name: e.name, week: e.perf_factor_week ?? 1, now: p?.factor ?? 1, raw: p?.raw ?? null, earned: p?.earned ?? 0, paid: p?.paid ?? 0, hours: p?.hours ?? 0, jobs: p?.jobs ?? 0, enough: Boolean(p?.enough), jobsList: (p?.list || []).slice(0, 12) };
+  });
+  return { settings: st, people, weekOf: await getState(env, 'perf_xp_week_of'), isAdmin: Boolean(viewer.isAdmin) };
+}
+
+// One person's own figure, for their profile.
+export async function myXpFactor(env, accountId) {
+  const st = await xpSettings(env);
+  if (!st.on || !accountId) return null;
+  const { results } = await env.DB.prepare('SELECT week_start, factor, raw, earned, paid, hours, jobs FROM perf_factors WHERE account_id = ? AND applied = 1 ORDER BY week_start DESC LIMIT 1').bind(accountId).all().catch(() => ({ results: [] }));
+  const emp = await env.DB.prepare('SELECT perf_factor_week FROM employees WHERE account_id = ?').bind(accountId).first().catch(() => null);
+  const r = results[0];
+  return { factor: emp?.perf_factor_week ?? 1, raw: r?.raw ?? null, jobs: r?.jobs ?? 0, hours: r?.hours ?? 0, enough: Boolean(r && r.hours >= st.minHours && r.jobs >= st.minJobs), months: st.months, floor: st.floor, ceiling: st.ceiling, week: r?.week_start || null };
+}

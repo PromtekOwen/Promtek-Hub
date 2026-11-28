@@ -145,6 +145,8 @@ export const FEATURES = [
   f('performance', 'quoted', 'Units quoted against Units logged on finished work, and how much of the overrun was unpaid overtime', '2026-11-28'),
   f('performance', 'live', 'Update to now, for live figures including this month so far', '2026-11-28'),
   f('performance', 'breakdowns', 'Hover over a score or figure to see what makes it up', '2026-11-28'),
+  f('performance', 'xpvelocity', 'XP from Velocity: XP rates follow how finished work compares with its quotes, worked out each Monday', '2026-11-28'),
+  f('xp', 'xpvelocity', 'Your XP rate this week, from how your finished jobs compared with their quotes', '2026-11-28'),
 
   // COSHH
   f('coshh', 'assessments', 'An assessment for each substance kept, filed as a PDF laid out like the paper form'),

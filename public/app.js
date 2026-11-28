@@ -502,6 +502,9 @@ const pages = {
         <dl class="stats">
           <div><dt>Total XP</dt><dd>${n(p.xp)}</dd></div>
           <div><dt>This week</dt><dd>${n(e.week.xp)}<small>${duration(e.week.seconds)} logged</small></dd></div>
+          ${e.velocityXp ? `<div><dt>XP rate this week</dt><dd>×${(Math.round(e.velocityXp.factor * 100) / 100).toLocaleString('en-GB', { minimumFractionDigits: 2 })}<small>${e.velocityXp.enough
+            ? `From your finished jobs over the last ${e.velocityXp.months} months: the Units quoted for your part ÷ the Units your time took = ${(Math.round(e.velocityXp.raw * 100) / 100).toLocaleString('en-GB')}${e.velocityXp.raw > e.velocityXp.ceiling || e.velocityXp.raw < e.velocityXp.floor ? `, held between ×${e.velocityXp.floor} and ×${e.velocityXp.ceiling}` : ''}`
+            : 'Not enough finished, quoted work yet, so your rate is as normal'}</small></dd></div>` : ''}
           <div><dt>ELO rating</dt><dd>${e.elo != null ? n(Math.round(e.elo)) : '—'}${e.rank ? `<small>${esc(e.rank.name)}</small>` : ''}</dd></div>
           <div><dt>Next rank</dt><dd>${e.rank?.nextAt ? n(e.rank.nextAt) : '—'}${e.rank?.nextName ? `<small>${esc(e.rank.nextName)}</small>` : ''}</dd></div>
         </dl>
@@ -5515,7 +5518,7 @@ function xpPreview(minutes) {
   const rate = logChosen.jobElo
     ? (logChosen.rate ?? 1) * Math.max(0.5, 1 + (logChosen.jobElo - (e.elo ?? 1100)) / 800)
     : (logChosen.rate ?? 1) * ((e.baseline ?? 60) / 60);
-  return Math.round(rate * minutes);
+  return Math.round(rate * (e.velocityXp?.factor ?? 1) * minutes);
 }
 
 function logFormHtml() {

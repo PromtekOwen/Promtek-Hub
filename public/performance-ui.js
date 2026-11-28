@@ -8,7 +8,7 @@ const S = {
   setTab: 'general', set: null, inSettings: false, error: null, busy: false,
 };
 const TABS = [['overview', 'Overview'], ['projecting', 'Projecting'], ['service', 'Service'], ['condor', 'Condor'], ['operations', 'Operations'], ['sales', 'Sales'], ['people', 'People'], ['fund', 'Rewards fund']];
-const SET_TABS = [['general', 'General'], ['departments', 'Departments'], ['scores', 'Scores'], ['fund', 'Rewards fund'], ['expenses', 'Expenses'], ['revenue', 'Revenue'], ['access', 'Access']];
+const SET_TABS = [['general', 'General'], ['departments', 'Departments'], ['scores', 'Scores'], ['fund', 'Rewards fund'], ['xp', 'XP from Velocity'], ['expenses', 'Expenses'], ['revenue', 'Revenue'], ['access', 'Access']];
 const DEPTS = ['projecting', 'service', 'condor', 'operations', 'sales'];
 const DEPT_NAMES = { projecting: 'Projecting', service: 'Service', condor: 'Condor', operations: 'Operations', sales: 'Sales' };
 const COUNTRY_NAMES = { uk: 'UK', sa: 'Africa' };
@@ -104,7 +104,7 @@ async function load() {
   } catch (err) { S.error = err.message; }
 }
 async function loadSettings() {
-  try { S.set = await get(`settings?country=${S.country}`); } catch (err) { S.error = err.message; }
+  try { S.set = await get(`settings?country=${S.country}`); S.xp = await get('xp'); } catch (err) { S.error = err.message; }
 }
 
 function redraw() {
@@ -372,6 +372,9 @@ function personHtml() {
         ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
         ${stat('Cost per Unit', money(p.costPerUnit, 2))}
         ${devStat({ planned: p.prof_dev_h || 0, used: p.devUsedH || 0, from: p.devYearFrom })}
+        ${(() => { const x = S.person.xp; if (!x) return '';
+          return stat('XP from Velocity', `×${num(x.week, 2)}`, x.enough ? `Figure now ×${num(x.now, 2)} from ${x.jobs} finished ${x.jobs === 1 ? 'job' : 'jobs'}${x.on ? '' : ' (not in use)'}` : 'Not enough finished, quoted work yet',
+            x.list?.length ? tipOf('Units quoted for their part ÷ Units their time took', [...x.list.map((j) => `${j.key}: ${num(j.earned, 1)} ÷ ${num(j.paid, 1)}`), `Altogether: ${num(x.earned, 1)} ÷ ${num(x.paid, 1)} = ${num(x.raw, 3)}`]) : ''); })()}
       ${(() => { const o = S.person.overtime;
         if (p.paidOvertime) return stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid');
         if (!o) return '';
@@ -435,7 +438,7 @@ function settingsHtml() {
   return `<div class="pf">${errHtml()}
     <div class="pf-head">${countrySwitch()}<span class="muted small">Settings are kept separately for the UK and Africa. Africa is in rand.</span></div>
     <nav class="st-tabs" aria-label="Performance settings">${SET_TABS.map(([k, l]) => `<button class="st-tab${S.setTab === k ? ' on' : ''}" data-pf-settab="${k}">${l}</button>`).join('')}</nav>
-    ${({ general: setGeneral, departments: setDepts, scores: setScores, fund: setFund, expenses: setExpenses, revenue: setRevenue, access: setAccess })[S.setTab]()}
+    ${({ general: setGeneral, departments: setDepts, scores: setScores, fund: setFund, xp: setXp, expenses: setExpenses, revenue: setRevenue, access: setAccess })[S.setTab]()}
   </div>`;
 }
 const inp = (name, value, { step = 'any', min = 0, max = '', suffix = '' } = {}) => `<span class="pf-cell"><input type="number" name="${name}" value="${value == null ? '' : esc(String(value))}" step="${step}" min="${min}"${max !== '' ? ` max="${max}"` : ''} inputmode="decimal">${suffix ? `<span class="muted small"> ${suffix}</span>` : ''}</span>`;
@@ -530,6 +533,35 @@ function setRevenue() {
     </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Add</button></div></form>`;
 }
 
+// XP from Velocity: each person's XP rate follows how their finished work compares with its quotes.
+function setXp() {
+  const X = S.xp;
+  if (!X) return '<div class="card"><p>Loading…</p></div>';
+  const st = X.settings;
+  const dis = X.isAdmin ? '' : ' disabled';
+  const f = (v) => `×${num(v, 2)}`;
+  const people = X.people.slice().sort((a, b) => (b.enough - a.enough) || a.name.localeCompare(b.name));
+  return `<form class="card pf-form" data-pf-xpform><h2 style="margin-top:0">XP from Velocity</h2>
+      <p class="muted small" style="margin-top:0">Each person's XP rate is multiplied by how their finished work has compared with what was quoted for it: the quoted Units of every category finished in the last ${st.months} months, shared between the people who worked on it by their part of the time, divided by the Units their time took (hours at their Velocity). An accepted dispute's estimate counts as the quote, and time covered by an agreed modifier is left out. It's worked out each Monday and held for the week. Time keeps the figure it was logged with, so changes only ever apply from then on, and XP already earned never moves.</p>
+      <label class="pf-check"><input type="checkbox" name="on"${st.on ? ' checked' : ''}${dis}> Use it for XP</label>
+      <div class="pf-grid">
+        <label>Lowest<input type="number" name="floor" step="0.01" min="0.5" max="1" value="${st.floor}"${dis}><small class="muted">The least it can take XP down to.</small></label>
+        <label>Highest<input type="number" name="ceiling" step="0.01" min="1" max="2" value="${st.ceiling}"${dis}><small class="muted">The most it can lift XP to.</small></label>
+        <label>Months of finished work<input type="number" name="months" step="1" min="1" max="12" value="${st.months}"${dis}></label>
+        <label>Hours needed<input type="number" name="minHours" step="1" min="0" value="${st.minHours}"${dis}><small class="muted">On finished, quoted work, before it counts. Until then it's ×1.</small></label>
+        <label>Jobs needed<input type="number" name="minJobs" step="1" min="1" value="${st.minJobs}"${dis}></label>
+      </div>
+      ${X.isAdmin ? '<div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button><button class="btn secondary" type="button" data-pf-xp-now>Work this week\'s out again</button></div>' : '<p class="muted small">Only admins can change these.</p>'}
+      ${X.weekOf ? `<p class="muted small">This week's figures were worked out for the week of ${esc(day(X.weekOf))}${st.on ? '' : ', but aren\'t being used yet'}.</p>` : ''}
+    </form>
+    <div class="card"><h2 style="margin-top:0">Everyone's figure</h2>
+      ${people.length ? `<div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Jobs</th><th>Hours</th><th>Units quoted for their part</th><th>Units their time took</th><th>Ratio</th><th>Figure now</th><th>This week's XP</th></tr></thead><tbody>
+        ${people.map((p) => `<tr class="${p.enough ? '' : 'pf-off'}"><td><span tabindex="0" data-tip="${esc(tipOf('Finished jobs', p.jobsList.map((j) => `${j.key}: ${num(j.earned, 1)} quoted ÷ ${num(j.paid, 1)} taken`)))}">${esc(p.name)}</span>${p.enough ? '' : '<small class="muted" style="display:block">Not enough yet</small>'}</td>
+          <td>${p.jobs}</td><td>${num(p.hours, 0)}</td><td>${num(p.earned, 1)}</td><td>${num(p.paid, 1)}</td><td>${p.raw == null ? '—' : num(p.raw, 2)}</td><td>${f(p.now)}</td><td>${f(p.week)}</td></tr>`).join('')}</tbody></table></div>`
+        : '<p class="muted">Nobody has finished quoted work in the window yet.</p>'}
+      <p class="muted small">Units here are in hours at Velocity, so the ratio is the same whatever a Unit's length. Hover over a name for their jobs.</p></div>`;
+}
+
 function setAccess() {
   const a = S.set.access;
   const have = new Set(a.people.map((p) => p.id));
@@ -572,6 +604,7 @@ function onClick(e) {
   }
   if (t.hasAttribute('data-pf-back')) { S.personId = null; S.person = null; redraw(); return; }
   if (t.dataset.pfSettab) { S.setTab = t.dataset.pfSettab; redraw(); return; }
+  if (t.hasAttribute('data-pf-xp-now')) { act(() => post('xp-now'), 'Worked out again for this week'); return; }
   if (t.dataset.pfExpenseRemove) { act(() => post('expense-remove', { id: t.dataset.pfExpenseRemove }), 'Removed'); return; }
   if (t.dataset.pfRevenueRemove) { act(() => post('revenue-remove', { id: t.dataset.pfRevenueRemove }), 'Removed'); return; }
   if (t.dataset.pfAccessRemove) {
@@ -602,6 +635,11 @@ function onSubmit(e) {
     for (const [, fields] of FIELD_GROUPS) for (const [k] of fields) body[k] = n(val(form, k));
     const moved = body.country !== S.country;
     act(async () => { await post('person', body); if (moved) { S.personId = null; S.person = null; } }, moved ? `Saved, and moved to ${COUNTRY_NAMES[body.country]}` : 'Saved');
+    return;
+  }
+  if (form.hasAttribute('data-pf-xpform')) {
+    e.preventDefault();
+    act(async () => { await post('xp', { on: form.elements.on.checked, floor: val(form, 'floor'), ceiling: val(form, 'ceiling'), months: val(form, 'months'), minHours: val(form, 'minHours'), minJobs: val(form, 'minJobs') }); }, 'Saved');
     return;
   }
   if (form.dataset.pfSetform) {

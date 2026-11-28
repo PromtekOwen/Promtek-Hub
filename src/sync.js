@@ -119,6 +119,13 @@ async function loadJobs(env, issueIds) {
 // A backfill of past time leaves Promtek Staff Involved and the unmatched-time alert alone.
 // Whether the ledger keeps Tempo's own last-changed time (schema-064).
 let stampKept = null;
+// The Velocity figure on XP, once schema-096 is in.
+let perfKept = null;
+async function keepsPerf(env) {
+  if (perfKept === null) perfKept = await env.DB.prepare('SELECT perf_factor FROM xp_ledger LIMIT 1').all().then(() => true, () => false);
+  return perfKept;
+}
+
 async function keepsStamp(env) {
   if (stampKept === null) stampKept = await env.DB.prepare('SELECT tempo_updated_at FROM xp_ledger LIMIT 1').all().then(() => true, () => false);
   return stampKept;
@@ -152,8 +159,9 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
   if (deleted.size) wls = wls.filter((w) => !deleted.has(w.id));
   if (!wls.length) return { processed: 0, changed: 0 };
   const stamp = await keepsStamp(env);
+  const perf = await keepsPerf(env);
 
-  const { results: empRows } = await env.DB.prepare('SELECT account_id, elo, elo_week, condor_elo, condor_elo_week, baseline FROM employees').all();
+  const { results: empRows } = await env.DB.prepare(`SELECT account_id, elo, elo_week, condor_elo, condor_elo_week, baseline${perf ? ', perf_factor_week' : ''} FROM employees`).all();
   const employees = new Map(empRows.map((e) => [e.account_id, e]));
   const jobs = await loadJobs(env, wls.map((w) => w.issueId));
   // XP Rates changed in the hub start on their day, so time keeps the rate it was logged at.
@@ -172,7 +180,7 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
   const existing = new Map();
   for (const part of chunk(wls.map((w) => w.id), CHUNK)) {
     const { results } = await env.DB.prepare(
-      `SELECT worklog_id, account_id, engineer_elo, seconds, xp, work_date, issue_id, overtime_seconds, start_time${stamp ? ', tempo_updated_at' : ''} FROM xp_ledger WHERE worklog_id IN (${placeholders(part.length)})`
+      `SELECT worklog_id, account_id, engineer_elo, seconds, xp, work_date, issue_id, overtime_seconds, start_time${stamp ? ', tempo_updated_at' : ''}${perf ? ', perf_factor' : ''} FROM xp_ledger WHERE worklog_id IN (${placeholders(part.length)})`
     ).bind(...part).all();
     for (const row of results) existing.set(row.worklog_id, row);
   }
@@ -211,7 +219,10 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
       ?? (isMes ? emp.condor_elo_week ?? emp.condor_elo : emp.elo_week ?? emp.elo) ?? DEFAULT_ELO;
     const override = (rateFor(rateHistory.get(String(wl.issueId)), wl.startDate, job.xp_override ?? 1) ?? 1) * (docRates.get(String(wl.id)) || 1);
     const jobElo = overrides.get(String(wl.issueId)) ?? (job.parent_id ? overrides.get(job.parent_id) : undefined) ?? job.job_elo;
-    const rate = xpRate({ jobElo, engineerElo, baseline: emp.baseline ?? DEFAULT_BASELINE, override });
+    // How their finished work has compared with its quotes, as it stood on Monday when the time was
+    // first logged. Time already in the hub keeps its figure (1 for time from before it began).
+    const perfFactor = prev ? (prev.perf_factor ?? 1) : backfill ? 1 : (emp.perf_factor_week ?? 1);
+    const rate = xpRate({ jobElo, engineerElo, baseline: emp.baseline ?? DEFAULT_BASELINE, override }) * perfFactor;
     // Overtime keeps its share until the week is worked out again below.
     const sameWeek = prev && prev.account_id === wl.accountId && mondayOfDay(prev.work_date) === mondayOfDay(wl.startDate);
     const overtime = sameWeek ? Math.min(prev.overtime_seconds || 0, wl.seconds) : 0;
@@ -237,6 +248,7 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
     ).bind(wl.id, wl.accountId, wl.issueId, wl.startDate, wl.seconds, wl.description.slice(0, 500),
       jobElo ?? null, engineerElo, override, rate, xp, overtime, startTime, wl.loggedAt || now, now, now));
     if (stamp) stmts.push(env.DB.prepare('UPDATE xp_ledger SET tempo_updated_at = ? WHERE worklog_id = ?').bind(wl.updatedAt || now, wl.id));
+    if (perf && !prev) stmts.push(env.DB.prepare('UPDATE xp_ledger SET perf_factor = ? WHERE worklog_id = ?').bind(perfFactor, wl.id));
     stmts.push(env.DB.prepare('DELETE FROM unmatched_worklogs WHERE worklog_id = ?').bind(wl.id));
   }
 
@@ -415,8 +427,9 @@ export async function backdateRate(env, accountId, { preview = false } = {}) {
   const emp = await env.DB.prepare('SELECT account_id, name, baseline, opening_xp FROM employees WHERE account_id = ?').bind(accountId).first();
   if (!emp) throw new Error('No such person.');
   const baseline = emp.baseline ?? DEFAULT_BASELINE;
+  const perf = await keepsPerf(env);
   const { results } = await env.DB.prepare(
-    'SELECT worklog_id, work_date, seconds, job_elo, engineer_elo, override, rate, xp, overtime_seconds FROM xp_ledger WHERE account_id = ?'
+    `SELECT worklog_id, work_date, seconds, job_elo, engineer_elo, override, rate, xp, overtime_seconds${perf ? ', perf_factor' : ''} FROM xp_ledger WHERE account_id = ?`
   ).bind(accountId).all();
 
   const now = new Date().toISOString();
@@ -425,7 +438,7 @@ export async function backdateRate(env, accountId, { preview = false } = {}) {
   let before = 0;
   let after = 0;
   for (const r of results) {
-    const rate = xpRate({ jobElo: r.job_elo, engineerElo: r.engineer_elo ?? DEFAULT_ELO, baseline, override: r.override ?? 1 });
+    const rate = xpRate({ jobElo: r.job_elo, engineerElo: r.engineer_elo ?? DEFAULT_ELO, baseline, override: r.override ?? 1 }) * (r.perf_factor ?? 1);
     const xp = xpWith(rate, r.seconds, r.overtime_seconds);
     before += r.xp || 0;
     after += xp;
@@ -899,6 +912,7 @@ export async function runScheduled(rawEnv) {
   const Elo = await import('./elo.js');
   await attempt('Weekly snapshot', () => snapshotWeek(env));
   await attempt('Weekly ELO freeze', () => Elo.freezeWeek(env));
+  await attempt('Weekly XP from Velocity', async () => (await keepsPerf(env) ? (await import('./performance.js')).freezeXpFactors(env) : null));
   await attempt('Tempo sync', () => pollRecent(env, { force: true }));
   await attempt('Time logged ahead', () => catchUpToday(env));
   // While XP is being backdated, a few more past days are read on every run.
