@@ -51,6 +51,8 @@ export const FEATURES = [
   f('time', 'overtime', 'A running overtime balance carried from week to week'),
   f('time', 'holiday', 'Holiday counts as a normal day in the overtime balance, and holiday beyond the year\'s allowance is taken as time off in lieu', '2026-11-28'),
   f('time', 'bankholidays', 'Bank holidays count as days off, so nothing is expected and any work on them is overtime', '2026-11-28'),
+  f('time', 'development', 'Personal development counts as no more than a normal day in the overtime balance', '2026-11-28'),
+  f('time', 'wholeday', 'A Whole day button on Log time, for a day of your contracted hours', '2026-11-28'),
   f('time', 'check', 'Check a week against Tempo, to pick up changes made outside the hub'),
 
   // Condor Dev
@@ -123,6 +125,7 @@ export const FEATURES = [
   f('performance', 'outside', 'People who aren\'t in the hub, such as outsourced engineers, can be added to the figures', '2026-11-28'),
   f('performance', 'overtime', 'Unpaid overtime: everyone\'s overtime balance at the end of last week, what it\'s worth, and who it comes from', '2026-11-28'),
   f('performance', 'measures', 'Choose which measures count towards each department\'s score, and how much', '2026-11-28'),
+  f('performance', 'development', 'Professional development logged to PMB-24 this financial year, against each person\'s budget', '2026-11-28'),
 
   // COSHH
   f('coshh', 'assessments', 'An assessment for each substance kept, filed as a PDF laid out like the paper form'),

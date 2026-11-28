@@ -171,6 +171,12 @@ function overtimeStat(o) {
   return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `Balances at the end of ${sunday(o.asAt)}. ${worth}Paying it would cost ${money(o.cost)}`, tip);
 }
 
+// Personal development logged to PMB-24 this financial year, against the hours set aside for it.
+function devStat(d) {
+  if (!d || !(d.planned || d.used)) return '';
+  return stat('Professional development', `${num(d.used, 1)} of ${num(d.planned, 0)} hours`, `logged to PMB-24 since ${day(d.from)}${d.planned ? `, ${pct(d.used / d.planned)} of the year's budget` : ''}`);
+}
+
 function warnPrice(x) {
   if (!x.requiredPrice || !x.pricePerUnit || x.requiredPrice <= x.pricePerUnit) return '';
   return `<small class="pf-warn" title="Revenue target ÷ planned Units">Target needs ${money(x.requiredPrice, 2)}</small>`;
@@ -208,7 +214,7 @@ function deptHtml(x) {
       ? `${stat('Quotes won', num(fg.quotesWon, 0), 'last 12 months')}${stat('Quotes lost', num(fg.quotesLost, 0), 'last 12 months')}${stat('Average order', money(fg.averageJob), 'last 12 months')}${stat('Order book', money(fg.orderBook))}${stat('Work still to do', money(fg.workToDo), 'won, not yet earned')}`
       : `${stat('Invoiced, not yet paid', money(fg.awaiting))}${stat('Sales and Operations a year', money(fg.sharedCost), 'spread over the selling departments')}`;
     const ot = overtimeStat(fg.overtime);
-    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}</div>
+    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}${devStat(x.development)}</div>
       <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
       ${peopleTable(peopleHere, true)}`;
   }
@@ -225,6 +231,7 @@ function deptHtml(x) {
         ${stat('Revenue per head', money(fg.revenuePerHead), 'a year, at this rate')}
         ${fg.averageJob != null ? stat('Average order', money(fg.averageJob), 'last 12 months') : ''}
         ${overtimeStat(fg.overtime)}
+        ${devStat(x.development)}
       </div>
       <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`] })}
       <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
@@ -296,7 +303,7 @@ function personHtml() {
   const field = (k, label, kind) => {
     const val = p[k] == null ? '' : p[k];
     const ph = kind === 'days' ? (k === 'holidays' ? s.holidays : s.statHolidays) : '';
-    const hint = k === 'holidays' && !p.external ? '<span class="muted small">Shared with their employee details</span>' : kind === 'hours' ? unitsOf(p[k]) : kind === 'sold' && k === 'site_days' && p[k] ? ` <span class="muted small">${num(p[k] * s.siteDayHours, 0)} hours</span>` : '';
+    const hint = k === 'prof_dev_h' && p.devUsedH ? `<span class="muted small">${num(p.devUsedH, 1)} logged to PMB-24 since ${day(p.devYearFrom)}</span>` : k === 'holidays' && !p.external ? '<span class="muted small">Shared with their employee details</span>' : kind === 'hours' ? unitsOf(p[k]) : kind === 'sold' && k === 'site_days' && p[k] ? ` <span class="muted small">${num(p[k] * s.siteDayHours, 0)} hours</span>` : '';
     return `<label class="pf-field"><span>${esc(label)}</span><input type="number" step="any" min="0" name="${k}" value="${esc(String(val))}"${ph !== '' ? ` placeholder="${ph}"` : ''} inputmode="decimal">${hint ? `<small>${hint}</small>` : ''}</label>`;
   };
   const vh = (p.velocityHistory || []).slice().reverse();
@@ -309,6 +316,7 @@ function personHtml() {
         ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`)}
         ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
         ${stat('Cost per Unit', money(p.costPerUnit, 2))}
+        ${devStat({ planned: p.prof_dev_h || 0, used: p.devUsedH || 0, from: p.devYearFrom })}
       ${(() => { const o = S.person.overtime;
         if (p.paidOvertime) return stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid');
         if (!o) return '';

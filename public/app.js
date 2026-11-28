@@ -5424,8 +5424,8 @@ function logFormHtml() {
       </div>
       <div id="log-day" class="log-day"></div>
       <p class="muted" style="margin:1rem 0 .35rem">How long?</p>
-      <div class="row quick">${[15, 30, 60, 90, 120, 240, 450].map((m) =>
-        `<button class="chip-btn" data-mins="${m}">${m < 60 ? `${m}m` : `${m / 60}h`.replace('.5', '½')}</button>`).join('')}</div>
+      <div class="row quick">${[15, 30, 60, 90, 120, 240].map((m) =>
+        `<button class="chip-btn" data-mins="${m}">${m < 60 ? `${m}m` : `${m / 60}h`.replace('.5', '½')}</button>`).join('')}${wholeDayChip()}</div>
       <div class="row" style="margin-top:.75rem">
         <label>Hours <input id="log-hours" type="number" min="0" max="16" step="1" value="${Math.floor((prefill?.seconds || 3600) / 3600)}" inputmode="numeric"></label>
         <label>Minutes <input id="log-minutes" type="number" min="0" max="59" step="5" value="${Math.round(((prefill?.seconds || 3600) % 3600) / 60)}" inputmode="numeric"></label>
@@ -5617,8 +5617,8 @@ function timeEditHtml() {
       </div>
       <div id="log-day" class="log-day"></div>
       <p class="muted" style="margin:1rem 0 .35rem">How long?</p>
-      <div class="row quick">${[15, 30, 60, 90, 120, 240, 450].map((x) =>
-        `<button class="chip-btn" data-mins="${x}">${x < 60 ? `${x}m` : `${x / 60}h`.replace('.5', '½')}</button>`).join('')}</div>
+      <div class="row quick">${[15, 30, 60, 90, 120, 240].map((x) =>
+        `<button class="chip-btn" data-mins="${x}">${x < 60 ? `${x}m` : `${x / 60}h`.replace('.5', '½')}</button>`).join('')}${wholeDayChip()}</div>
       <div class="row" style="margin-top:.75rem">
         <label>Hours <input id="log-hours" type="number" min="0" max="16" step="1" value="${h}" inputmode="numeric"></label>
         <label>Minutes <input id="log-minutes" type="number" min="0" max="59" step="5" value="${m}" inputmode="numeric"></label>
@@ -5655,6 +5655,13 @@ function holidayLine(t) {
   if (!h || !(h.usedSeconds > 0 || h.allowanceSeconds)) return '';
   const days = (s) => `${(Math.round((s / t.dailySeconds) * 10) / 10).toLocaleString('en-GB')} day${Math.round((s / t.dailySeconds) * 10) === 10 ? '' : 's'}`;
   return `<br>Holiday in ${h.year}: ${days(h.usedSeconds)}${h.allowanceSeconds ? ` of ${days(h.allowanceSeconds)}` : ''}${h.overSeconds ? `, ${duration(h.overSeconds)} over and taken as TOIL` : ''}`;
+}
+
+// A whole working day: their contracted hours split over their days, 7½ hours for most.
+function wholeDayChip() {
+  const mins = me?.user?.dailyMinutes || 450;
+  const label = `${Math.floor(mins / 60)}${mins % 60 === 30 ? '½' : mins % 60 ? `h ${mins % 60}m` : ''}h`.replace('hh', 'h').replace(/(\d+)h (\d+)mh$/, '$1h $2m');
+  return `<button class="chip-btn" data-mins="${mins}" title="A whole working day">Whole day <span class="muted">${label}</span></button>`;
 }
 
 function toilCardHtml(t) {

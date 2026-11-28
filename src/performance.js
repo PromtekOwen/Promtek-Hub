@@ -248,6 +248,10 @@ export async function model(env, country, { settings = null } = {}) {
     p.counted = p.included && p.cost > 0;
     people.push(p);
   }
+  // Professional development used this financial year (from 1 May): time logged to PMB-24, a day of it counting as no more than a normal day.
+  const dev = await developmentUsed(env, s);
+  for (const p of people) { p.devUsedH = dev.hours.get(p.account_id) || 0; p.devYearFrom = dev.from; }
+
   // Velocity: own cost against the average of the counted people in the same sellable department.
   const avgCost = {};
   for (const id of DEPT_IDS) {
@@ -287,6 +291,7 @@ export async function model(env, country, { settings = null } = {}) {
       headcount: mine.length, counted: counted.length, missing: mine.filter((p) => p.included && !p.counted).length,
       headcountCost: sum(counted.map((p) => p.cost)), directCosts: deptExp(d.id, true), overheads: deptExp(d.id, false),
       billableHours: sum(counted.map((p) => p.billableHours)), avgCost: avgCost[d.id],
+      development: { planned: sum(mine.filter((p) => p.included).map((p) => p.prof_dev_h || 0)), used: sum(mine.filter((p) => p.included).map((p) => p.devUsedH || 0)), from: dev.from },
       capacity: {
         units: sum(counted.map((p) => p.capacity.units)), engineeringUnits: sum(counted.map((p) => p.capacity.engineeringUnits)),
         productUnits: sum(counted.map((p) => p.capacity.productUnits)), siteDays: sum(counted.map((p) => p.capacity.siteDays)), tokens: sum(counted.map((p) => p.capacity.tokens)),
@@ -485,6 +490,31 @@ async function orderSizes(env, country, since) {
   return { all: avg(results), service: avg(results.filter((r) => r.division_jira === 'ServiceTeam')), projecting: avg(results.filter((r) => r.division_jira !== 'ServiceTeam')), count: results.length };
 }
 
+// ---------- professional development ----------
+
+export function financialYearStart(today) {
+  const y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+  return `${m >= 5 ? y : y - 1}-05-01`;
+}
+
+async function developmentUsed(env, s) {
+  const today = londonDate();
+  const from = financialYearStart(today);
+  const hours = new Map();
+  const T = await import('./toil.js');
+  const id = await T.developmentIssueId(env).catch(() => null);
+  if (!id) return { from, hours };
+  const { results } = await env.DB.prepare(
+    `SELECT l.account_id, l.work_date, SUM(l.seconds) AS s, e.weekly_hours, e.work_days FROM xp_ledger l LEFT JOIN employees e ON e.account_id = l.account_id
+      WHERE l.issue_id = ? AND l.work_date >= ? AND l.work_date <= ? GROUP BY l.account_id, l.work_date`
+  ).bind(id, from, today).all();
+  for (const r of results) {
+    const daily = T.dailySecondsOf(r);
+    hours.set(r.account_id, (hours.get(r.account_id) || 0) + Math.min(r.s, daily) / 3600);
+  }
+  return { from, hours };
+}
+
 // ---------- unpaid overtime ----------
 
 // The Sunday that ended the last full week, so the figure moves once a week and the
@@ -502,13 +532,14 @@ async function overtimeFor(env, m, { personMonths, periodMonths, weeks = false }
   const s = m.settings;
   const asAt = lastSunday(m.today);
   const T = await import('./toil.js');
-  const [toilId, lunchId, holidayId] = await Promise.all([T.toilIssueId(env).catch(() => null), (await import('./specialitems.js')).lunchIssueId(env).catch(() => null), T.holidayIssueId(env).catch(() => null)]);
+  const [toilId, lunchId, holidayId, developmentId] = await Promise.all([T.toilIssueId(env).catch(() => null), (await import('./specialitems.js')).lunchIssueId(env).catch(() => null),
+    T.holidayIssueId(env).catch(() => null), T.developmentIssueId(env).catch(() => null)]);
   const priceOf = new Map((m.departments || []).map((d) => [d.id, d.pricePerUnit || 0]));
   const people = new Map();
   for (const p of m.people) {
     if (p.external || !p.included || !p.emp) continue;
     let b;
-    try { b = await T.balanceFor(env, p.emp, { today: asAt, toilId, lunchId, holidayId }); } catch { continue; }
+    try { b = await T.balanceFor(env, p.emp, { today: asAt, toilId, lunchId, holidayId, developmentId }); } catch { continue; }
     if (!b) continue;
     // Adjustments dated after the Sunday wait for the next week.
     const later = (b.adjustments || []).filter((a) => a.counted && a.date > asAt).reduce((t, a) => t + a.seconds, 0);

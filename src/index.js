@@ -1617,6 +1617,8 @@ async function getMe(env, user) {
     user: { email: user.email, role: user.role, team: user.team, teams: user.teams, leads: user.leads, groups: user.groups, can: user.can, tiles: user.tiles,
       scopeTeams: user.scopeTeams, isAdmin: user.isAdmin, isLead: user.isLead,
       // UK or South Africa, and the split tiles where they see both countries.
+      // A whole working day for them, for Log time's Whole day button.
+      dailyMinutes: Math.round((weekHoursOf(user.employee) * 60) / Math.max(1, workDaysOf(user.employee?.work_days).length)),
       country: user.country || 'uk', bothCountries: Object.fromEntries(COUNTRY_TILES.map((t) => [t, !onlyCountry(user, t)])) },
     jiraBaseUrl: env.JIRA_BASE_URL,
     teamsList: ALL_TEAMS,

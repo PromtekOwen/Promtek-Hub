@@ -15,6 +15,7 @@
 // has used their allowance (their holiday days, pro rata in the year they start), any more holiday
 // logged is time off in lieu and comes off the balance. Bank holidays are days off like weekends:
 // nothing is expected, holiday logged on them is ignored, and any other work is overtime.
+// Personal development (PMB-24) is capped the same way: a day of it counts as no more than their daily hours.
 import { getIssue } from './jira.js';
 import { getState, setState, londonDate } from './sync.js';
 import { lunchIssueId, issueIdOf } from './specialitems.js';
@@ -26,6 +27,8 @@ import { record } from './audit.js';
 export const TOIL_KEY = 'PMB-25';
 export const HOLIDAY_KEY = 'PMB-2';
 export const holidayIssueId = (env) => issueIdOf(env, HOLIDAY_KEY);
+export const DEVELOPMENT_KEY = 'PMB-24';
+export const developmentIssueId = (env) => issueIdOf(env, DEVELOPMENT_KEY);
 const DAY_MS = 86_400_000;
 const LOOK_BACK_DAYS = 3 * 366;
 const MAX_ADJUST_HOURS = 1000;
@@ -90,7 +93,7 @@ export function allowanceFor(emp, year, daily) {
   return Math.round(days * share * daily);
 }
 
-export async function balanceFor(env, emp, { today = londonDate(), toilId, lunchId, holidayId } = {}) {
+export async function balanceFor(env, emp, { today = londonDate(), toilId, lunchId, holidayId, developmentId } = {}) {
   if (!emp?.account_id) return null;
   const ledgerStart = (await getState(env, 'ledger_start')) || addDays(today, -LOOK_BACK_DAYS);
   const lookBack = addDays(today, -LOOK_BACK_DAYS);
@@ -98,12 +101,13 @@ export async function balanceFor(env, emp, { today = londonDate(), toilId, lunch
   const id = toilId === undefined ? await toilIssueId(env) : toilId;
   const lunch = lunchId === undefined ? await lunchIssueId(env) : lunchId;
   const hol = holidayId === undefined ? await holidayIssueId(env).catch(() => null) : holidayId;
+  const dev = developmentId === undefined ? await developmentIssueId(env).catch(() => null) : developmentId;
   const { results } = await env.DB.prepare(
     `SELECT work_date, SUM(CASE WHEN issue_id = ? THEN 0 ELSE seconds END) AS total, SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS toil,
-            SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS holiday
+            SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS holiday, SUM(CASE WHEN issue_id = ? THEN seconds ELSE 0 END) AS development
        FROM xp_ledger WHERE account_id = ? AND work_date BETWEEN ? AND ? GROUP BY work_date`
-  ).bind(lunch || '', id || '', hol || '', emp.account_id, floor, today).all();
-  const days = new Map(results.map((r) => [r.work_date, { total: r.total || 0, toil: r.toil || 0, holiday: r.holiday || 0 }]));
+  ).bind(lunch || '', id || '', hol || '', dev || '', emp.account_id, floor, today).all();
+  const days = new Map(results.map((r) => [r.work_date, { total: r.total || 0, toil: r.toil || 0, holiday: r.holiday || 0, development: r.development || 0 }]));
   const workDays = workDaysOf(emp.work_days);
   const daily = dailySecondsOf(emp);
   const years = [];
@@ -124,13 +128,15 @@ export async function balanceFor(env, emp, { today = londonDate(), toilId, lunch
   // Working days since the start with nothing logged at all: each takes a full day off.
   const missing = [];
   for (let d = start; d <= today; d = addDays(d, 1)) {
-    const day = days.get(d) || { total: 0, toil: 0, holiday: 0 };
+    const day = days.get(d) || { total: 0, toil: 0, holiday: 0, development: 0 };
     const bank = offDays.has(d);
     const workDay = workDays.includes(weekdayOf(d)) && !bank;
     if (workDay && d < today && !(day.total > 0)) missing.push(d);
     // Holiday only counts on a working day, and for no more than the day's hours.
     const holiday = Math.min(day.holiday, day.total - day.toil);
-    const other = day.total - day.toil - holiday;
+    // Personal development counts, but a day of it is no more than a normal day.
+    const development = Math.min(day.development, day.total - day.toil - holiday);
+    const other = day.total - day.toil - holiday - development + Math.min(development, daily);
     let credit = workDay ? Math.min(holiday, daily) : 0;
     let over = 0;
     if (credit > 0) {
