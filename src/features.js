@@ -118,6 +118,9 @@ export const FEATURES = [
   f('performance', 'scores', 'A 0 to 100 score for each department and the business, with UK and Africa side by side', '2026-11-28'),
   f('performance', 'kpis', 'Utilisation, realisation, quote accuracy, margins, cost recovery, win rate, order book cover and debtor days', '2026-11-28'),
   f('performance', 'fund', 'XP rewards fund: what it would cost if everyone took the best rewards they could, cash kept apart from time off', '2026-11-28'),
+  f('performance', 'outside', 'People who aren\'t in the hub, such as outsourced engineers, can be added to the figures', '2026-11-28'),
+  f('performance', 'overtime', 'Unpaid overtime for each person and department: the hours, the Units billed and what they\'re worth', '2026-11-28'),
+  f('performance', 'measures', 'Choose which measures count towards each department\'s score, and how much', '2026-11-28'),
 
   // COSHH
   f('coshh', 'assessments', 'An assessment for each substance kept, filed as a PDF laid out like the paper form'),

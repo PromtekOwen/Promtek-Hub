@@ -1,0 +1,2 @@
+ALTER TABLE perf_people ADD COLUMN name TEXT;
+ALTER TABLE perf_people ADD COLUMN paid_overtime INTEGER NOT NULL DEFAULT 0;

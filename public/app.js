@@ -11547,9 +11547,10 @@ function wipTip(el) {
   const top = r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8;
   wipTipEl.style.left = `${left}px`; wipTipEl.style.top = `${top}px`;
 }
-view.addEventListener('mouseover', (e) => { const el = e.target.closest?.('.wipc [data-tip]'); if (el) wipTip(el); });
-view.addEventListener('mouseout', (e) => { if (e.target.closest?.('.wipc [data-tip]') && !e.relatedTarget?.closest?.('.wipc [data-tip]')) wipTip(null); });
-view.addEventListener('focusin', (e) => { const el = e.target.closest?.('.wipc [data-tip]'); if (el) wipTip(el); });
+const TIP_AT = '.wipc [data-tip], .pf [data-tip]';
+view.addEventListener('mouseover', (e) => { const el = e.target.closest?.(TIP_AT); if (el) wipTip(el); });
+view.addEventListener('mouseout', (e) => { if (e.target.closest?.(TIP_AT) && !e.relatedTarget?.closest?.(TIP_AT)) wipTip(null); });
+view.addEventListener('focusin', (e) => { const el = e.target.closest?.(TIP_AT); if (el) wipTip(el); });
 view.addEventListener('focusout', () => wipTip(null));
 addEventListener('scroll', () => wipTip(null), { passive: true });
 

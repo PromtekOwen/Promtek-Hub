@@ -147,6 +147,7 @@ function overviewHtml() {
         ${stat('Profit per head', money(o.profitPerHead), 'a year, at this rate')}
         ${stat('People counted', num(o.people, 0), 'with a salary entered')}
         ${stat('Rewards fund', money(f.cashForPrice), f.basis === 'none' ? 'left out of prices' : f.basis === 'now' ? 'if everyone redeemed today' : 'worst case over a year')}
+        ${overtimeStat(d.overtime)}
       </div></div>
     <div class="card"><h2 style="margin-top:0">Prices</h2>
       <p class="muted small" style="margin-top:0">Cost includes each department's share of Sales, Operations${f.inPrice && f.basis !== 'none' ? ' and the rewards fund' : ''}. Price is cost plus the department's margin.</p>
@@ -159,23 +160,30 @@ function overviewHtml() {
         <td>${x.sellable ? money(x.sharedShare) : '<span class="muted small">Spread over the selling departments</span>'}</td><td>${x.sellable ? money(x.fundShare) : ''}</td><td><b>${money(x.sellable ? x.fullCost + x.directCosts : x.fullCost)}</b></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 
+function overtimeStat(o, sub = '') {
+  if (!o) return '';
+  return stat('Unpaid overtime', `${num(o.hours, 1)} hours`, `${num(o.units, 1)} billable Units, worth ${money(o.value)} at the Unit price. Paying it would cost ${money(o.cost)}${sub}`);
+}
+
 function warnPrice(x) {
   if (!x.requiredPrice || !x.pricePerUnit || x.requiredPrice <= x.pricePerUnit) return '';
   return `<small class="pf-warn" title="Revenue target ÷ planned Units">Target needs ${money(x.requiredPrice, 2)}</small>`;
 }
 
-function kpiRow(k) {
-  return `<tr><td><b>${esc(k.name)}</b><small class="muted" style="display:block">${esc(k.about)}</small></td><td class="pf-kv">${fmt(k.value, k.format)}</td>
+function kpiRow(k, totalW) {
+  const counts = !(k.weight > 0) ? 'Not counted' : k.score == null ? 'No figures yet' : `${Math.round((k.weight / totalW) * 100)}%`;
+  return `<tr class="${k.weight > 0 ? '' : 'pf-off'}"><td><b>${esc(k.name)}</b><small class="muted" style="display:block">${esc(k.about)}</small></td><td class="pf-kv">${fmt(k.value, k.format)}</td>
     <td style="min-width:9rem">${k.score == null ? '<span class="muted small">Not enough data</span>' : `<div class="pf-mini"><span style="width:${k.score}%;background:${colourOf(k.score)}"></span></div><small>${k.score} of 100</small>`}</td>
-    <td class="muted small">${fmt(k.bad, k.format)} → ${fmt(k.good, k.format)}</td><td class="muted small">${k.weight}</td></tr>`;
+    <td class="muted small">${fmt(k.bad, k.format)} → ${fmt(k.good, k.format)}</td><td class="muted small">${counts}</td></tr>`;
 }
 
-function chart(series, { expected = null, money: isMoney = false, key = 'units', label = 'Units delivered' } = {}) {
+function chart(series, { expected = null, money: isMoney = false, key = 'units', label = 'Units delivered', extra = null } = {}) {
   const vals = series.map((s) => s[key] || 0);
   const top = Math.max(1, ...vals, expected || 0) * 1.1;
   return `<div class="pf-chart" role="img" aria-label="${esc(label)} by month"><div class="pf-plot">
-      ${expected ? `<span class="pf-chart-line" style="bottom:${(expected / top) * 100}%" title="Expected each month: ${num(expected, 1)}"></span>` : ''}
-      ${series.map((s) => `<div class="pf-col" title="${esc(monthLong(s.month))}: ${isMoney ? money(s[key]) : num(s[key], 1)}"><span style="height:${((s[key] || 0) / top) * 100}%"></span><small>${monthName(s.month)}</small></div>`).join('')}
+      ${expected ? `<span class="pf-chart-line" style="bottom:${(expected / top) * 100}%"></span>` : ''}
+      ${series.map((s) => { const tip = [monthLong(s.month), `${label}: ${isMoney ? money(s[key]) : num(s[key], 1)}`, ...(extra ? extra(s) : []), ...(expected ? [`Planned: ${num(expected, 1)}`] : [])].join('\n');
+        return `<div class="pf-col" tabindex="0" data-tip="${esc(tip)}" aria-label="${esc(tip.replace(/\n/g, ', '))}"><span style="height:${((s[key] || 0) / top) * 100}%"></span><small>${monthName(s.month)}</small></div>`; }).join('')}
     </div></div>`;
 }
 
@@ -183,14 +191,18 @@ function deptHtml(x) {
   if (!x) return '';
   const fg = x.figures, d = S.data;
   const peopleHere = (S.people?.people || []).filter((p) => p.department === x.id);
-  const kpis = x.kpis.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Measure</th><th>Now</th><th>Score</th><th>0 → 100 at</th><th>Weight</th></tr></thead><tbody>${x.kpis.map(kpiRow).join('')}</tbody></table></div>` : '';
+  const totalW = x.kpis.reduce((t, k) => t + (k.weight > 0 && k.score != null ? k.weight : 0), 0);
+  const list = [...x.kpis.filter((k) => k.weight > 0), ...x.kpis.filter((k) => !(k.weight > 0))];
+  const kpis = list.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Measure</th><th>Now</th><th>Score</th><th>0 → 100 at</th><th>Counts for</th></tr></thead><tbody>${list.map((k) => kpiRow(k, totalW)).join('')}</tbody></table></div>
+    <p class="small" style="margin-bottom:0"><button class="linklike" data-settings="#/performance" data-pf-goto-scores>Change what counts and by how much</button></p>` : '';
   const head = `<div class="card"><div class="pf-dept-head">${face(x.score, 56)}<div><h2 style="margin:0">${esc(x.name)} <span style="color:${colourOf(x.score)}">${x.score == null ? '' : `${x.score} of 100`}</span></h2>
       <p class="muted" style="margin:.2rem 0 0">${esc(moodOf(x.score)[0])}. ${x.counted} ${x.counted === 1 ? 'person' : 'people'} counted${x.missing ? `, ${x.missing} without a salary yet` : ''}.</p></div></div>${kpis}</div>`;
   if (!x.sellable) {
     const extra = x.id === 'sales'
       ? `${stat('Quotes won', num(fg.quotesWon, 0), 'last 12 months')}${stat('Quotes lost', num(fg.quotesLost, 0), 'last 12 months')}${stat('Average order', money(fg.averageJob), 'last 12 months')}${stat('Order book', money(fg.orderBook))}${stat('Work still to do', money(fg.workToDo), 'won, not yet earned')}`
       : `${stat('Invoiced, not yet paid', money(fg.awaiting))}${stat('Sales and Operations a year', money(fg.sharedCost), 'spread over the selling departments')}`;
-    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}</div>
+    const ot = fg.overtime?.hours ? stat('Unpaid overtime', `${num(fg.overtime.hours, 1)} hours`, `paying it would cost ${money(fg.overtime.cost)}`) : '';
+    return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}</div>
       <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
       ${peopleTable(peopleHere, true)}`;
   }
@@ -206,8 +218,9 @@ function deptHtml(x) {
         ${stat('Labour cost', pct(fg.labourCostPct), 'of revenue')}
         ${stat('Revenue per head', money(fg.revenuePerHead), 'a year, at this rate')}
         ${fg.averageJob != null ? stat('Average order', money(fg.averageJob), 'last 12 months') : ''}
+        ${overtimeStat(fg.overtime)}
       </div>
-      <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth })}
+      <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`, ...(s.overtime ? [`Unpaid overtime: ${num(s.overtime, 1)} hours`] : [])] })}
       <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
       ${x.series.some((s) => s.revenue != null) ? `<h3>Revenue each month</h3>${chart(x.series, { key: 'revenue', money: true, label: 'Revenue' })}` : ''}
     </div>
@@ -249,10 +262,15 @@ function peopleHtml() {
       <div class="pf-row"><h2 style="margin:0">People in ${esc(COUNTRY_NAMES[S.country])}</h2>
         <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
       <p class="muted small">Velocity is each person's cost against their department's average. Choose someone to change their pay, time split or department.</p>
-      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th></tr></thead>
-      <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button>${p.counted ? (p.role ? `<small class="muted" style="display:block">${esc(p.role)}</small>` : '') : `<small class="muted" style="display:block">${p.included ? 'No salary yet' : 'Not counted'}</small>`}</td>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th><th>Unpaid overtime</th></tr></thead>
+      <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button><small class="muted" style="display:block">${esc([p.role, p.external ? 'Not in the hub' : '', p.counted ? '' : p.included ? 'No salary yet' : 'Not counted'].filter(Boolean).join(' · '))}</small></td>
         <td>${esc(DEPT_NAMES[p.department])}</td><td>${money(p.cost)}</td><td>${num(p.velocity, 2)}</td><td>${num(p.billableHours, 0)}</td><td>${num(p.capacity.units, 0)}</td><td>${num(p.capacity.units / 12, 1)}</td>
-        <td>${num(p.capacity.siteDays, 0)}</td><td>${p.department === 'service' ? num(p.capacity.tokens, 0) : ''}</td></tr>`).join('')}</tbody></table></div>
+        <td>${num(p.capacity.siteDays, 0)}</td><td>${p.department === 'service' ? num(p.capacity.tokens, 0) : ''}</td>
+        <td>${p.paidOvertime ? '<span class="muted small">Paid</span>' : S.data?.personPeriod?.[p.account_id]?.hours ? `${num(S.data.personPeriod[p.account_id].hours, 1)} h` : ''}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted small">Unpaid overtime is over ${S.data?.months === 1 ? 'the last month' : `the last ${S.data?.months} months`}.</p>
+      <form class="pf-inline" data-pf-add-person style="margin-top:1rem"><input name="name" placeholder="Someone who isn't in the hub" maxlength="120" aria-label="Name" required><input name="role" placeholder="Job title" maxlength="80" aria-label="Job title">
+        <select name="department" aria-label="Department">${DEPTS.map((k) => `<option value="${k}">${DEPT_NAMES[k]}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
+      <p class="muted small">For people with no hub account, such as outsourced engineers. They count in costs and capacity, but have no time logged.</p>
       ${P.elsewhere ? `<p class="muted small">${P.elsewhere} ${P.elsewhere === 1 ? 'person has' : 'people have'} been moved to ${S.country === 'uk' ? 'Africa' : 'the UK'} and ${P.elsewhere === 1 ? 'is' : 'are'} listed there.</p>` : ''}
     </div>`;
 }
@@ -285,6 +303,8 @@ function personHtml() {
         ${stat('Units a year', num(p.capacity.units, 0), `${num(p.capacity.units / 12, 1)} a month`)}
         ${p.department === 'service' ? stat('Tokens a year', num(p.capacity.tokens, 0), `${num(p.capacity.tokens / 12, 1)} a month`) : stat('Engineering Units', num(p.capacity.engineeringUnits, 0), `${num(p.capacity.engineeringUnits / 12, 1)} a month`)}
         ${stat('Cost per Unit', money(p.costPerUnit, 2))}
+      ${(() => { const o = months.slice(-1 - S.data.months, -1); const t = { hours: o.reduce((a, m) => a + m.ot, 0), units: o.reduce((a, m) => a + m.otUnits, 0), value: o.reduce((a, m) => a + m.otValue, 0), cost: o.reduce((a, m) => a + m.otCost, 0) };
+        return p.paidOvertime ? stat('Overtime', 'Paid', 'so it isn\'t counted as unpaid') : t.hours ? overtimeStat(t, `, over ${S.data.months === 1 ? 'the last month' : `the last ${S.data.months} months`}`) : ''; })()}
       </div>
       ${p.capacity.overbooked ? '<p class="pf-warn">Site days and product Units take up more than this person\'s billable time.</p>' : ''}
     </div>
@@ -293,18 +313,20 @@ function personHtml() {
       <div class="pf-grid">
         <label>Department<select name="department">${DEPTS.map((k) => `<option value="${k}"${p.department === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label>
         <label>Country<select name="country">${Object.entries(COUNTRY_NAMES).map(([k, l]) => `<option value="${k}"${p.country === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label>Role<input name="role" value="${esc(p.role || '')}" maxlength="80"></label>
-        <label class="pf-check"><input type="checkbox" name="included"${p.included ? ' checked' : ''}> Count in the figures</label>
+        ${p.external ? `<label>Name<input name="name" value="${esc(p.name)}" maxlength="120" required></label><label>Job title<input name="role" value="${esc(p.role || '')}" maxlength="80"></label>`
+          : `<label>Job title<input value="${esc(p.role || '')}" disabled><small class="muted">From their employee details</small></label>`}
+        <div class="pf-checks"><label class="pf-check"><input type="checkbox" name="included"${p.included ? ' checked' : ''}> Count in the figures</label>
+        <label class="pf-check"><input type="checkbox" name="paidOvertime"${p.paidOvertime ? ' checked' : ''}> Paid for overtime</label></div>
       </div>
       ${FIELD_GROUPS.map(([title, fields, kind]) => `<h3>${esc(title)}${kind === 'money' ? ` <span class="muted small">(${sym()})</span>` : ''}</h3><div class="pf-grid">${fields.map(([k, l]) => field(k, l, kind)).join('')}</div>`).join('')}
       <p class="muted small">Blank holidays use the ${s.holidays} and ${s.statHolidays} days in the settings. Whatever billable time is left after site days and product Units is ${p.department === 'service' ? `tokens of ${s.tokenHours} hours` : 'engineering Units'}.</p>
       <label>Notes<textarea name="notes" rows="2" maxlength="500">${esc(p.notes || '')}</textarea></label>
-      <div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button>${p.updated_at ? `<span class="muted small">Last changed ${esc(when(p.updated_at))}${p.updated_by ? ` by ${esc(p.updated_by)}` : ''}</span>` : ''}</div>
+      <div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button>${p.external ? `<button class="btn danger" type="button" data-pf-remove-person="${esc(p.account_id)}">Remove</button>` : ''}${p.updated_at ? `<span class="muted small">Last changed ${esc(when(p.updated_at))}${p.updated_by ? ` by ${esc(p.updated_by)}` : ''}</span>` : ''}</div>
     </form>
-    <div class="card"><h2 style="margin-top:0">Units delivered each month</h2>${chart(months, { expected: p.capacity.units / 12 })}
+    <div class="card"><h2 style="margin-top:0">Units delivered each month</h2>${chart(months, { expected: p.capacity.units / 12, extra: (m) => [`Billable hours: ${num(m.billable, 1)}`, `Other hours: ${num(m.internal, 1)}`, ...(m.ot ? [`Unpaid overtime: ${num(m.ot, 1)} hours`] : [])] })}
       <p class="muted small">Billable time on customer and service work${p.department === 'condor' ? ' and Condor development' : ''}, at the Velocity in force at the time. The line is a twelfth of a year's capacity.</p>
-      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Month</th><th>Billable hours</th><th>Other hours</th><th>Units</th></tr></thead><tbody>
-        ${months.slice().reverse().map((m) => `<tr><td>${esc(monthLong(m.month))}</td><td>${num(m.billable, 1)}</td><td>${num(m.internal, 1)}</td><td>${num(m.units, 1)}</td></tr>`).join('')}</tbody></table></div></div>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Month</th><th>Billable hours</th><th>Other hours</th><th>Units</th><th>Unpaid overtime</th><th>Worth</th></tr></thead><tbody>
+        ${months.slice().reverse().map((m) => `<tr><td>${esc(monthLong(m.month))}</td><td>${num(m.billable, 1)}</td><td>${num(m.internal, 1)}</td><td>${num(m.units, 1)}</td><td>${m.ot ? `${num(m.ot, 1)} h` : ''}</td><td>${m.otValue ? money(m.otValue) : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="card"><h2 style="margin-top:0">Velocity over time</h2>
       ${vh.length ? `<ul class="pf-list">${vh.map((h) => `<li><b>${num(h.velocity, 3)}</b> from ${esc(day(h.from))}</li>`).join('')}</ul>` : '<p class="muted">Recorded once a salary is entered.</p>'}
       <p class="muted small">Time keeps the Velocity it was logged at, so a pay change counts from the day it's made.</p></div>
@@ -351,6 +373,7 @@ function setGeneral() {
       ${row('workDays', 'Working days in a year', 'Before holidays.')}
       ${row('holidays', 'Holidays', 'Days a year, unless set for the person.')}
       ${row('statHolidays', 'Bank holidays', 'Days a year, unless set for the person.')}
+      ${row('overtimePayRate', 'Overtime pay rate', 'What paying overtime would cost, as a multiple of normal pay: 1 for flat rate, 1.5 for time and a half.')}
     </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button></div></form>`;
 }
 
@@ -373,9 +396,10 @@ function setScores() {
   const asShown = (k, v) => (K[k].format === 'pct' ? Math.round(v * 1000) / 10 : v);
   const unit = (k) => (K[k].format === 'pct' ? '%' : K[k].format === 'x' ? '×' : K[k].format);
   return `<form class="card pf-form" data-pf-setform="scores"><h2 style="margin-top:0">Scores</h2>
-      <p class="muted small" style="margin-top:0">Each measure scores 0 at the first figure and 100 at the second, in a straight line between. A department's score is the weighted average of the measures it has figures for.</p>
+      <p class="muted small" style="margin-top:0">A department's score is the weighted average of its measures. Give the measures that matter most a bigger weight, and 0 to leave one out. Weights are relative: 30 and 10 means the first counts three times as much. Measures with no figures yet are skipped until they have some.</p>
       ${S.set.departments.map((d) => `<h3>${esc(d.name)}</h3><div class="pf-grid">${Object.keys(s.weights[d.id]).map((k) => `<label>${esc(K[k].name)} weight${inp(`w.${d.id}.${k}`, s.weights[d.id][k], { max: 100 })}</label>`).join('')}</div>`).join('')}
       <h3>Where each measure scores 0 and 100</h3>
+      <p class="muted small" style="margin-top:0">Each measure scores 0 at the first figure and 100 at the second, in a straight line between. Set them to the targets the directors want to hit.</p>
       <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Measure</th><th>Scores 0 at</th><th>Scores 100 at</th></tr></thead><tbody>
       ${Object.keys(K).map((k) => { const t = s.thresholds[k] || K[k]; return `<tr><td>${esc(K[k].name)}<small class="muted" style="display:block">${esc(K[k].about)}</small></td>
         <td>${inp(`t.${k}.bad`, asShown(k, t.bad), { min: '', suffix: unit(k) })}</td><td>${inp(`t.${k}.good`, asShown(k, t.good), { min: '', suffix: unit(k) })}</td></tr>`; }).join('')}
@@ -455,6 +479,12 @@ function onClick(e) {
   if (t.dataset.pfCountry) { if (S.country === t.dataset.pfCountry) return; S.country = t.dataset.pfCountry; S.personId = null; S.person = null; S.people = null; refresh(); return; }
   if (t.dataset.pfTab) { S.tab = t.dataset.pfTab; S.personId = null; S.person = null; if ((DEPTS.includes(S.tab) || S.tab === 'people') && !S.people) { refresh(); return; } redraw(); return; }
   if (t.dataset.pfPerson) { S.personId = t.dataset.pfPerson; refresh().then(() => window.scrollTo(0, 0)); return; }
+  if (t.hasAttribute('data-pf-goto-scores')) { S.setTab = 'scores'; return; }
+  if (t.dataset.pfRemovePerson) {
+    if (!confirmRemove()) return;
+    act(async () => { await post('person-remove', { accountId: t.dataset.pfRemovePerson }); S.personId = null; S.person = null; }, 'Removed');
+    return;
+  }
   if (t.hasAttribute('data-pf-back')) { S.personId = null; S.person = null; redraw(); return; }
   if (t.dataset.pfSettab) { S.setTab = t.dataset.pfSettab; redraw(); return; }
   if (t.dataset.pfExpenseRemove) { act(() => post('expense-remove', { id: t.dataset.pfExpenseRemove }), 'Removed'); return; }
@@ -464,6 +494,8 @@ function onClick(e) {
     act(() => post('access', { people }), 'Access changed');
   }
 }
+
+function confirmRemove() { return window.confirm('Remove this person from Performance?'); }
 
 function onChange(e) {
   if (e.target.matches('[data-pf-months]')) { S.months = Number(e.target.value); refresh(); }
@@ -479,7 +511,9 @@ function onSubmit(e) {
   const form = e.target;
   if (form.dataset.pfPersonForm) {
     e.preventDefault();
-    const body = { accountId: form.dataset.pfPersonForm, department: val(form, 'department'), country: val(form, 'country'), role: val(form, 'role'), included: form.elements.included.checked, notes: val(form, 'notes') };
+    const body = { accountId: form.dataset.pfPersonForm, department: val(form, 'department'), country: val(form, 'country'), included: form.elements.included.checked,
+      paidOvertime: form.elements.paidOvertime.checked, notes: val(form, 'notes') };
+    if (form.elements.name) { body.name = val(form, 'name'); body.role = val(form, 'role'); }
     for (const [, fields] of FIELD_GROUPS) for (const [k] of fields) body[k] = n(val(form, k));
     const moved = body.country !== S.country;
     act(async () => { await post('person', body); if (moved) { S.personId = null; S.person = null; } }, moved ? `Saved, and moved to ${COUNTRY_NAMES[body.country]}` : 'Saved');
@@ -489,7 +523,7 @@ function onSubmit(e) {
     e.preventDefault();
     const s = JSON.parse(JSON.stringify(S.set.settings));
     const kind = form.dataset.pfSetform;
-    if (kind === 'general') for (const k of ['unitHours', 'siteDayHours', 'tokenHours', 'workDays', 'holidays', 'statHolidays']) s[k] = n(val(form, k));
+    if (kind === 'general') for (const k of ['unitHours', 'siteDayHours', 'tokenHours', 'workDays', 'holidays', 'statHolidays', 'overtimePayRate']) s[k] = n(val(form, k));
     if (kind === 'departments') for (const d of S.set.departments) {
       const x = s.departments[d.id];
       if (d.sellable) { x.margin = fromPct(val(form, `${d.id}.margin`)); x.siteMargin = fromPct(val(form, `${d.id}.siteMargin`)); x.plannedUtilisation = fromPct(val(form, `${d.id}.plannedUtilisation`)); x.revenueTarget = n(val(form, `${d.id}.revenueTarget`)); }
@@ -521,6 +555,11 @@ function onSubmit(e) {
   if (form.dataset.pfRevenue) {
     e.preventDefault();
     act(() => post('revenue', { country: S.country, month: val(form, 'month'), department: val(form, 'department'), amount: n(val(form, 'amount')), note: val(form, 'note') }), 'Added');
+    return;
+  }
+  if (form.hasAttribute('data-pf-add-person')) {
+    e.preventDefault();
+    act(async () => { const r = await post('person-add', { name: val(form, 'name'), role: val(form, 'role'), department: val(form, 'department'), country: S.country }); S.personId = r.id; }, 'Added');
     return;
   }
   if (form.hasAttribute('data-pf-access-add')) {

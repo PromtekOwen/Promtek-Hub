@@ -1192,7 +1192,7 @@ async function route(request, env, url, user) {
     }
     if (method === 'POST') {
       const post = { person: P.savePerson, settings: P.saveSettings, expense: P.saveExpense, 'expense-remove': P.removeExpense,
-        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess };
+        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess, 'person-add': P.addPerson, 'person-remove': P.removePerson };
       if (post[sub]) return json(await post[sub](env, user, await request.json().catch(() => ({}))));
     }
   }

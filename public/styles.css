@@ -3175,7 +3175,7 @@ p .cust-shield { width: 18px; height: 18px; }
 .pf-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
 .pf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .2rem 1rem; }
 .pf-form h3 { margin: 1.1rem 0 .3rem; }
-.pf-check { display: flex; align-items: center; gap: .5rem; align-self: end; padding-bottom: .6rem; }
+.pf-check { display: flex; align-items: center; justify-content: flex-start; gap: .5rem; align-self: end; padding-bottom: .6rem; }
 .pf-check input { width: auto; margin: 0; }
 .pf-inline { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .pf-inline input, .pf-inline select { width: auto; flex: 1 1 9rem; margin: 0; }
@@ -3193,3 +3193,7 @@ p .cust-shield { width: 18px; height: 18px; }
 @media (max-width: 640px) { .pf-scores { grid-template-columns: repeat(2, 1fr); } .pf-score-num { font-size: 1.35rem; } .pf-face { width: 36px; height: 36px; } }
 .pf .st-table td > input[type="number"], .pf .pf-cell input { width: 7.5rem; max-width: 100%; display: inline-block; margin: 0; }
 .pf-cell { white-space: nowrap; }
+.pf-col { cursor: default; outline: none; }
+.pf-col:hover span, .pf-col:focus span { background: var(--blue-deep); }
+.pf-checks { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: .1rem; padding-bottom: .4rem; }
+.pf-checks .pf-check { padding-bottom: 0; }
