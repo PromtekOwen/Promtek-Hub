@@ -1646,3 +1646,19 @@ export async function insights(env, viewer) {
     holidays,
   };
 }
+
+// A customer's service tokens still free to use, on their contracts that are running, for quoting.
+export async function tokensLeftFor(env, projectKey) {
+  if (!projectKey) return null;
+  const { results: cs } = await env.DB.prepare(`SELECT issue_key, summary, status, end_date FROM contracts WHERE UPPER(project_key) = UPPER(?) AND status IN (?, ?, ?) ORDER BY end_date`)
+    .bind(String(projectKey), STATUS.confirmed, STATUS.inContract, STATUS.renewal).all().catch(() => ({ results: [] }));
+  if (!cs.length) return { contracts: [], free: null };
+  const keys = cs.map((c) => c.issue_key).slice(0, 80);
+  const { results: items } = await env.DB.prepare(`SELECT contract_key, kind, status, done, summary FROM contract_items WHERE kind = 'token' AND contract_key IN (${keys.map(() => '?').join(', ')})`)
+    .bind(...keys).all().catch(() => ({ results: [] }));
+  const contracts = cs.map((c) => {
+    const n = tokenCounts(items.filter((i) => i.contract_key === c.issue_key));
+    return { key: c.issue_key, summary: c.summary, status: c.status, end: c.end_date, free: n.free, allocated: n.allocated, total: n.total };
+  }).filter((c) => c.total);
+  return { contracts, free: contracts.length ? contracts.reduce((t, c) => t + c.free, 0) : null };
+}

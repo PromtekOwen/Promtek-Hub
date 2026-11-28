@@ -30,11 +30,25 @@ export const DEFAULT_SETTINGS = {
   },
   labour: {
     software: { item: 'StoraWeigh Planned Development Sprint Allocation', per: 'sprint' },
+    kestrel: { item: 'Kestrel SCADA Planned Development Sprint', per: 'sprint' },
     hardware: { item: 'Electrical Panel Design Sprint Allocation', per: 'sprint' },
     engineering: { item: 'Engineer Days for Planned Site Work (Weekday rate)', per: 'siteDay' },
     condor: { item: 'Condor Planned Development Sprint Allocation', per: 'sprint' },
   },
   sprintUnits: 5,
+  // Service tokens: how many Units one pays for, and the most one quote can use.
+  tokenUnits: 0.5,
+  maxTokens: 6,
+  tokenItems: {
+    storaweigh: 'StoraWeigh Service Development Token Allocation', kestrel: 'Kestrel SCADA Service Development Token Allocation',
+    site: 'Paid with Tokens', invoice: 'Invoiced with Tokens',
+  },
+  // A site visit's travel, beside its engineer days.
+  siteItems: { miles: 'Miles from Promtek to Site', expenses: 'Expenses', hotel: 'Hotel, subsistence and per diem expense allowances' },
+  // Where miles to site are measured from.
+  origins: { uk: 'Promtek Limited, Fisher Street, Brindley Ford, Stoke-on-Trent ST8 7QJ', sa: '' },
+  // The Condor checklist: item names, one a line, with "## " lines as headings. Blank lists the item list's Condor items.
+  condorList: '',
   // Each template's Business Case as it stands in Quoter, with the marker where the hub's text goes.
   businessCase: {},
   // The Promtek Delivery Process diagram at the bottom of the Business Case, as on Promtek's quotes.
@@ -48,6 +62,8 @@ export const DELIVERY_TEXT = 'We like to be open and honest about how we conduct
   + 'Please note that during the project if our engineers identify a requirement that in our opinion is a variation from the quoted scope of work, the project team will pause '
   + 'the next delivery milestone until the amendment is quoted and agreed. Any delay that this causes will be classed as a delay beyond our control.';
 
+const pick = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'string' && v.trim()));
+
 export async function settings(env) {
   let saved = {};
   try { saved = JSON.parse((await getState(env, 'quoter_settings')) || '{}'); } catch { saved = {}; }
@@ -57,6 +73,12 @@ export async function settings(env) {
     templates: { ...d.templates, ...(saved.templates || {}) },
     labour: Object.fromEntries(Object.keys(d.labour).map((k) => [k, { ...d.labour[k], ...(saved.labour?.[k] || {}) }])),
     sprintUnits: Number(saved.sprintUnits) > 0 ? Number(saved.sprintUnits) : d.sprintUnits,
+    tokenUnits: Number(saved.tokenUnits) > 0 ? Number(saved.tokenUnits) : d.tokenUnits,
+    maxTokens: Number(saved.maxTokens) >= 0 && saved.maxTokens != null && saved.maxTokens !== '' ? Number(saved.maxTokens) : d.maxTokens,
+    tokenItems: { ...d.tokenItems, ...pick(saved.tokenItems) },
+    siteItems: { ...d.siteItems, ...pick(saved.siteItems) },
+    origins: { ...d.origins, ...(saved.origins && typeof saved.origins === 'object' ? saved.origins : {}) },
+    condorList: typeof saved.condorList === 'string' ? saved.condorList : d.condorList,
     businessCase: saved.businessCase && typeof saved.businessCase === 'object' ? saved.businessCase : {},
     deliveryImage: typeof saved.deliveryImage === 'string' ? saved.deliveryImage : d.deliveryImage,
     deliveryProcess: saved.deliveryProcess === undefined ? d.deliveryProcess : Boolean(saved.deliveryProcess),
@@ -75,6 +97,12 @@ export async function saveSettings(env, viewer, body) {
       per: PER[body.labour?.[k]?.per] ? body.labour[k].per : now.labour[k].per,
     }])),
     sprintUnits: Number(body.sprintUnits) > 0 ? Math.min(100, Number(body.sprintUnits)) : now.sprintUnits,
+    tokenUnits: Number(body.tokenUnits) > 0 ? Math.min(100, Number(body.tokenUnits)) : now.tokenUnits,
+    maxTokens: body.maxTokens != null && body.maxTokens !== '' && Number(body.maxTokens) >= 0 ? Math.min(1000, Number(body.maxTokens)) : now.maxTokens,
+    tokenItems: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.tokenItems).map((k) => [k, clip(body.tokenItems?.[k] ?? now.tokenItems[k], 200).trim() || DEFAULT_SETTINGS.tokenItems[k]])),
+    siteItems: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.siteItems).map((k) => [k, clip(body.siteItems?.[k] ?? now.siteItems[k], 200).trim() || DEFAULT_SETTINGS.siteItems[k]])),
+    origins: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.origins).map((k) => [k, clip(body.origins?.[k] ?? now.origins[k], 300).trim()])),
+    condorList: clip(body.condorList ?? now.condorList, 8000),
     businessCase: Object.fromEntries(Object.entries(body.businessCase || now.businessCase).filter(([, v]) => v).map(([k, v]) => [clip(k, 200), clip(v, 20000)])),
     deliveryImage: body.deliveryImage === undefined ? now.deliveryImage : /^https:\/\/\S+$/i.test(String(body.deliveryImage).trim()) ? String(body.deliveryImage).trim().slice(0, 500) : '',
     deliveryProcess: body.deliveryProcess === undefined ? now.deliveryProcess : Boolean(body.deliveryProcess),
@@ -285,35 +313,6 @@ export function businessCase(templateText, ours, { deliveryProcess = true, image
   return out;
 }
 
-// Everything that goes onto the quote, in order: invoicing terms, then each category's labour
-// followed by the items put with it, then everything else.
-export function linesFor({ sections, lines, labour, sprintUnits, labourItems }) {
-  const out = [];
-  const take = (grp) => lines.filter((l) => (l.grp || 'general') === grp).sort((a, b) => a.position - b.position || a.id - b.id);
-  out.push(...take('invoicing'));
-  for (const s of sections) {
-    const u = s.help?.units;
-    const map = labour[s.discipline];
-    if (u && s.quoted_hours != null && map?.item) {
-      const item = labourItems.get(map.item.toLowerCase()) || null;
-      const site = map.per === 'siteDay';
-      const qty = map.per === 'unit' ? u.quoted : map.per === 'sprint' ? u.quoted / sprintUnits : map.per === 'hour' ? s.quoted_hours : s.quoted_hours / u.siteDayHours;
-      const total = site ? (u.sitePrice ?? (u.siteDays != null && u.pricePerSiteDay ? u.siteDays * u.pricePerSiteDay : null)) : u.price;
-      out.push({
-        labour: true, discipline: s.discipline, name: item?.name || map.item, category: item?.category || 'Project', description: s.line_description || '',
-        manufacturer: item?.manufacturer || 'Promtek Ltd', part_number: item?.code || null, supplier: item?.supplier || null, supplier_sku: item?.supplier_sku || null,
-        quantity: qty, unit_price: total != null && qty ? total / qty : null, unit_cost: null, recurring: 0, taxable: 1,
-      });
-    }
-    out.push(...take(s.discipline));
-  }
-  // Items put with a category the quote doesn't have go before everything else.
-  const done = new Set(['invoicing', 'general', ...sections.map((s) => s.discipline)]);
-  for (const g of ['software', 'hardware', 'engineering', 'condor']) if (!done.has(g)) out.push(...take(g));
-  out.push(...take('general'));
-  return out;
-}
-
 const lineBody = (quoterId, l) => ({
   quote_id: quoterId, name: String(l.name).slice(0, 255), category: l.category || 'General', quantity: Number(l.quantity) || 0,
   ...(l.description ? { description: html(l.description) } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
@@ -336,7 +335,8 @@ async function contactId(env, c, budget) {
 }
 
 // Starts the quote in Quoter, or carries on one already started, until every line is on it.
-export async function build(env, viewer, { quote, sections, lines, country, templateTitle, origin = '' }) {
+// all: the quote's lines in order, from quoteplan.js; lines: its stored lines, for new items.
+export async function build(env, viewer, { quote, all, lines, country, templateTitle, origin = '' }) {
   const s = await settings(env);
   if (!s.enabled || !configured(env)) throw refuse('Building quotes in Quoter isn\'t switched on yet.');
   const budget = { left: CALLS_PER_RUN };
@@ -350,8 +350,6 @@ export async function build(env, viewer, { quote, sections, lines, country, temp
       if (!c?.email || !c?.firstName) throw refuse('Add the customer contact\'s first name and email first.');
       const tpl = (await templates(env)).find((t) => t.title.toLowerCase() === String(templateTitle || '').toLowerCase());
       if (!tpl) throw refuse(`There's no Quoter template called "${templateTitle}". Check the templates in the quote settings.`);
-      const labourItems = new Map(((await env.DB.prepare('SELECT * FROM quoter_items').all()).results || []).map((i) => [i.name.toLowerCase(), i]));
-      const all = linesFor({ sections, lines, labour: s.labour, sprintUnits: s.sprintUnits, labourItems });
       // New items for Quoter's item list go there first (pound prices only: the API takes one price).
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
       const cid = await contactId(env, c, budget);

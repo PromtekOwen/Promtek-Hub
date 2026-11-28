@@ -3246,3 +3246,28 @@ p .cust-shield { width: 18px; height: 18px; }
 .q-rich-edit h2, .q-rich-view h2 { font-size: 1.15rem; margin: .9rem 0 .4rem; }
 .q-rich-edit h3, .q-rich-view h3 { font-size: 1rem; margin: .8rem 0 .35rem; }
 .q-rich-edit ul, .q-rich-edit ol, .q-rich-view ul, .q-rich-view ol { margin: 0 0 .7rem; padding-left: 1.4rem; }
+.q-on-quote { margin-top: 1.25rem; padding-top: .25rem; border-top: 1px solid var(--line); }
+.q-lines tr.q-off td { opacity: .55; }
+.q-lines .q-auto td { background: var(--bg); }
+.q-inv { min-width: 0; }
+.q-inv th:nth-child(1) { width: auto; } .q-inv th:nth-child(2) { width: 7rem; } .q-inv th:nth-child(3) { width: 3rem; }
+.q-inv td:first-child { display: flex; align-items: center; gap: .4rem; }
+.q-inv-pc { font-weight: 600; color: var(--muted); }
+.q-inv .q-inv-text { flex: 1; margin: 0; min-width: 0; }
+.q-pay { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: .75rem; }
+.q-token-note { padding: .5rem 0 0; }
+.q-tokens { color: var(--blue-deep); font-weight: 600; }
+.q-products { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .25rem 0 .5rem; }
+.q-split { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .4rem 1rem; margin-bottom: .5rem; }
+.q-split label { max-width: 14rem; margin: 0; }
+.q-site { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .25rem .9rem; align-items: end; margin-bottom: .5rem; }
+.q-site .wide { grid-column: 1 / -1; }
+.q-site > .btn { justify-self: start; margin-bottom: .6rem; }
+.q-condor { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .5rem 1rem; margin-bottom: .75rem; }
+.q-condor fieldset { border: 1px solid var(--line); border-radius: 10px; padding: .4rem .7rem .55rem; margin: 0; }
+.q-condor legend { font-size: .8rem; font-weight: 600; color: var(--blue-deep); padding: 0 .3rem; }
+.q-condor .q-check { align-items: flex-start; padding: .2rem 0; font-size: .9rem; }
+.q-condor .q-check input { margin-top: .2rem; }
+.q-problems { margin: .6rem 0 0; font-size: .9rem; }
+.q-problems li { padding: .15rem 0; }
+.q-condor .q-check input { flex: 0 0 auto; }

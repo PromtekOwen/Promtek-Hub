@@ -7,6 +7,7 @@ import { raiseAlert, sendAlerts, getState, setState, londonDate } from './sync.j
 import { quoteElo } from './progression.js';
 import { forMe } from './permissions.js';
 import { scopeFor } from './country.js';
+import * as QP from './quoteplan.js';
 
 export const DISCIPLINE_ORDER = ['software', 'hardware', 'engineering', 'condor'];
 const QUOTE_NUMBER_FIELD = 'customfield_14259';
@@ -299,15 +300,18 @@ export async function get(env, viewer, id) {
   const totals = priced.length ? { units: priced.reduce((t, u) => t + u.quoted, 0),
     price: priced.reduce((t, u) => t + (u.sitePrice ?? u.price ?? 0), 0), symbol: priced[0].symbol, unpriced: priced.some((u) => (u.sitePrice ?? u.price) == null) } : null;
   const Qr = await import('./quoter.js');
-  const country = await countryOfQuote(env, q);
-  const { results: lines } = await env.DB.prepare('SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY grp, position, id').bind(q.id).all().catch(() => ({ results: [] }));
+  const { plan: planned, country, items, lines, settings: qs, tokensLeft } = await planFor(env, q, withHelp);
   const bought = lines.length ? await Qr.lastBought(env, lines.filter((l) => l.part_number || l.supplier_sku).map((l) => ({ id: l.id, code: l.part_number, supplier_sku: l.supplier_sku }))) : new Map();
-  const qs = await Qr.settings(env);
+  for (const g of planned.groups) for (const l of g.lines) if (l.stored) l.bought = bought.get(l.id) || null;
   const locked = Boolean(q.quoter_built_at || q.quoter_pending);
   return {
     quote: { ...q, contact: parse(q.contact, null), businessCaseHtml: (await import('./richtext.js')).toHtml(q.business_case || q.description || '') }, sections: withHelp, config: await config(env), totals,
     country, symbol: country === 'sa' ? 'R' : '£',
     lines: lines.map((l) => ({ ...l, bought: bought.get(l.id) || null })),
+    plan: planned, tokensLeft,
+    condor: withHelp.some((s) => s.discipline === 'condor') ? condorChecklist(items, lines, country, qs) : null,
+    siteAddresses: withHelp.some((s) => s.discipline === 'engineering') ? await siteAddresses(env, q) : [],
+    products: QP.PRODUCTS,
     contacts: canCreate(viewer) ? await knownContacts(env, q) : [],
     itemCategories: await Qr.categories(env), itemCount: await Qr.itemCount(env),
     quoter: { enabled: qs.enabled && Qr.configured(env), built: Boolean(q.quoter_built_at), pending: Boolean(q.quoter_pending), error: q.quoter_error || null,
@@ -372,7 +376,8 @@ export async function saveSection(env, viewer, input) {
   await env.DB.prepare('UPDATE quotes SET updated_at = ? WHERE id = ?').bind(new Date().toISOString(), q.id).run();
   const s = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = ?').bind(q.id, input.discipline).first();
   const quote = await env.DB.prepare('SELECT q.*, COALESCE(q.team, (SELECT j.team FROM jira_quotes j WHERE j.issue_key = q.quote_key)) AS team FROM quotes q WHERE id = ?').bind(q.id).first();
-  return { help: await suggest(env, { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) }, { quote, seesVelocity: Boolean(viewer.isAdmin || viewer.tiles?.performance) }) };
+  const help = await suggest(env, { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) }, { quote, seesVelocity: Boolean(viewer.isAdmin || viewer.tiles?.performance) });
+  return { help, plan: (await planFor(env, quote)).plan };
 }
 
 export async function setStatus(env, viewer, input) {
@@ -983,17 +988,177 @@ export async function buildInQuoter(env, viewer, input) {
   if (q.epic_key) throw new Error('This quote has become an order.');
   if (!q.quote_key) throw new Error('The quote needs its Jira key first, for the quote number.');
   const Qr = await import('./quoter.js');
-  const country = await countryOfQuote(env, q);
-  const { results: secs } = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ?').bind(q.id).all();
-  const sections = [];
-  for (const s of secs.sort((a, b) => DISCIPLINE_ORDER.indexOf(a.discipline) - DISCIPLINE_ORDER.indexOf(b.discipline))) {
-    const sec = { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) };
-    sections.push({ ...sec, help: { units: await unitsFor(env, q, sec, sec.quoted_hours) } });
-  }
-  const { results: lines } = await env.DB.prepare('SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY grp, position, id').bind(q.id).all();
-  const qs = await Qr.settings(env);
-  const r = await Qr.build(env, viewer, { quote: q, sections, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`], origin: input.origin || '' });
+  const { plan: planned, country, lines, settings: qs } = await planFor(env, q);
+  if (!q.quoter_pending && planned.problems.length) throw Object.assign(new Error(planned.problems.join(' ')), { status: 400 });
+  const r = await Qr.build(env, viewer, { quote: q, all: planned.sendable, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`], origin: input.origin || '' });
   return { ...r, quoteKey: q.quote_key };
+}
+
+// ---------- The quote line by line ----------
+
+// Quoter's item list by name. Where two items share a name, the one-off one is used.
+async function itemsByName(env) {
+  const { results } = await env.DB.prepare('SELECT * FROM quoter_items').all().catch(() => ({ results: [] }));
+  const out = new Map();
+  for (const i of results.sort((a, b) => Number(a.recurring && a.recurring !== 'No') - Number(b.recurring && b.recurring !== 'No'))) {
+    const k = String(i.name).toLowerCase();
+    if (!out.has(k)) out.set(k, i);
+  }
+  return out;
+}
+
+// The quote as it'll go to Quoter. sections can be passed in when their Units are already known.
+async function planFor(env, q, sections = null) {
+  const Qr = await import('./quoter.js');
+  if (!sections) {
+    const { results: secs } = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ?').bind(q.id).all();
+    sections = [];
+    for (const s of secs.sort((a, b) => DISCIPLINE_ORDER.indexOf(a.discipline) - DISCIPLINE_ORDER.indexOf(b.discipline))) {
+      const sec = { ...s, counts: parse(s.counts, {}), chips: parse(s.chips, []) };
+      sections.push({ ...sec, help: { units: await unitsFor(env, q, sec, sec.quoted_hours) } });
+    }
+  } else {
+    // The Units at the hours to quote, whatever was suggested.
+    sections = await Promise.all(sections.map(async (s) => (s.help?.units && s.quoted_hours != null && s.help.units.quoted == null
+      ? { ...s, help: { ...s.help, units: await unitsFor(env, q, s, s.quoted_hours) } } : s)));
+  }
+  const country = await countryOfQuote(env, q);
+  const { results: lines } = await env.DB.prepare('SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY grp, position, id').bind(q.id).all().catch(() => ({ results: [] }));
+  const settings = await Qr.settings(env);
+  const items = await itemsByName(env);
+  const tokensLeft = q.team === 'Service' && q.project_key ? await (await import('./contracts.js')).tokensLeftFor(env, q.project_key).catch(() => null) : null;
+  return { plan: QP.plan({ quote: q, sections, lines, settings, items, country, tokensLeft }), country, items, lines, settings, tokensLeft };
+}
+
+// The Condor modules and additions to tick: the list in the quote settings, or the item list's Condor items.
+const CONDOR_HEADINGS = [['Platform', 'Platform'], ['Module', 'Modules'], ['Sub-Modules', 'Sub-modules'], ['', 'Additions'], ['Professional Services', 'Set-up'],
+  ['Support', 'Continuous improvement']];
+function condorChecklist(items, lines, country, st) {
+  const sa = country === 'sa';
+  const on = new Map(lines.filter((l) => l.grp === 'condor' && l.item_id).map((l) => [l.item_id, l.id]));
+  const out = (i) => ({ id: i.id, name: i.name, price: sa ? i.price_zar : i.price_gbp, recurring: Boolean(i.recurring && i.recurring !== 'No'), line: on.get(i.id) || null });
+  const groups = [];
+  if (String(st.condorList || '').trim()) {
+    let g = null;
+    for (const raw of st.condorList.split('\n')) {
+      const t = raw.trim();
+      if (!t) continue;
+      if (t.startsWith('#')) { g = { title: t.replace(/^#+\s*/, ''), items: [] }; groups.push(g); continue; }
+      const i = items.get(t.toLowerCase());
+      if (!i) continue;
+      if (!g) { g = { title: 'Condor', items: [] }; groups.push(g); }
+      g.items.push(out(i));
+    }
+    return groups.filter((x) => x.items.length);
+  }
+  const labour = String(st.labour.condor?.item || '').toLowerCase();
+  const all = [...items.values()].filter((i) => i.name.toLowerCase() !== labour && /^condor platform$/i.test(i.category || '') && !/sprint allocation/i.test(i.name));
+  for (const [sub, title] of CONDOR_HEADINGS) {
+    const list = all.filter((i) => (i.subcategory || '') === sub).sort((a, b) => a.name.localeCompare(b.name)).map(out);
+    if (list.length) groups.push({ title, items: list });
+  }
+  return groups;
+}
+
+// Where the site might be: the customer's sites, the potential customer's site and the contact's address.
+async function siteAddresses(env, q) {
+  const out = [];
+  if (q.project_key) {
+    const { results } = await env.DB.prepare('SELECT address, label FROM customer_sites WHERE project_key = ? AND hidden = 0 ORDER BY id').bind(q.project_key).all().catch(() => ({ results: [] }));
+    for (const r of results) out.push({ address: r.address, from: r.label || 'Customer site' });
+  }
+  const p = await env.DB.prepare('SELECT site_address, billing_address FROM prospects WHERE quote_id = ? OR held_quote_id = ? LIMIT 1').bind(q.id, q.id).first().catch(() => null);
+  if (p?.site_address) out.push({ address: p.site_address, from: 'Their site' });
+  const c = parse(q.contact, null);
+  const contactAddress = c ? [c.address, c.address2, c.city, c.postcode].filter(Boolean).join(', ') : '';
+  if (contactAddress) out.push({ address: contactAddress, from: 'The contact\'s address' });
+  const seen = new Set();
+  return out.filter((a) => { const k = a.address.toLowerCase().replace(/\W+/g, ''); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+}
+
+const planOf = async (env, id) => (await planFor(env, await quoteRow(env, id))).plan;
+const quoteRow = (env, id) => env.DB.prepare('SELECT q.*, COALESCE(q.team, (SELECT j.team FROM jira_quotes j WHERE j.issue_key = q.quote_key)) AS team FROM quotes q WHERE id = ?').bind(Number(id)).first();
+
+// Invoicing milestones (each a percentage of the price), and on Service quotes how it's paid and with how many tokens.
+export async function saveInvoicing(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const now = QP.invoicingOf(q);
+  const milestones = Array.isArray(input.milestones) ? input.milestones.slice(0, 20).map((m) => {
+    const pct = m.pct === '' || m.pct == null ? null : Number(m.pct);
+    if (pct != null && (!Number.isFinite(pct) || pct < 0 || pct > 100)) throw new Error('A milestone\'s percentage has to be between 0 and 100.');
+    return { text: String(m.text ?? '').replace(/^%\s*/, '').slice(0, 200), pct };
+  }) : now.milestones;
+  if (!milestones.length) throw new Error('Keep at least one invoicing milestone.');
+  const pay = input.pay === undefined ? now.pay : QP.PAY[input.pay] ? input.pay : now.pay;
+  let tokens = input.tokens === undefined ? now.tokens : input.tokens === '' || input.tokens == null ? null : Number(input.tokens);
+  if (tokens != null && (!Number.isFinite(tokens) || tokens < 0)) throw new Error('Tokens can\'t be less than nothing.');
+  const v = JSON.stringify({ milestones, pay, tokens });
+  await env.DB.prepare('UPDATE quotes SET invoicing = ?, updated_at = ? WHERE id = ?').bind(v, new Date().toISOString(), q.id).run();
+  return { ok: true, plan: await planOf(env, q.id) };
+}
+
+// A category's own choices: the software products and their Units, a site visit's travel, and edits to its lines.
+export async function saveExtra(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const s = await env.DB.prepare('SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = ?').bind(q.id, String(input.discipline)).first();
+  if (!s) throw new Error('That category isn\'t on the quote.');
+  const ex = QP.extraOf(s);
+  const patch = input.patch || {};
+  const n = (v) => (v === '' || v == null ? null : Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : undefined);
+  if (s.discipline === 'software') {
+    if (patch.products !== undefined) {
+      const list = (Array.isArray(patch.products) ? patch.products : []).filter((p) => QP.PRODUCTS[p]);
+      if (!list.length) throw new Error('Choose StoraWeigh, Kestrel or both.');
+      ex.products = [...new Set(list)];
+    }
+    if (patch.split !== undefined) { const v = n(patch.split?.storaweigh); if (v === undefined) throw new Error('Units have to be a number.'); ex.split = { storaweigh: v }; }
+  }
+  if (s.discipline === 'engineering') {
+    for (const k of ['trips', 'milesEachWay']) if (patch[k] !== undefined) { const v = n(patch[k]); if (v === undefined) throw new Error('That has to be a number.'); ex[k] = v; if (k === 'milesEachWay') ex.milesHow = v == null ? null : 'typed'; }
+    if (patch.address !== undefined) ex.address = String(patch.address || '').trim().slice(0, 300);
+  }
+  if (patch.lines && typeof patch.lines === 'object') {
+    ex.lines ||= {};
+    for (const [key, v] of Object.entries(patch.lines).slice(0, 20)) {
+      if (!/^[a-z:]{3,40}$/.test(key)) continue;
+      const cur = { ...(ex.lines[key] || {}) };
+      for (const f of ['qty', 'price']) if (v?.[f] !== undefined) { const x = v[f] === '' || v[f] == null ? null : Number(v[f]); if (x != null && !Number.isFinite(x)) throw new Error('That has to be a number.'); if (x == null) delete cur[f]; else cur[f] = x; }
+      if (v?.description !== undefined) { if (v.description == null) delete cur.description; else cur.description = String(v.description).slice(0, 4000); }
+      if (Object.keys(cur).length) ex.lines[key] = cur; else delete ex.lines[key];
+    }
+  }
+  await env.DB.prepare('UPDATE quote_sections SET extra = ?, updated_at = ? WHERE quote_id = ? AND discipline = ?').bind(JSON.stringify(ex), new Date().toISOString(), q.id, s.discipline).run();
+  return { ok: true, extra: ex, plan: await planOf(env, q.id) };
+}
+
+// Ticking a Condor module or addition puts it on the quote; unticking takes it off.
+export async function condorItem(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  if (input.on) {
+    const have = await env.DB.prepare("SELECT id FROM quote_lines WHERE quote_id = ? AND grp = 'condor' AND item_id = ?").bind(q.id, String(input.itemId)).first();
+    if (!have) await saveLine(env, viewer, { quoteId: q.id, itemId: input.itemId, group: 'condor' });
+  } else {
+    await env.DB.prepare("DELETE FROM quote_lines WHERE quote_id = ? AND grp = 'condor' AND item_id = ?").bind(q.id, String(input.itemId)).run();
+  }
+  return { ok: true };
+}
+
+// Miles each way from the office to the site address, kept with the site visit.
+export async function miles(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.quoteId);
+  const s = await env.DB.prepare("SELECT * FROM quote_sections WHERE quote_id = ? AND discipline = 'engineering'").bind(q.id).first();
+  if (!s) throw new Error('The quote has no site visit.');
+  const Qr = await import('./quoter.js');
+  const st = await Qr.settings(env);
+  const country = await countryOfQuote(env, q);
+  const address = String(input.address || '').trim().slice(0, 300);
+  const M = await import('./miles.js');
+  const r = await M.milesTo(env, { from: st.origins[country], country, to: address });
+  const ex = { ...QP.extraOf(s), address, milesEachWay: Math.round(r.miles * 10) / 10, milesHow: r.how };
+  // A typed-in mileage on the line gives way to the new one.
+  if (ex.lines?.['site:miles']?.qty != null) { delete ex.lines['site:miles'].qty; if (!Object.keys(ex.lines['site:miles']).length) delete ex.lines['site:miles']; }
+  await env.DB.prepare('UPDATE quote_sections SET extra = ?, updated_at = ? WHERE quote_id = ? AND discipline = ?').bind(JSON.stringify(ex), new Date().toISOString(), q.id, s.discipline).run();
+  return { ok: true, extra: ex, miles: ex.milesEachWay, how: r.how, plan: await planOf(env, q.id) };
 }
 
 // ---------- Units ----------

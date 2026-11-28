@@ -72,6 +72,10 @@ export const FEATURES = [
   f('quotes', 'others', 'See how long other engineers would take for the same Units', '2026-11-28'),
   f('quotes', 'items', 'Items on the quote picked from Quoter\'s item list, or new ones written in, with what Stock last paid for each part', '2026-11-28'),
   f('quotes', 'contact', 'The customer contact on the quote, filled in from the contacts known for the customer', '2026-11-28'),
+  f('quotes', 'invoicing', 'Invoicing terms on every quote: milestones as percentages that add up to 100', '2026-11-28'),
+  f('quotes', 'sectionitems', 'Each category holds its own items: software for StoraWeigh, Kestrel or both, hardware from the item list, and a Condor checklist of modules', '2026-11-28'),
+  f('quotes', 'travel', 'Site visits add engineer days, miles, expenses and hotel nights, with the miles worked out from the site address', '2026-11-28'),
+  f('quotes', 'tokens', 'Service quotes paid with tokens, invoice or both, with the Units in tokens and the customer\'s tokens left', '2026-11-28'),
   f('quotes', 'businesscase', 'The description is now the Business Case, with bold, italic, underline, headings and lists that carry across to Jira and Quoter', '2026-11-28'),
 
   // Jobs
