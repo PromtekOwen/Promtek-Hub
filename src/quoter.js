@@ -417,6 +417,55 @@ export async function itemCount(env) {
   return (await env.DB.prepare('SELECT COUNT(*) AS n FROM quoter_items').first().catch(() => null))?.n || 0;
 }
 
+// ---------- changing an item's cost ----------
+
+// A new cost for an item in the item list: kept here at once, and sent to Quoter now if it's connected,
+// or the next time the hub can. Items loaded from the CSV export are found in Quoter by name.
+export async function setItemCost(env, { itemId, cost, country = 'uk' }) {
+  const it = await env.DB.prepare('SELECT * FROM quoter_items WHERE id = ?').bind(String(itemId)).first();
+  if (!it) throw refuse('That item isn\'t in the item list any more.');
+  const c = Number(cost);
+  if (!Number.isFinite(c) || c < 0) throw refuse('The cost has to be a number.');
+  await env.DB.prepare(`UPDATE quoter_items SET ${country === 'sa' ? 'cost_zar' : 'cost_gbp'} = ? WHERE id = ?`).bind(c, it.id).run();
+  // Quoter keeps one cost, in pounds; rand costs stay in the hub's copy.
+  if (country === 'sa') return { quoter: 'rand' };
+  let queue = [];
+  try { queue = JSON.parse((await getState(env, 'quoter_cost_queue')) || '[]'); } catch { queue = []; }
+  queue = [...queue.filter((q) => q.itemId !== it.id), { itemId: it.id, cost: c }];
+  await setState(env, 'quoter_cost_queue', JSON.stringify(queue.slice(-200)));
+  if (!configured(env)) return { quoter: 'queued' };
+  const r = await flushCosts(env, { max: 1, only: it.id });
+  return { quoter: r.done ? 'updated' : r.missing ? 'not-found' : 'queued' };
+}
+
+// Sends waiting cost changes to Quoter.
+export async function flushCosts(env, { max = 10, only = null } = {}) {
+  if (!configured(env)) return { done: 0 };
+  let queue = [];
+  try { queue = JSON.parse((await getState(env, 'quoter_cost_queue')) || '[]'); } catch { queue = []; }
+  const budget = { left: max * 2 + 2 };
+  let done = 0, missing = 0;
+  const left = [];
+  for (const q of queue) {
+    if ((only && q.itemId !== only) || done + missing >= max) { left.push(q); continue; }
+    const it = await env.DB.prepare('SELECT * FROM quoter_items WHERE id = ?').bind(q.itemId).first();
+    if (!it) continue;
+    try {
+      let id = it.source === 'api' ? it.id : null;
+      if (!id) {
+        const found = await call(env, `/items?name=${encodeURIComponent(it.name)}&limit=20`, { budget });
+        const hit = (found?.data || []).find((x) => String(x.name || '').trim().toLowerCase() === it.name.trim().toLowerCase() && (!it.code || !x.code || String(x.code) === String(it.code)));
+        id = hit ? String(hit.id) : null;
+      }
+      if (!id) { missing++; continue; }
+      await call(env, `/items/${id}`, { method: 'PATCH', budget, body: { cost_decimal: String(q.cost), pricing_scheme: /flat/i.test(it.pricing_type || '') ? 'flat' : 'per_unit' } });
+      done++;
+    } catch (err) { console.warn('Cost not sent to Quoter:', err.message); left.push(q); }
+  }
+  await setState(env, 'quoter_cost_queue', JSON.stringify(left));
+  return { done, missing, waiting: left.length };
+}
+
 // ---------- building a quote ----------
 
 const html = (text) => String(text || '').split(/\n{2,}/).map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`).join('');

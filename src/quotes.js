@@ -321,8 +321,10 @@ export async function get(env, viewer, id) {
     l.bought = bought.get(l.id) || null;
     const k = sup.keyOf(l);
     const p = sup.prices.get(k);
-    l.supplierPrice = p ? { status: p.status, price: p.price, supplier: p.supplier, detail: p.detail, url: p.url, checkedAt: p.checked_at, foundAt: p.found_at } : null;
+    l.supplierPrice = p ? { status: p.status, how: p.how, price: p.price, supplier: p.supplier, detail: p.detail, url: p.url, checkedAt: p.checked_at, foundAt: p.found_at } : null;
     l.supplierPage = sup.pages.get(k) || null;
+    const it = l.item_id ? [...items.values()].find((x) => x.id === l.item_id) : null;
+    l.itemCost = it ? (country === 'sa' ? it.cost_zar : it.cost_gbp) : null;
   }
   const locked = Boolean(q.quoter_built_at || q.quoter_pending);
   return {
@@ -902,6 +904,7 @@ export async function hourly(env) {
   const prospects = await matchProspects(env).catch(() => ({ matched: 0 }));
   const handed = await handOff(env);
   const checks = await queueCountChecks(env);
+  await (await import('./quoter.js')).flushCosts(env).catch((err) => console.warn('Item costs to Quoter:', err.message));
   return { ...handed, ...checks, ...prospects };
 }
 
@@ -974,6 +977,11 @@ export async function saveLine(env, viewer, input) {
   set('add_to_catalogue', input.addToCatalogue === undefined ? undefined : input.addToCatalogue && !v.item_id ? 1 : 0);
   set('grp', input.group === undefined ? undefined : LINE_GROUPS.includes(input.group) ? input.group : 'general');
   if (!v.name) throw new Error('Give the item a name.');
+  let itemCost = null;
+  if (input.updateItem && v.item_id && input.unitCost !== undefined && v.unit_cost != null) {
+    const Qr = await import('./quoter.js');
+    itemCost = await Qr.setItemCost(env, { itemId: v.item_id, cost: v.unit_cost, country: await countryOfQuote(env, q) });
+  }
   v.grp ||= /invoic|token allocation/i.test(v.category || '') ? 'invoicing' : /hardware/i.test(v.category || '') ? 'hardware' : /condor/i.test(v.category || '') ? 'condor' : 'general';
   v.quantity ??= 1;
   const now = new Date().toISOString();
@@ -991,7 +999,7 @@ export async function saveLine(env, viewer, input) {
   }
   await env.DB.prepare('UPDATE quotes SET updated_at = ? WHERE id = ?').bind(now, q.id).run();
   if (v.grp === 'hardware' || before?.grp === 'hardware') await followHardware(env, q);
-  return { ok: true };
+  return { ok: true, itemCost };
 }
 
 export async function removeLine(env, viewer, input) {
@@ -1384,6 +1392,23 @@ export async function supplierCheck(env, viewer, input) {
   const { pages } = await SP.known(env, lines);
   const r = await SP.check(env, { lines, sites: SP.parseSites(st.supplierSites), pages });
   return { prices: r.results, read: r.read, left: r.left };
+}
+
+// A price seen on the supplier's page, typed in when the hub can't read it.
+export async function supplierTyped(env, viewer, input) {
+  if (!canCreate(viewer)) throw new Error('Only the sales team and team leads can change this.');
+  const l = await env.DB.prepare('SELECT * FROM quote_lines WHERE id = ? AND quote_id = ?').bind(Number(input.lineId), Number(input.quoteId)).first();
+  if (!l) throw new Error('That line has gone.');
+  const SP = await import('./supplierprices.js');
+  const key = (await SP.known(env, [l])).keyOf(l);
+  const price = input.price === '' || input.price == null ? null : Number(input.price);
+  if (price != null && (!Number.isFinite(price) || price < 0)) throw new Error('The price has to be a number.');
+  const now = new Date().toISOString();
+  if (price == null) { await env.DB.prepare('DELETE FROM supplier_prices WHERE part_key = ?').bind(key).run(); return { ok: true }; }
+  await env.DB.prepare(`INSERT INTO supplier_prices (part_key, supplier, status, price, detail, how, url, checked_at, found_at) VALUES (?, ?, 'found', ?, NULL, 'typed', ?, ?, ?)
+    ON CONFLICT(part_key) DO UPDATE SET status = 'found', price = excluded.price, detail = NULL, how = 'typed', checked_at = excluded.checked_at, found_at = excluded.found_at, supplier = COALESCE(supplier_prices.supplier, excluded.supplier)`)
+    .bind(key, l.supplier || null, price, input.url || null, now, now).run();
+  return { ok: true };
 }
 
 // The exact page for a part on its supplier's website, when searching doesn't find it.

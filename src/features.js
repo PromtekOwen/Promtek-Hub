@@ -80,6 +80,7 @@ export const FEATURES = [
   f('quotes', 'visits', 'Site visits in days, with several kinds of visit, each on its own line at weekday or weekend rates', '2026-11-28'),
   f('quotes', 'spares', 'Critical Spares quotes: tick spares by section with quantities, and configure weighing spares', '2026-11-28'),
   f('quotes', 'supplierprices', 'Check parts against today\'s price on the supplier\'s website, beside what Stock last paid', '2026-11-28'),
+  f('quotes', 'costs', 'Change an item\'s cost on the quote, or use Stock\'s or the supplier\'s price, and send it to Quoter\'s item list', '2026-11-28'),
   f('quotes', 'businesscase', 'The description is now the Business Case, with bold, italic, underline, headings and lists that carry across to Jira and Quoter', '2026-11-28'),
 
   // Jobs

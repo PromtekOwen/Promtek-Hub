@@ -7335,16 +7335,21 @@ function qInvoicingHtml() {
 
 function qlRow(l, editable) {
   const total = l.unit_price != null ? l.unit_price * (l.quantity || 0) : null;
-  const bought = l.bought && l.unit_cost == null ? `<small class="muted" style="display:block">Last bought at £${l.bought.cost.toFixed(2)}${l.bought.supplier ? ` from ${esc(l.bought.supplier)}` : ''}</small>`
+  const useCost = (v) => (editable && l.item_id !== undefined && (l.unit_cost == null || Math.abs(v - l.unit_cost) > 0.005) ? ` <button class="linklike q-use-cost" data-ql-use-cost="${v}">Use as the cost</button>` : '');
+  const bought = l.bought && l.unit_cost == null ? `<small class="muted" style="display:block">Last bought at £${l.bought.cost.toFixed(2)}${l.bought.supplier ? ` from ${esc(l.bought.supplier)}` : ''}${useCost(l.bought.cost)}</small>`
     : l.bought ? (() => { const d = l.bought.cost - l.unit_cost; const pc = l.unit_cost ? Math.round((d / l.unit_cost) * 100) : null;
-    return `<small class="${Math.abs(d) > 0.005 ? (d > 0 ? 'bad' : 'good') : 'muted'}" style="display:block" title="What Stock last paid">Last bought at £${l.bought.cost.toFixed(2)}${l.bought.supplier ? ` from ${esc(l.bought.supplier)}` : ''}${pc ? ` (${pc > 0 ? '+' : ''}${pc}% on Quoter's cost)` : ''}</small>`; })() : '';
+    return `<small class="${Math.abs(d) > 0.005 ? (d > 0 ? 'bad' : 'good') : 'muted'}" style="display:block" title="What Stock last paid">Last bought at £${l.bought.cost.toFixed(2)}${l.bought.supplier ? ` from ${esc(l.bought.supplier)}` : ''}${pc ? ` (${pc > 0 ? '+' : ''}${pc}% on Quoter's cost)` : ''}${useCost(l.bought.cost)}</small>`; })() : '';
   const groups = Object.keys(Q_GROUPS);
   return `<tr data-ql-line="${l.id}">
     <td><strong>${esc(l.name)}</strong>${l.add_to_catalogue ? ' <span class="chip on" style="font-size:.7rem">New to Quoter</span>' : ''}<small class="muted" style="display:block">${esc([l.category, l.part_number, l.supplier].filter(Boolean).join(' · '))}</small>
       ${editable ? `<textarea rows="3" data-ql-field="description" placeholder="Description on the quote">${esc(l.description || '')}</textarea>` : l.description ? `<small style="display:block" class="pre-wrap">${esc(l.description)}</small>` : ''}</td>
     <td><input type="number" step="any" min="0" data-ql-field="quantity" value="${l.quantity ?? 1}"${editable ? '' : ' disabled'} aria-label="Quantity"></td>
     <td><input type="number" step="any" data-ql-field="unitPrice" value="${l.unit_price ?? ''}"${editable ? '' : ' disabled'} aria-label="Unit price">
-      <small class="muted" style="display:block">Cost ${l.unit_cost != null ? qlMoney(l.unit_cost) : '—'}</small>${bought}${qSupplierNote(l)}</td>
+      <label class="q-cost">Cost<input type="number" step="any" min="0" data-ql-field="unitCost" value="${l.unit_cost ?? ''}"${editable ? '' : ' disabled'} aria-label="Cost each"></label>
+      ${l.unit_cost != null && l.unit_price ? `<small class="muted" style="display:block">Margin ${Math.round(((l.unit_price - l.unit_cost) / l.unit_price) * 1000) / 10}%</small>` : ''}
+      ${editable && l.item_id && l.unit_cost != null && l.itemCost != null && Math.abs(l.itemCost - l.unit_cost) > 0.005
+        ? `<small style="display:block">Quoter's list has ${qlMoney(l.itemCost)}. <button class="linklike" data-ql-item-cost="${l.unit_cost}">Update the list to ${qlMoney(l.unit_cost)}</button></small>` : ''}
+      ${bought}${qSupplierNote(l, useCost)}</td>
     <td class="num">${qlMoney(total)}${l.recurring ? '<small class="muted" style="display:block">monthly</small>' : ''}</td>
     ${editable ? `<td class="q-line-acts"><select data-ql-field="group" aria-label="Section">${groups.map((g) => `<option value="${g}"${(l.grp || 'general') === g ? ' selected' : ''}>${esc(Q_GROUPS[g] || g)}</option>`).join('')}</select>
       <span><button class="chip-btn" data-ql-move="up" title="Up">↑</button><button class="chip-btn" data-ql-move="down" title="Down">↓</button><button class="chip-btn" data-ql-remove title="Remove">✕</button></span></td>` : ''}
@@ -7384,20 +7389,22 @@ function qlAutoRow(l, editable) {
 }
 
 // The supplier's price from their website, when last checked, against the cost on the line.
-function qSupplierNote(l) {
+function qSupplierNote(l, useCost = () => '') {
   const p = l.supplierPrice;
   const editable = qEditable();
-  const page = editable ? `<details class="q-sup-page"><summary>Supplier page</summary>
-      <input type="url" data-q-supplier-page="${l.id}" value="${esc(l.supplierPage || '')}" placeholder="https://… the product's page"></details>` : '';
+  const failed = p && (p.status !== 'found' || p.price == null);
+  const page = editable ? `<details class="q-sup-page"${failed ? ' open' : ''}><summary>Supplier page and price</summary>
+      <input type="url" data-q-supplier-page="${l.id}" value="${esc(l.supplierPage || '')}" placeholder="https://… the product's page" aria-label="Supplier page">
+      <label>Price on their site, ex VAT (£)<input type="number" step="any" min="0" data-q-supplier-typed="${l.id}" value="${p?.how === 'typed' ? p.price : ''}"></label></details>` : '';
   if (!p) return page;
   const when = p.checkedAt ? shortDate(p.checkedAt.slice(0, 10)) : '';
-  const link = (t) => (p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${t}</a>` : t);
-  if (p.status !== 'found' || p.price == null) {
+  const link = (t) => (p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" data-q-sup-window>${t}</a>` : t);
+  if (failed) {
     return `<small class="muted" style="display:block">${link(esc(p.supplier || 'Supplier'))}: ${esc(p.detail || 'no price found')}${p.price != null && p.foundAt ? `. Last found £${p.price.toFixed(2)} on ${shortDate(p.foundAt.slice(0, 10))}` : ''}</small>${page}`;
   }
   const d = l.unit_cost != null ? p.price - l.unit_cost : null;
   const cls = d == null || Math.abs(d) < 0.005 ? 'muted' : d > 0 ? 'bad' : 'good';
-  return `<small class="${cls}" style="display:block">${link(esc(p.supplier || 'Supplier'))} £${p.price.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} on ${when}${d != null && l.unit_cost ? ` (${d > 0 ? '+' : ''}${Math.round((d / l.unit_cost) * 100)}% on Quoter's cost)` : ''}</small>${page}`;
+  return `<small class="${cls}" style="display:block">${link(esc(p.supplier || 'Supplier'))} £${p.price.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} on ${when}${p.how === 'typed' ? ' (typed in)' : ''}${d != null && l.unit_cost ? ` (${d > 0 ? '+' : ''}${Math.round((d / l.unit_cost) * 100)}% on Quoter's cost)` : ''}${useCost(Math.round(p.price * 100) / 100)}</small>${page}`;
 }
 
 function qItemsTable(grp) {
@@ -7467,6 +7474,16 @@ function qCondorHtml() {
   return `<div class="q-condor">${groups.map((g) => `<fieldset><legend>${esc(g.title)}</legend>${g.items.map((i) => `<label class="q-check">
       <input type="checkbox" data-q-condor="${esc(i.id)}"${i.line ? ' checked' : ''}${editable ? '' : ' disabled'}> <span>${esc(i.name)}<small class="muted"> ${i.price != null ? qlMoney(i.price) : ''}${i.recurring ? ' a month' : ''}</small></span></label>`).join('')}</fieldset>`).join('')}</div>`;
 }
+
+// A supplier's page in a small window beside the hub, read in the person's own browser (so it isn't
+// turned away), with the price box still in view. Ctrl or Shift and click opens it as usual.
+document.addEventListener('click', (event) => {
+  const a = event.target.closest?.('[data-q-sup-window]');
+  if (!a || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+  const w = Math.min(960, Math.round(screen.availWidth * 0.5)), h = Math.round(screen.availHeight * 0.85);
+  const opened = window.open(a.href, 'promtek-supplier', `popup,width=${w},height=${h},left=${Math.max(0, screen.availWidth - w)},top=40`);
+  if (opened) { try { opened.opener = null; } catch { /* already cut off */ } event.preventDefault(); event.stopPropagation(); opened.focus(); }
+}, true);
 
 function qSupplierButton(grp) {
   if (!qEditable() || !qGroup(grp).lines.some((l) => l.stored)) return '';
@@ -7653,6 +7670,17 @@ async function qlClick(event, t) {
     try { await qlPost('line', v); qlAdding = null; toast('Added'); return render(); } catch (err) { const out = document.getElementById(`ql-result-${v.group}`); if (out) out.textContent = err.message; }
     return true;
   }
+  const use = t('[data-ql-use-cost]') || t('[data-ql-item-cost]');
+  const useRow = use?.closest('[data-ql-line]');
+  if (use && useRow) {
+    const cost = Number(use.dataset.qlUseCost ?? use.dataset.qlItemCost);
+    try {
+      const r = await qlPost('line', { id: useRow.dataset.qlLine, unitCost: cost, updateItem: true });
+      const q = r.itemCost?.quoter;
+      toast(`Cost £${cost.toFixed(2)}${q === 'updated' ? ', in Quoter too' : q === 'queued' ? '. Quoter will be updated once it\'s connected' : q === 'not-found' ? '. Not found in Quoter by name: change it there' : q === 'rand' ? ' in the hub\'s list (Quoter keeps pounds)' : ''}`);
+    } catch (err) { toast(err.message); }
+    return render();
+  }
   const row = t('[data-ql-line]');
   if (row && t('[data-ql-remove]')) { try { await qlPost('line-remove', { id: row.dataset.qlLine }); return render(); } catch (err) { toast(err.message); } return true; }
   const mv = t('[data-ql-move]');
@@ -7694,6 +7722,10 @@ async function qlChange(event) {
   }
   if (el.matches('[data-q-ms-text], [data-q-ms-pct]')) { await qSaveInvoicing({ milestones: qMilestones() }); return true; }
   if (el.matches('[data-q-tokens]')) { await qSaveInvoicing({ tokens: el.value }); return true; }
+  if (el.matches('[data-q-supplier-typed]')) {
+    try { await qlPost('supplier-typed', { lineId: el.dataset.qSupplierTyped, price: el.value, url: view.querySelector(`[data-q-supplier-page="${el.dataset.qSupplierTyped}"]`)?.value || null }); } catch (err) { toast(err.message); }
+    return render();
+  }
   if (el.matches('[data-q-supplier-page]')) {
     try {
       await qlPost('supplier-page', { lineId: el.dataset.qSupplierPage, url: el.value });
