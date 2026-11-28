@@ -987,6 +987,31 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/quotes/use-answer') return json(await Quotes.useAnswer(env, user, body.requestId));
     if (method === 'POST' && pathname === '/api/quotes/retry-jira') return json(await Quotes.retryJira(env, body.id));
     if (method === 'POST' && pathname === '/api/quotes/check-counts') return json(await Quotes.checkCounts(env, user, body));
+    // The customer contact, items, and building the quote in Quoter.
+    if (method === 'POST' && pathname === '/api/quotes/contact') return json(await Quotes.saveContact(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/line') return json(await Quotes.saveLine(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/line-remove') return json(await Quotes.removeLine(env, user, body));
+    if (method === 'POST' && pathname === '/api/quotes/line-move') return json(await Quotes.moveLine(env, user, body));
+    if (method === 'GET' && pathname === '/api/quotes/items') return json(await Quotes.searchItems(env, user, { q: url.searchParams.get('q'), quoteId: url.searchParams.get('quote') }));
+    if (method === 'POST' && pathname === '/api/quotes/build') {
+      const r = await Quotes.buildInQuoter(env, user, body);
+      if (r.done) await Audit.record(env, user, { area: 'Quotes', action: 'Quote built in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: '', after: r.number || r.quoterId }] });
+      return json(r);
+    }
+    if (pathname.startsWith('/api/quotes/quoter/')) {
+      const Qr = await import('./quoter.js');
+      const sub = pathname.slice('/api/quotes/quoter/'.length);
+      if (method === 'GET' && sub === 'settings') {
+        if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
+        const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;
+        return json({ settings: await Qr.settings(env), configured: Qr.configured(env), templates, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
+          items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
+          labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name) });
+      }
+      if (method === 'POST' && sub === 'settings') return json(await Qr.saveSettings(env, user, body));
+      if (method === 'POST' && sub === 'sync') return json(await Qr.syncItems(env, user));
+      if (method === 'POST' && sub === 'import') return json(await Qr.importItems(env, user, body));
+    }
   }
 
   if (pathname.startsWith('/api/jobs') || pathname.startsWith('/api/modifiers') || pathname === '/api/approvals') {

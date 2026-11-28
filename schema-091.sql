@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS quoter_items (id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT, subcategory TEXT, description TEXT, manufacturer TEXT, code TEXT, supplier TEXT, supplier_sku TEXT, pricing_type TEXT, price_gbp REAL, cost_gbp REAL, price_zar REAL, cost_zar REAL, recurring TEXT, allow_decimal INTEGER NOT NULL DEFAULT 0, taxable INTEGER NOT NULL DEFAULT 1, source TEXT, synced_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_quoter_items_name ON quoter_items(name);
+CREATE TABLE IF NOT EXISTS quote_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, quote_id INTEGER NOT NULL, grp TEXT, position REAL NOT NULL DEFAULT 0, item_id TEXT, name TEXT NOT NULL, category TEXT, description TEXT, manufacturer TEXT, part_number TEXT, supplier TEXT, supplier_sku TEXT, quantity REAL NOT NULL DEFAULT 1, unit_price REAL, unit_cost REAL, recurring INTEGER NOT NULL DEFAULT 0, taxable INTEGER NOT NULL DEFAULT 1, add_to_catalogue INTEGER NOT NULL DEFAULT 0, created_by TEXT, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_quote_lines_quote ON quote_lines(quote_id);
+ALTER TABLE quotes ADD COLUMN contact TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_id TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_number TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_built_at TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_built_by TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_error TEXT;
+ALTER TABLE quotes ADD COLUMN quoter_pending TEXT;
+ALTER TABLE quote_sections ADD COLUMN line_description TEXT;

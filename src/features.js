@@ -66,6 +66,13 @@ export const FEATURES = [
   f('quotes', 'estimates', 'Estimates you\'ve been asked for, to answer from the tile'),
   f('quotes', 'builder', 'Build a quote from what the job involves, with time per category predicted from past jobs'),
   f('quotes', 'prospects', 'Prospects: potential customers with no Jira project yet, their contacts, interests and next steps'),
+  f('quotes', 'units', 'Hours to quote turned into Units at the estimator\'s Velocity, priced per Unit (and per site day for site visits) from the Performance tile', '2026-11-28'),
+  f('quotes', 'unitstotal', 'The whole quote in Units and money as it\'s built', '2026-11-28'),
+  f('quotes', 'unitstaken', 'Similar finished jobs show the Units quoted and taken, at the Velocity of whoever logged the time', '2026-11-28'),
+  f('quotes', 'others', 'See how long other engineers would take for the same Units', '2026-11-28'),
+  f('quotes', 'items', 'Items on the quote picked from Quoter\'s item list, or new ones written in, with what Stock last paid for each part', '2026-11-28'),
+  f('quotes', 'contact', 'The customer contact on the quote, filled in from the contacts known for the customer', '2026-11-28'),
+  f('quotes', 'businesscase', 'The description is now the Business Case, ready for the quote in Quoter', '2026-11-28'),
 
   // Jobs
   f('jobs', 'list', 'Every open order with each category\'s job ELO and time logged against the estimate'),

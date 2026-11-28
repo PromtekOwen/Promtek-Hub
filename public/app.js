@@ -2347,6 +2347,7 @@ async function renderSettings(route) {
   if (route === '#/vehicles') settingsData.vehicles = await api('/api/admin/vehicles').catch(() => ({ vehicles: [] }));
   if (route === '#/pow') settingsData.ra = await api('/api/admin/ra-library').catch(() => ({ items: [] }));
   if (route === '#/quotes') settingsData.quoteConfig = await api('/api/admin/quote-config');
+  if (route === '#/quotes' && me.user.isAdmin) settingsData.quoter = await api('/api/quotes/quoter/settings').catch((err) => ({ error: err.message }));
   if (route === '#/condor') settingsData.bitbucket = await api('/api/admin/bitbucket').catch(() => ({ configured: false, last: null, week: null }));
   if (route === '#/org') settingsData.org = await api('/api/admin/org');
   if (route === '#/psc') {
@@ -2382,7 +2383,76 @@ function settingsQuotesHtml() {
       ${box('common', 'Conditions for every category', (c.common || []).join('\n'), 'One per line.')}</div>
     ${sections}
     <div class="row" style="margin-top:1rem"><button class="btn" data-qcfg-save="1">Save</button></div>
-    <div class="result" id="qcfg-result" role="status"></div>`;
+    <div class="result" id="qcfg-result" role="status"></div>
+    ${quoterSettingsHtml()}`;
+}
+
+// Quoter: the item list, and how a hub quote is built there.
+function quoterSettingsHtml() {
+  const d = settingsData.quoter;
+  if (!d) return '';
+  if (d.error) return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2><p class="bad">${esc(d.error)}</p></div>`;
+  const st = d.settings;
+  const tpl = Array.isArray(d.templates) ? d.templates : null;
+  const tplField = (k) => tpl ? `<select data-qr-template="${k}">${tpl.map((t) => `<option${t.title === st.templates[k] ? ' selected' : ''}>${esc(t.title)}</option>`).join('')}</select>`
+    : `<input data-qr-template="${k}" value="${esc(st.templates[k] || '')}">`;
+  const titles = [...new Set(Object.values(st.templates).filter(Boolean))];
+  return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2>
+    <p class="help" style="margin-top:0">${d.configured ? 'Connected to Quoter.' : 'Not connected yet: the Worker needs the secrets QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET, made by Quoter\'s Account Owner under Account &gt; API Keys.'}
+      ${d.templates?.error ? ` Couldn't read the templates: ${esc(d.templates.error)}` : ''}</p>
+    <h3>Item list</h3>
+    <p class="help">${d.items ? `${n(d.items)} items${d.itemsAt ? `, last loaded ${esc(new Date(d.itemsAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : ''}.` : 'Not loaded yet.'} The CSV export (Products, Export) also brings the rand prices.</p>
+    <div class="row">${d.configured ? '<button class="btn secondary" data-qr-sync>Read the item list from Quoter</button>' : ''}
+      <label class="btn secondary" style="cursor:pointer">Load a CSV export<input type="file" accept=".csv,text/csv" data-qr-csv hidden></label></div>
+    <h3>Templates</h3>
+    <div class="q-contact">${d.keys.map(([k, l]) => `<label>${esc(l)}${tplField(k)}</label>`).join('')}</div>
+    <h3>Labour on the quote</h3>
+    <p class="help">The Quoter item each category's labour goes onto the quote as, and what its quantity counts. The price always comes from the Performance tile. A sprint is ${st.sprintUnits} Units.</p>
+    <datalist id="qr-labour-items">${(d.labourItems || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="q-contact">${['software', 'hardware', 'engineering', 'condor'].map((k) => `<label>${qDisc(k)} item<input list="qr-labour-items" data-qr-labour="${k}" value="${esc(st.labour[k].item)}"></label>
+      <label>${qDisc(k)} counted in<select data-qr-per="${k}">${Object.entries(d.per).map(([v, l]) => `<option value="${v}"${st.labour[k].per === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`).join('')}
+      <label>Units in a sprint<input type="number" min="1" step="any" data-qr-sprint value="${st.sprintUnits}"></label></div>
+    <h3>Business Case</h3>
+    <p class="help">Paste each template's Business Case as it is in Quoter, including the line <code>${esc(d.marker)}</code>. The quote's Business Case from the hub goes in its place, and the rest is kept.</p>
+    ${titles.map((t) => `<label>${esc(t)}<textarea rows="6" data-qr-case="${esc(t)}">${esc(st.businessCase[t] || '')}</textarea></label>`).join('')}
+    <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Show Build Quote on quotes</label>
+    <div class="row" style="margin-top:1rem"><button class="btn" data-qr-save>Save</button></div>
+    <div class="result" id="qr-result" role="status"></div></div>`;
+}
+
+async function quoterSettingsClick(event) {
+  const t = (sel) => event.target.closest(sel);
+  const out = document.getElementById('qr-result');
+  if (t('[data-qr-sync]')) {
+    try { const r = await api('/api/quotes/quoter/sync', { method: 'POST', body: '{}' }); toast(`${n(r.items)} items read`); settingsData.quoter = await api('/api/quotes/quoter/settings'); return render(); }
+    catch (err) { if (out) out.textContent = err.message; }
+    return true;
+  }
+  if (t('[data-qr-save]')) {
+    const v = (sel) => [...view.querySelectorAll(sel)];
+    const body = {
+      enabled: view.querySelector('[data-qr-enabled]')?.checked || false,
+      templates: Object.fromEntries(v('[data-qr-template]').map((el) => [el.dataset.qrTemplate, el.value])),
+      labour: Object.fromEntries(v('[data-qr-labour]').map((el) => [el.dataset.qrLabour, { item: el.value, per: view.querySelector(`[data-qr-per="${el.dataset.qrLabour}"]`).value }])),
+      sprintUnits: Number(view.querySelector('[data-qr-sprint]')?.value) || 5,
+      businessCase: Object.fromEntries(v('[data-qr-case]').map((el) => [el.dataset.qrCase, el.value])),
+    };
+    try { await api('/api/quotes/quoter/settings', { method: 'POST', body: JSON.stringify(body) }); settingsData.quoter = await api('/api/quotes/quoter/settings'); toast('Saved'); return render(); }
+    catch (err) { if (out) out.textContent = err.message; }
+    return true;
+  }
+  return false;
+}
+
+async function quoterCsvChange(event) {
+  const el = event.target;
+  if (!el.matches?.('[data-qr-csv]') || !el.files?.[0]) return false;
+  const out = document.getElementById('qr-result');
+  try {
+    const r = await api('/api/quotes/quoter/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text() }) });
+    toast(`${n(r.items)} items loaded`); settingsData.quoter = await api('/api/quotes/quoter/settings'); render();
+  } catch (err) { if (out) out.textContent = err.message; }
+  return true;
 }
 
 async function saveQuoteSettings(button) {
@@ -6977,6 +7047,26 @@ const NOVELTY_OPTS = [['exact', 'Done this exact thing'], ['similar', 'Done some
 const SPEC_OPTS = [['clear', 'Clear'], ['partly', 'Partly clear'], ['vague', 'Vague']];
 const qDisc = (d) => DISCIPLINE_NAMES[d] || d;
 const qHours = (h) => (h == null ? '—' : `${n(Math.round(h * 10) / 10)}h`);
+const qUnits = (u) => (u == null ? '—' : `${(Math.round(u * 10) / 10).toLocaleString('en-GB')} Units`);
+const qMoney = (v, sym) => (v == null ? '—' : `${sym || '£'}${Math.round(v).toLocaleString('en-GB')}`);
+// The hours to quote as Units, and their price, under the hours box.
+function qUnitsHtml(s) {
+  const u = s.help?.units;
+  if (!u || s.quoted_hours == null) return u ? `<p class="help" style="padding:.3rem 0 0">Hours are turned into Units at the Velocity of whoever gave them${u.velocityKnown ? '' : ' (1, the average, until their pay is in Performance)'}.</p>` : '';
+  const who = s.estimator ? `${esc(s.estimator)}'s` : 'the estimator\'s';
+  return `<div class="q-units"><strong>${qUnits(u.quoted)}</strong>${u.velocity != null ? ` <span class="muted">at ${who} Velocity of ${(Math.round(u.velocity * 100) / 100).toLocaleString('en-GB')}</span>` : ` <span class="muted">at ${who} Velocity</span>`}
+      ${u.price != null ? `<br>${qMoney(u.price, u.symbol)} <span class="muted">at ${qMoney(u.pricePerUnit, u.symbol)} a Unit</span>` : '<br><span class="muted">No price per Unit yet: it comes from the Performance tile once pay is entered.</span>'}
+      ${u.siteDays != null ? `<br>${(Math.round(u.siteDays * 10) / 10).toLocaleString('en-GB')} site days${u.sitePrice != null ? `, ${qMoney(u.sitePrice, u.symbol)} at ${qMoney(u.pricePerSiteDay, u.symbol)} a day` : ''}` : ''}</div>
+    ${qOthersHtml(s)}`;
+}
+// Someone else's hours for the same Units, for picking who should do the work.
+function qOthersHtml(s) {
+  const u = s.help?.units;
+  if (!u?.others?.length) return '';
+  return `<label class="q-others">How long would someone else take for these Units?
+      <select data-q-other="${s.discipline}"><option value="">Choose someone</option>${u.others.map((o) => `<option value="${(Math.round(o.hours * 10) / 10)}">${esc(o.name)}</option>`).join('')}</select></label>
+    <p class="help q-other-out" id="q-other-${s.discipline}" style="padding:.25rem 0 0"></p>`;
+}
 
 function qSeg(name, options, value, d) {
   return `<span class="segment stack">${options.map(([k, l]) =>
@@ -6993,12 +7083,14 @@ function qHelpHtml(s) {
     : `The learned estimate starts once ${h.modelNeeds} more quoted ${qDisc(s.discipline).toLowerCase()} jobs have finished.`);
   const refs = (h.references || []).map((r) => `<li>
       <span class="title"><a href="${esc(me.jiraBaseUrl)}/browse/${esc(r.key)}" target="_blank" rel="noopener">${esc(r.key)}</a> ${esc(r.customer || '')}</span>
-      <span class="sub">${r.estimateHours ? `${qHours(r.estimateHours)} estimated, ` : ''}${qHours(r.actualHours)} taken${r.learnedElo ? `, job ELO ${n(Math.round(r.learnedElo))}` : ''}. Finished ${shortDate(r.doneDate)}.</span>
+      <span class="sub">${r.unitsTaken != null
+        ? `${r.unitsQuoted != null ? `${qUnits(r.unitsQuoted)} quoted (${qHours(r.estimateHours)}), ` : ''}${qUnits(r.unitsTaken)} taken (${qHours(r.actualHours)}${r.people ? ` by ${r.people} ${r.people === 1 ? 'person' : 'people'}` : ''})`
+        : `${r.estimateHours ? `${qHours(r.estimateHours)} estimated, ` : ''}${qHours(r.actualHours)} taken`}${r.learnedElo ? `, job ELO ${n(Math.round(r.learnedElo))}` : ''}. Finished ${shortDate(r.doneDate)}.</span>
       ${quoteData?.canEdit ? `<span class="row ref-compare">${['easier', 'same', 'harder'].map((c) =>
         `<button class="chip${s.reference_id === r.id && s.reference_compare === c ? ' on' : ''}" data-q-ref="${esc(r.id)}" data-q-disc="${s.discipline}" data-value="${c}">${{ easier: 'Easier than this', same: 'About the same', harder: 'Harder than this' }[c]}</button>`).join('')}</span>` : ''}
     </li>`).join('');
   return `<div class="q-suggest">
-      <div class="q-figures"><div><span>Suggested</span><strong>${qHours(h.suggestedHours)}</strong></div>
+      <div class="q-figures"><div><span>Suggested</span><strong>${qHours(h.suggestedHours)}</strong>${h.units?.suggested != null ? `<small class="muted">${qUnits(h.units.suggested)}</small>` : ''}</div>
         <div><span>Job ELO</span><strong>${h.jobElo ? n(Math.round(h.jobElo)) : '—'}</strong></div></div>
       <p class="help" style="padding:.4rem 0 0">${lines.join(' ')}</p></div>
     <h3>Similar finished jobs</h3>
@@ -7042,6 +7134,9 @@ function qSectionHtml(s, data) {
           ${data.canEdit ? `<label style="margin-top:1rem">Hours to quote
             <input type="number" min="0" step="0.5" inputmode="decimal" data-q-field="quoted_hours" data-q-disc="${s.discipline}" value="${esc(s.quoted_hours ?? '')}"
               placeholder="${s.help?.suggestedHours ? Math.round(s.help.suggestedHours * 10) / 10 : ''}"${data.quote.epic_key ? ' disabled' : ''}></label>` : ''}
+          <div id="q-units-${s.discipline}">${qUnitsHtml(s)}</div>
+          ${data.canEdit || s.line_description ? `<label style="margin-top:.75rem">Description on the quote
+            <textarea rows="3" data-q-text="line_description" data-q-disc="${s.discipline}" placeholder="What this ${qDisc(s.discipline).toLowerCase()} work covers, as the customer will read it"${data.canEdit ? '' : ' disabled'}>${esc(s.line_description || '')}</textarea></label>` : ''}
           ${askHtml}</div></div>
       <div class="result" id="q-result-${s.discipline}" role="status"></div></section>`;
 }
@@ -7075,22 +7170,205 @@ async function quoteHtml() {
       ${teamRow}${linkRow}
       ${q.jira_error && !q.quote_key ? `<p class="help">${esc(q.jira_error)}. Everything here is saved; it goes to Jira when it can.</p>` : ''}
       ${q.handoff_error ? `<p class="help">The order's figures are waiting to go into Jira: ${esc(q.handoff_error)}</p>` : ''}
-      ${actions}<div class="result" id="q-status-result" role="status"></div></div>
+      <div id="q-totals">${qTotalsHtml()}</div>
+      ${quoteData.locked ? `<div class="q-locked"><strong>${esc(quoteData.lockedMessage)}</strong>${quoteData.quoter?.built ? ` Built in Quoter${quoteData.quoter.number ? ` as quote ${esc(quoteData.quoter.number)}` : ''}. Set its quote number to <strong>${esc(q.quote_key || '')}</strong> in Quoter if it isn't already.` : quoteData.quoter?.pending ? ' Still going into Quoter. <button class="linklike" data-ql-build>Carry on</button>' : ''}</div>` : ''}
+      ${quoteData.quoter?.error ? `<p class="help bad">Quoter: ${esc(quoteData.quoter.error)}</p>` : ''}
+      ${actions}${qBuildHtml()}<div class="result" id="q-status-result" role="status"></div></div>
     ${quoteDescriptionHtml(q)}
+    ${qContactHtml()}
+    ${qItemsHtml()}
     ${quoteData.sections.map((s) => qSectionHtml(s, quoteData)).join('')}
     <div class="row"><button class="btn secondary" data-q-back="1">Back to quotes</button></div>`;
+}
+
+// The whole quote in Units and money, from each category's hours to quote.
+function qTotalsHtml() {
+  const parts = (quoteData?.sections || []).map((s) => ({ s, u: s.help?.units })).filter((x) => x.u && x.s.quoted_hours != null);
+  if (!parts.length) return '';
+  const units = parts.reduce((t, x) => t + (x.u.quoted || 0), 0);
+  const price = parts.reduce((t, x) => t + (x.u.sitePrice ?? x.u.price ?? 0), 0);
+  const missing = parts.some((x) => (x.u.sitePrice ?? x.u.price) == null);
+  return `<p class="q-total"><span class="muted">Quoted so far</span> <strong>${qUnits(units)}</strong>${price ? `, <strong>${qMoney(price, parts[0].u.symbol)}</strong>` : ''}
+    <span class="muted">${parts.map((x) => `${qDisc(x.s.discipline)} ${qUnits(x.u.quoted)}`).join(' · ')}${missing ? '. Some categories have no price yet' : ''}. Labour only; the items are added below.</span></p>`;
+}
+function qTotalsRefresh() { const host = document.getElementById('q-totals'); if (host) host.innerHTML = qTotalsHtml(); }
+
+// ---------- Quotes: contact, items and Quoter ----------
+
+const Q_GROUPS = { invoicing: 'Invoicing terms', software: 'Software', hardware: 'Hardware', engineering: 'Site visit', condor: 'Condor', general: 'Everything else' };
+const qlMoney = (v) => (v == null ? '—' : `${quoteData?.symbol || '£'}${Number(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+let qlAdding = null; // a new item being written
+let qlTimer = null;
+
+function qBuildHtml() {
+  const qr = quoteData.quoter;
+  if (!qr?.enabled || quoteData.locked || !quoteData.canEdit || quoteData.quote.epic_key) return '';
+  return `<div class="q-build"><button class="btn" data-ql-build>Build Quote</button>
+    <span class="help">Makes a draft in Quoter${qr.template ? ` from the ${esc(qr.template)}` : ''}, with the contact, Business Case, labour and items. After that, it's edited in Quoter.</span></div>`;
+}
+
+function qContactHtml() {
+  const q = quoteData.quote;
+  const c = q.contact || {};
+  const editable = quoteData.canEdit && !q.epic_key;
+  if (!editable && !c.email) return '';
+  const f = (k, label, type = 'text', wide = false) => `<label${wide ? ' class="wide"' : ''}>${label}<input type="${type}" data-ql-contact="${k}" value="${esc(c[k] || (k === 'organization' ? q.customer || '' : ''))}"${editable ? '' : ' disabled'}></label>`;
+  const known = quoteData.contacts || [];
+  return `<div class="card"><h2 style="margin-top:0">Customer contact</h2>
+    ${editable && known.length ? `<label>Someone we know<select data-ql-known><option value="">Choose to fill in their details</option>${known.map((k, i) => `<option value="${i}">${esc(`${k.firstName} ${k.lastName}`.trim())}, ${esc(k.email)} (${esc(k.from)})</option>`).join('')}</select></label>` : ''}
+    <div class="q-contact">${f('firstName', 'First name')}${f('lastName', 'Last name')}${f('email', 'Email', 'email')}${f('phone', 'Phone', 'tel')}${f('title', 'Job title')}${f('organization', 'Organisation')}
+      ${f('address', 'Address', 'text', true)}${f('city', 'Town or city')}${f('postcode', 'Postcode')}${f('country', 'Country code (GB, ZA)')}</div>
+    ${editable ? '<div class="row"><button class="btn secondary" data-ql-contact-save>Save contact</button></div><div class="result" id="ql-contact-result" role="status"></div>' : ''}</div>`;
+}
+
+function qlRow(l, editable) {
+  const total = l.unit_price != null ? l.unit_price * (l.quantity || 0) : null;
+  const bought = l.bought && l.unit_cost != null ? (() => { const d = l.bought.cost - l.unit_cost; const pc = l.unit_cost ? Math.round((d / l.unit_cost) * 100) : null;
+    return `<small class="${Math.abs(d) > 0.005 ? (d > 0 ? 'bad' : 'good') : 'muted'}" style="display:block" title="What Stock last paid">Last bought at £${l.bought.cost.toFixed(2)}${l.bought.supplier ? ` from ${esc(l.bought.supplier)}` : ''}${pc ? ` (${pc > 0 ? '+' : ''}${pc}% on Quoter's cost)` : ''}</small>`; })() : '';
+  const groups = Object.keys(Q_GROUPS);
+  return `<tr data-ql-line="${l.id}">
+    <td><strong>${esc(l.name)}</strong>${l.add_to_catalogue ? ' <span class="chip on" style="font-size:.7rem">New to Quoter</span>' : ''}<small class="muted" style="display:block">${esc([l.category, l.part_number, l.supplier].filter(Boolean).join(' · '))}</small>
+      ${editable ? `<textarea rows="1" data-ql-field="description" placeholder="Description on the quote">${esc(l.description || '')}</textarea>` : l.description ? `<small style="display:block" class="pre-wrap">${esc(l.description)}</small>` : ''}</td>
+    <td><input type="number" step="any" min="0" data-ql-field="quantity" value="${l.quantity ?? 1}"${editable ? '' : ' disabled'} aria-label="Quantity"></td>
+    <td><input type="number" step="any" data-ql-field="unitPrice" value="${l.unit_price ?? ''}"${editable ? '' : ' disabled'} aria-label="Unit price">
+      <small class="muted" style="display:block">Cost ${l.unit_cost != null ? qlMoney(l.unit_cost) : '—'}</small>${bought}</td>
+    <td class="num">${qlMoney(total)}${l.recurring ? '<small class="muted" style="display:block">monthly</small>' : ''}</td>
+    ${editable ? `<td class="q-line-acts"><select data-ql-field="group" aria-label="Section">${groups.map((g) => `<option value="${g}"${(l.grp || 'general') === g ? ' selected' : ''}>${esc(Q_GROUPS[g] || g)}</option>`).join('')}</select>
+      <span><button class="chip-btn" data-ql-move="up" title="Up">↑</button><button class="chip-btn" data-ql-move="down" title="Down">↓</button><button class="chip-btn" data-ql-remove title="Remove">✕</button></span></td>` : ''}
+  </tr>`;
+}
+
+function qItemsHtml() {
+  const q = quoteData.quote;
+  const editable = quoteData.canEdit && !q.epic_key;
+  const lines = quoteData.lines || [];
+  if (!editable && !lines.length) return '';
+  const groups = Object.keys(Q_GROUPS);
+  const labourOf = (g) => { const s = quoteData.sections.find((x) => x.discipline === g); const u = s?.help?.units;
+    return u && s.quoted_hours != null ? `<tr class="q-labour"><td><strong>Labour</strong><small class="muted" style="display:block">From the hours to quote</small></td><td>${qUnits(u.quoted)}</td><td></td><td class="num">${qlMoney(u.sitePrice ?? u.price)}</td>${editable ? '<td></td>' : ''}</tr>` : ''; };
+  const body = groups.map((g) => {
+    const rows = lines.filter((l) => (l.grp || 'general') === g);
+    const lab = labourOf(g);
+    if (!rows.length && !lab) return '';
+    return `<tbody><tr class="q-grp"><th colspan="${editable ? 5 : 4}">${esc(Q_GROUPS[g] || g)}</th></tr>${lab}${rows.map((l) => qlRow(l, editable)).join('')}</tbody>`;
+  }).join('');
+  const itemsTotal = lines.reduce((t, l) => t + (l.recurring ? 0 : (l.unit_price || 0) * (l.quantity || 0)), 0);
+  const labourTotal = quoteData.sections.reduce((t, s) => t + (s.quoted_hours != null ? (s.help?.units?.sitePrice ?? s.help?.units?.price ?? 0) : 0), 0);
+  const monthly = lines.reduce((t, l) => t + (l.recurring ? (l.unit_price || 0) * (l.quantity || 0) : 0), 0);
+  const cats = quoteData.itemCategories || [];
+  const a = qlAdding;
+  return `<div class="card"><h2 style="margin-top:0">Items on the quote</h2>
+    <p class="help" style="margin-top:0">Hardware, licences, invoicing terms and anything else from Quoter's item list. Labour comes from each category's hours to quote.${quoteData.itemCount ? '' : ' The item list hasn\'t been loaded yet: an admin can load it in the quote settings.'}</p>
+    ${body ? `<div class="table-wrap"><table class="q-lines"><thead><tr><th>Item</th><th>Qty</th><th>Each</th><th class="num">Total</th>${editable ? '<th></th>' : ''}</tr></thead>${body}</table></div>` : ''}
+    <p class="q-total" style="margin-top:.75rem"><span class="muted">Quote total</span> <strong>${qlMoney(itemsTotal + labourTotal)}</strong>${monthly ? `, plus <strong>${qlMoney(monthly)}</strong> a month` : ''}
+      <span class="muted">Labour ${qlMoney(labourTotal)} · items ${qlMoney(itemsTotal)}. Before VAT.</span></p>
+    ${editable ? `<label style="margin-top:1rem">Add an item<input id="ql-search" type="search" placeholder="Search Quoter's items by name, part number or supplier code" autocomplete="off"></label>
+      <div id="ql-results" class="ql-results"></div>
+      ${a ? `<div class="q-new-item"><h3>New item</h3><div class="q-contact">
+        <label class="wide">Name<input data-ql-new="name" value="${esc(a.name || '')}"></label>
+        <label>Category<input data-ql-new="category" list="ql-cats" value="${esc(a.category || 'Hardware')}"></label><datalist id="ql-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
+        <label>Manufacturer<input data-ql-new="manufacturer" value="${esc(a.manufacturer || '')}"></label>
+        <label>Part number<input data-ql-new="partNumber" value="${esc(a.partNumber || '')}"></label>
+        <label>Supplier<input data-ql-new="supplier" value="${esc(a.supplier || '')}"></label>
+        <label>Supplier code<input data-ql-new="supplierSku" value="${esc(a.supplierSku || '')}"></label>
+        <label>Quantity<input type="number" step="any" min="0" data-ql-new="quantity" value="${esc(a.quantity ?? 1)}"></label>
+        <label>Cost each (${quoteData.symbol})<input type="number" step="any" min="0" data-ql-new="unitCost" value="${esc(a.unitCost ?? '')}"></label>
+        <label>Price each (${quoteData.symbol})<input type="number" step="any" data-ql-new="unitPrice" value="${esc(a.unitPrice ?? '')}"></label>
+        <label class="wide">Description<textarea rows="2" data-ql-new="description">${esc(a.description || '')}</textarea></label></div>
+        <label class="q-check"><input type="checkbox" data-ql-new="addToCatalogue"${a.addToCatalogue !== false ? ' checked' : ''}> Add it to Quoter's item list too${quoteData.country === 'sa' ? ' (from UK quotes only, as the list keeps pound prices)' : ''}</label>
+        <div class="row"><button class="btn" data-ql-new-save>Add to the quote</button><button class="btn secondary" data-ql-new-cancel>Cancel</button></div></div>`
+        : '<div class="row" style="margin-top:.5rem"><button class="btn secondary" data-ql-new-open>Add something not in the list</button></div>'}
+      <div class="result" id="ql-result" role="status"></div>` : ''}
+  </div>`;
+}
+
+function qlSearch(text) {
+  clearTimeout(qlTimer);
+  const host = document.getElementById('ql-results');
+  if (!host) return;
+  if (text.trim().length < 2) { host.innerHTML = ''; return; }
+  qlTimer = setTimeout(async () => {
+    try {
+      const r = await api(`/api/quotes/items?quote=${quoteData.quote.id}&q=${encodeURIComponent(text.trim())}`);
+      host.innerHTML = r.items.length ? `<ul class="list plain">${r.items.map((i) => `<li><button class="linklike" data-ql-add="${esc(i.id)}"><strong>${esc(i.name)}</strong></button>
+        <small class="muted" style="display:block">${esc([i.category, i.code, i.supplier].filter(Boolean).join(' · '))}. ${i.price != null ? `${qlMoney(i.price)} each` : 'No price'}${i.cost != null ? `, cost ${qlMoney(i.cost)}` : ''}${i.recurring ? ', monthly' : ''}
+        ${i.bought ? `. <span class="${i.cost != null && i.bought.cost > i.cost ? 'bad' : ''}">Stock last paid £${i.bought.cost.toFixed(2)}</span>` : ''}</small></li>`).join('')}</ul>`
+        : `<p class="muted">Nothing matches. <button class="linklike" data-ql-new-open>Add it as a new item</button></p>`;
+    } catch (err) { host.textContent = err.message; }
+  }, 250);
+}
+
+async function qlPost(path, body) {
+  return api(`/api/quotes/${path}`, { method: 'POST', body: JSON.stringify({ quoteId: quoteData.quote.id, ...body }) });
+}
+
+async function qlClick(event, t) {
+  const add = t('[data-ql-add]');
+  if (add) { try { await qlPost('line', { itemId: add.dataset.qlAdd }); toast('Added'); return render(); } catch (err) { toast(err.message); } return true; }
+  if (t('[data-ql-new-open]')) { qlAdding = { name: document.getElementById('ql-search')?.value || '', quantity: 1, category: 'Hardware' }; return render(); }
+  if (t('[data-ql-new-cancel]')) { qlAdding = null; return render(); }
+  if (t('[data-ql-new-save]')) {
+    const v = {};
+    view.querySelectorAll('[data-ql-new]').forEach((el) => { v[el.dataset.qlNew] = el.type === 'checkbox' ? el.checked : el.value; });
+    try { await qlPost('line', v); qlAdding = null; toast('Added'); return render(); } catch (err) { document.getElementById('ql-result').textContent = err.message; }
+    return true;
+  }
+  const row = t('[data-ql-line]');
+  if (row && t('[data-ql-remove]')) { try { await qlPost('line-remove', { id: row.dataset.qlLine }); return render(); } catch (err) { toast(err.message); } return true; }
+  const mv = t('[data-ql-move]');
+  if (row && mv) { try { await qlPost('line-move', { id: row.dataset.qlLine, dir: mv.dataset.qlMove }); return render(); } catch (err) { toast(err.message); } return true; }
+  if (t('[data-ql-contact-save]')) {
+    const contact = {};
+    view.querySelectorAll('[data-ql-contact]').forEach((el) => { contact[el.dataset.qlContact] = el.value; });
+    const out = document.getElementById('ql-contact-result');
+    try { const r = await api('/api/quotes/contact', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id, contact }) }); quoteData.quote.contact = r.contact; out.textContent = 'Saved.'; }
+    catch (err) { out.textContent = err.message; }
+    return true;
+  }
+  const build = t('[data-ql-build]');
+  if (build) {
+    if (!quoteData.quoter?.pending && !confirm('Build this quote in Quoter? After that it can only be changed in Quoter.')) return true;
+    build.disabled = true;
+    try {
+      let r = await api('/api/quotes/build', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id }) });
+      // A big quote goes in over a few calls.
+      for (let i = 0; i < 20 && !r.done; i++) {
+        toast(`In Quoter so far: ${r.progress?.done || 0} of ${r.progress?.of || '?'} lines`);
+        r = await api('/api/quotes/build', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id }) });
+      }
+      toast(r.done ? `Built in Quoter${r.number ? ` as ${r.number}` : ''}` : 'Still going: open the quote again to carry on');
+    } catch (err) { toast(err.message); }
+    return render();
+  }
+  return false;
+}
+
+// Quantities, prices, descriptions and sections save as they're changed; the known-contact list fills the form.
+async function qlChange(event) {
+  const el = event.target;
+  if (el.matches('[data-ql-known]')) {
+    const k = quoteData.contacts?.[Number(el.value)];
+    if (!k) return true;
+    view.querySelectorAll('[data-ql-contact]').forEach((f) => { if (k[f.dataset.qlContact] != null) f.value = k[f.dataset.qlContact]; });
+    return true;
+  }
+  const row = el.closest('[data-ql-line]');
+  if (!row || !el.dataset.qlField) return false;
+  try { await qlPost('line', { id: row.dataset.qlLine, [el.dataset.qlField]: el.value }); } catch (err) { toast(err.message); }
+  if (el.dataset.qlField !== 'description') return render();
+  return true;
 }
 
 function quoteDescriptionHtml(q) {
   const editable = quoteData.canEdit && !q.epic_key;
   const waiting = q.description_synced === 0 ? '<p class="help">Saved here; Jira will be updated shortly.</p>' : '';
-  if (!editable) {
-    return q.description ? `<div class="card"><h3 style="margin-top:0">Description</h3><p class="pre-wrap" style="margin:0">${esc(q.description)}</p></div>` : '';
+  if (!editable || quoteData.locked) {
+    return q.description ? `<div class="card"><h3 style="margin-top:0">Business Case</h3><p class="pre-wrap" style="margin:0">${esc(q.description)}</p></div>` : '';
   }
-  return `<div class="card"><label style="margin:0">Description
-      <textarea rows="6" data-q-description placeholder="What the customer wants, where, any deadlines, and anything the engineers should know">${esc(q.description || '')}</textarea></label>
-    <p class="help">This is the description on the Quote in Jira. When the quote is ready to send, the estimates are added underneath it there.</p>${waiting}
-    <div class="row"><button class="btn secondary" data-q-description-save>Save description</button></div>
+  return `<div class="card"><label style="margin:0">Business Case
+      <textarea rows="10" data-q-description placeholder="What the customer wants and why, the extent of supply, what's not included, customer responsibilities, commissioning, lead time and payment terms">${esc(q.description || '')}</textarea></label>
+    <p class="help">This is the description on the Quote in Jira, and the Business Case on the quote in Quoter, under the template's opening paragraph. A blank line starts a new paragraph. When the quote is ready to send, the estimates are added underneath it in Jira.</p>${waiting}
+    <div class="row"><button class="btn secondary" data-q-description-save>Save Business Case</button></div>
     <div class="result" id="q-description-result" role="status"></div></div>`;
 }
 
@@ -7422,6 +7700,9 @@ function qQueueSave(d) {
       if (host) host.innerHTML = qHelpHtml(s);
       const quoted = view.querySelector(`[data-q-field="quoted_hours"][data-q-disc="${d}"]`);
       if (quoted && r.help.suggestedHours) quoted.placeholder = Math.round(r.help.suggestedHours * 10) / 10;
+      const unitsHost = document.getElementById(`q-units-${d}`);
+      if (unitsHost) unitsHost.innerHTML = qUnitsHtml(s);
+      qTotalsRefresh();
       const out = document.getElementById(`q-result-${d}`);
       if (out) out.textContent = '';
     } catch (err) {
@@ -7433,6 +7714,7 @@ function qQueueSave(d) {
 
 async function quotesClick(event) {
   const t = (sel) => event.target.closest(sel);
+  if (await qlClick(event, t)) return true;
   if (await prospectsClick(t)) return true;
   if (t('[data-q-scope]')) { quotesScope = t('[data-q-scope]').dataset.qScope; return render(); }
   if (t('[data-q-new-open]')) { quotesView = { kind: 'new' }; quoteNew = null; return render(); }
@@ -7713,6 +7995,15 @@ function nmChange(event) {
 
 // A new potential customer's quote put into the project they now have.
 async function quotesChange(event) {
+  if (quoteData && await qlChange(event)) return true;
+  const other = event.target.closest('[data-q-other]');
+  if (other) {
+    const out = document.getElementById(`q-other-${other.dataset.qOther}`);
+    const s = qSectionOf(other.dataset.qOther);
+    const name = other.selectedOptions[0]?.textContent || '';
+    if (out) out.textContent = other.value ? `${name} would take about ${n(Number(other.value))} hours for the ${s?.help?.units?.othersFrom === 'quoted' ? 'Units quoted' : 'suggested Units'}.` : '';
+    return true;
+  }
   const sel = event.target.closest('[data-q-link-project]');
   if (!sel || !sel.value) return false;
   sel.disabled = true;
@@ -7726,6 +8017,7 @@ async function quotesChange(event) {
 
 function quotesInput(event) {
   const el = event.target;
+  if (el.id === 'ql-search') { qlSearch(el.value); return true; }
   if (el.id === 'pros-search') {
     prosQuery = el.value;
     const q = prosQuery.trim().toLowerCase();
@@ -7758,6 +8050,7 @@ function quotesInput(event) {
   if (!s) return false;
   if (el.dataset.qCount) { s.counts = { ...(s.counts || {}), [el.dataset.qCount]: el.value === '' ? '' : Number(el.value) }; }
   else if (el.dataset.qField) { s[el.dataset.qField] = el.value === '' ? null : Number(el.value); }
+  else if (el.dataset.qText) { s[el.dataset.qText] = el.value; }
   else return false;
   qQueueSave(d); return true;
 }
@@ -13933,6 +14226,7 @@ async function pscNewClick(t) {
 // Pictures: chosen, dropped on the form, or pasted.
 view.addEventListener('change', (e) => { if (notifyOpen) notifyChange(e); });
 // Moving an IMS item, from its page or the list: made to every copy.
+view.addEventListener('change', (e) => { if (settingsOpen === '#/quotes') quoterCsvChange(e); });
 view.addEventListener('change', async (e) => {
   const el = e.target.closest?.('[data-ims-move]');
   if (!el || !el.value) return;
@@ -17027,6 +17321,7 @@ view.addEventListener('click', async (event) => {
     return;
   }
   if (event.target.closest('[data-qcfg-save]')) return saveQuoteSettings(event.target.closest('[data-qcfg-save]'));
+  if (settingsOpen === '#/quotes' && await quoterSettingsClick(event)) return;
   if (settingsOpen === '#/org' && await orgSettingsClick(event)) return;
   if (settingsOpen === '#/contracts' && await contractsSettingsClick(event)) return;
   if (settingsOpen === '#/psc' && await pscSettingsClick(event)) return;

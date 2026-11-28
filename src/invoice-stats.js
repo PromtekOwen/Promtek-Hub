@@ -188,7 +188,7 @@ async function itemsAndHistory(env, ids) {
 }
 
 // Every invoice in the region, on orders and service contracts, with the dates that matter.
-async function invoiceRecords(env, region, today, terms) {
+export async function invoiceRecords(env, region, today, terms) {
   const { results: orders } = await env.DB.prepare('SELECT * FROM wip_orders WHERE region = ? AND customer_item = 0 AND entity IS NOT NULL').bind(region).all();
   const contracts = await contractsIn(env, region);
   const { over, seed } = await overridesAndSeeds(env, [...orders.map((o) => o.issue_key), ...contracts.map((c) => c.issue_key)]);

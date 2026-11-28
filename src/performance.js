@@ -36,14 +36,14 @@ const GBP_VALUES = { 'cash-100': 100, 'cash-500': 500, 'home-office': 750, 'pay-
 // How each measure is scored: a straight line from "bad" (0) to "good" (100).
 export const KPIS = {
   utilisation: { name: 'Utilisation', format: 'pct', bad: 0.5, good: 0.85, about: 'Billable hours logged ÷ billable hours available' },
-  realisation: { name: 'Realisation', format: 'pct', bad: 0.6, good: 1, about: 'Revenue earned ÷ (Units delivered × quote price per Unit)' },
+  realisation: { name: 'Realisation', format: 'pct', bad: 0.6, good: 1, about: 'Revenue invoiced ÷ (Units delivered × quote price per Unit)' },
   quoteAccuracy: { name: 'Quote accuracy', format: 'pct', bad: 0.3, good: 0.8, about: 'Finished categories that came in within 20% of their estimate' },
   grossMargin: { name: 'Gross margin', format: 'pct', bad: 0.1, good: 0.5, about: '(Revenue − direct costs − the department\'s people) ÷ revenue' },
   costRecovery: { name: 'Cost recovery', format: 'x', bad: 0.8, good: 1.2, about: 'Revenue ÷ full cost, including its share of Sales, Operations and the rewards fund' },
   winRate: { name: 'Win rate', format: 'pct', bad: 0.15, good: 0.45, about: 'Quotes won ÷ quotes decided, over the last 12 months' },
   orderCover: { name: 'Order book cover', format: 'months', bad: 1, good: 6, about: 'Work won but not yet done ÷ average monthly revenue' },
   revenueVsTarget: { name: 'Revenue against target', format: 'pct', bad: 0.6, good: 1, about: 'Revenue earned ÷ the revenue target for the same months' },
-  debtorDays: { name: 'Debtor days', format: 'days', bad: 75, good: 30, about: 'Invoiced and not yet paid ÷ average daily invoicing' },
+  debtorDays: { name: 'Debtor days', format: 'days', bad: 75, good: 30, about: 'Invoiced and not yet paid ÷ invoicing over the last 90 days, × 90' },
   labourCost: { name: 'Labour cost', format: 'pct', bad: 0.8, good: 0.5, about: 'Cost of all staff ÷ revenue' },
   overheadShare: { name: 'Overheads', format: 'pct', bad: 0.35, good: 0.12, about: 'Sales, Operations and shared expenses ÷ revenue' },
   unitsVsPlan: { name: 'Units against plan', format: 'pct', bad: 0.6, good: 1, about: 'Units delivered ÷ the Units planned for the same months' },
@@ -156,6 +156,7 @@ function cleanSettings(body, country) {
 
 export async function saveSettings(env, viewer, body) {
   mustSee(viewer);
+  forgetPrices();
   const country = countryArg(body.country);
   const before = await loadSettings(env, country);
   const data = cleanSettings(body.settings || {}, country);
@@ -441,27 +442,47 @@ function billableProject(project, regions, dept) {
   return regions ? regions.has(project) : true;
 }
 
+// Revenue is what's been invoiced: each invoice on a customer order or service contract, in the
+// month it was sent, by the order's division. The WIP still gives the order book.
 async function revenueByMonth(env, country) {
   let rows = [];
   try { rows = (await historyRows(env, country)).rows; } catch { rows = []; }
   const { results: manual } = await env.DB.prepare('SELECT * FROM perf_revenue WHERE country = ? ORDER BY month').bind(country).all();
   const months = new Map();
-  for (const r of rows) {
-    months.set(r.month, {
-      month: r.month, projecting: r.projectsValue ?? null, service: r.serviceValue ?? null, condor: null,
-      invoiced: r.endInvoiced != null && r.startInvoiced != null ? r.endInvoiced - r.startInvoiced : null,
-      awaiting: r.endAwaiting ?? null, orderBook: r.orderBook ?? null, wipValue: r.wipValue ?? null, fromWip: true,
-    });
+  const cell = (mo) => {
+    if (!months.has(mo)) months.set(mo, { month: mo, projecting: null, service: null, condor: null, invoiced: null, awaiting: null, orderBook: null, wipValue: null });
+    return months.get(mo);
+  };
+  for (const r of rows) Object.assign(cell(r.month), { orderBook: r.orderBook ?? null, wipValue: r.wipValue ?? null });
+  let invoices = [];
+  const today = londonDate();
+  try {
+    const IS = await import('./invoice-stats.js');
+    const W = await import('./wip.js');
+    invoices = (await IS.invoiceRecords(env, country, today, await W.paymentTerms(env))).records.filter((r) => r.value != null && r.value > 0);
+  } catch (err) { console.warn('Invoices not read for Performance:', err.message); }
+  const deptOf = (division) => (/service/i.test(division || '') ? 'service' : /condor/i.test(division || '') ? 'condor' : 'projecting');
+  for (const r of invoices) {
+    if (!r.invoicedAt) continue;
+    const c = cell(r.invoicedAt.slice(0, 7));
+    const d = deptOf(r.division);
+    c[d] = (c[d] || 0) + r.value;
+    c.invoiced = (c.invoiced || 0) + r.value;
   }
+  // Every selling department has a figure for a month anything was invoiced in, even if it's nothing.
+  for (const c of months.values()) if (c.invoiced != null) for (const d of SELLABLE) c[d] ??= 0;
   for (const r of manual) {
-    const m = months.get(r.month) || { month: r.month, projecting: null, service: null, condor: null, invoiced: null, awaiting: null, orderBook: null, wipValue: null };
+    const m = cell(r.month);
     if (!m.manual) m.manual = {};
-    // Typed-in figures replace the WIP's for that department and month; more than one line adds up.
+    // Typed-in figures replace the invoiced ones for that department and month; more than one line adds up.
     m.manual[r.department] = (m.manual[r.department] || 0) + r.amount;
-    months.set(r.month, m);
   }
   for (const m of months.values()) for (const [d, v] of Object.entries(m.manual || {})) m[d] = v;
-  return { months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)), manual };
+  // Owed now, and invoiced over the last 90 days, for debtor days.
+  const owed = invoices.filter((r) => r.stage === 'invoiced' || r.stage === 'overdue').reduce((t, r) => t + r.value, 0);
+  const since = shiftDays(today, -90);
+  const sent90 = invoices.filter((r) => r.invoicedAt && r.invoicedAt > since && r.invoicedAt <= today).reduce((t, r) => t + r.value, 0);
+  return { months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)), manual, owed, sent90, invoiceCount: invoices.length };
 }
 
 async function quoteFigures(env, country, regions, since) {
@@ -493,21 +514,27 @@ async function orderSizes(env, country, since) {
 // ---------- quoted against logged ----------
 
 // Finished categories (and Condor Dev tickets) in the months looked back over: the Units quoted
-// against the Units logged on them, at the Velocity of whoever logged the time. Quotes are in hours
-// for now, so a quoted hour is taken at the average Velocity of 1. The part of any overrun logged
+// against the Units logged on them, at the Velocity of whoever logged the time. A quote made in the
+// quote builder counts its hours at the Velocity of whoever gave them; older quotes at the average,
+// 1. The part of any overrun logged
 // as overtime (time over someone's contracted week) by people not paid for it shows how much of
 // the underquoting the team absorbed.
 async function quotedVsLogged(env, m, { country, regions, from, to, priceOf }) {
   const s = m.settings;
   const cats = [];
-  const { results: elo } = await env.DB.prepare('SELECT category_id, issue_key, summary, done_date, estimate_seconds FROM elo_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
+  const { results: elo } = await env.DB.prepare('SELECT category_id, issue_key, epic_key, discipline, summary, done_date, estimate_seconds FROM elo_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
     .bind(from, to).all().catch(() => ({ results: [] }));
-  for (const r of elo) if ((regions?.get(String(r.issue_key).split('-')[0].toUpperCase()) || 'uk') === country) cats.push({ id: String(r.category_id), key: r.issue_key, summary: r.summary, dept: 'projecting', quotedH: r.estimate_seconds / 3600 });
+  for (const r of elo) if ((regions?.get(String(r.issue_key).split('-')[0].toUpperCase()) || 'uk') === country) cats.push({ id: String(r.category_id), key: r.issue_key, epic: r.epic_key, discipline: r.discipline, summary: r.summary, dept: 'projecting', quotedH: r.estimate_seconds / 3600 });
   if (country === 'uk') {
     const { results: mes } = await env.DB.prepare('SELECT issue_id, issue_key, summary, done_date, estimate_seconds FROM mes_matches WHERE done_date >= ? AND done_date <= ? AND estimate_seconds > 0')
       .bind(from, to).all().catch(() => ({ results: [] }));
     for (const r of mes) cats.push({ id: String(r.issue_id), key: r.issue_key, summary: r.summary, dept: 'condor', quotedH: r.estimate_seconds / 3600 });
   }
+  // Quotes made in Units keep the Velocity of whoever gave the hours.
+  const { results: qs } = await env.DB.prepare(`SELECT q.epic_key, s.discipline, s.unit_velocity FROM quote_sections s JOIN quotes q ON q.id = s.quote_id
+     WHERE q.epic_key IS NOT NULL AND s.unit_velocity IS NOT NULL`).all().catch(() => ({ results: [] }));
+  const quotedV = new Map(qs.map((r) => [`${r.epic_key}|${r.discipline}`, r.unit_velocity]));
+  for (const c of cats) c.velocity = quotedV.get(`${c.epic}|${c.discipline}`) || 1;
   const byId = new Map(cats.map((c) => [c.id, { ...c, logged: 0, overtime: 0, hours: 0 }]));
   const people = new Map(m.people.map((p) => [p.account_id, p]));
   const ids = [...byId.keys()];
@@ -531,7 +558,7 @@ async function quotedVsLogged(env, m, { country, regions, from, to, priceOf }) {
   const out = {};
   for (const dept of ['projecting', 'condor']) {
     const list = [...byId.values()].filter((c) => c.dept === dept).map((c) => {
-      const quoted = c.quotedH / s.unitHours;
+      const quoted = (c.quotedH * (c.velocity || 1)) / s.unitHours;
       const over = Math.max(0, c.logged - quoted);
       return { key: c.key, summary: c.summary, quotedHours: c.quotedH, hours: c.hours, quoted, logged: c.logged, over, under: Math.max(0, quoted - c.logged), overtime: c.overtime, overtimeInOver: Math.min(c.overtime, over) };
     });
@@ -701,8 +728,6 @@ export async function overview(env, viewer, { country, months, live = false } = 
   const revenueKnown = periodMonths.some((mo) => SELLABLE.some((d) => revOf(d, mo) != null));
   const last = rev.months.filter((x) => x.month < current && x.orderBook != null).pop() || rev.months.filter((x) => x.orderBook != null).pop() || null;
   const monthlyRevenue = revenueKnown ? revenueAll / span : null;
-  const invoicedMonths = rev.months.filter((x) => periodMonths.includes(x.month) && x.invoiced != null);
-  const dailyInvoicing = invoicedMonths.length ? sum(invoicedMonths.map((x) => x.invoiced)) / (invoicedMonths.length * 30.4) : null;
   const labourAll = sum(m.departments.map((d) => d.headcountCost));
   const sharedExp = sum(m.departments.filter((d) => !d.sellable).map((d) => d.overheads + d.directCosts));
   const sharedPeople = sum(m.departments.filter((d) => !d.sellable).map((d) => d.headcountCost));
@@ -751,12 +776,12 @@ export async function overview(env, viewer, { country, months, live = false } = 
       vals.netMargin = companyNet;
       Object.assign(fig, { quotesWon: quotes.won, quotesLost: quotes.lost, averageJob: sizes.all, orderBook: last?.orderBook ?? null, workToDo: last ? Math.max(0, (last.orderBook || 0) - (last.wipValue || 0)) : null });
     } else {
-      vals.debtorDays = last?.awaiting != null && dailyInvoicing ? last.awaiting / dailyInvoicing : null;
+      vals.debtorDays = rev.sent90 > 0 ? (rev.owed / rev.sent90) * 90 : null;
       vals.labourCost = revenueKnown && revenueAll ? (labourAll * share) / revenueAll : null;
       vals.overheadShare = revenueKnown && revenueAll ? ((sharedExp + sharedPeople) * share) / revenueAll : null;
       vals.netMargin = companyNet;
       vals.costRecovery = companyRecovery;
-      Object.assign(fig, { awaiting: last?.awaiting ?? null, sharedCost: m.sharedCost });
+      Object.assign(fig, { awaiting: rev.owed, sharedCost: m.sharedCost });
     }
     d.kpis = DEPT_KPIS[d.id].filter((k) => k in (s.weights[d.id] || {})).map((k) => ({ id: k, name: KPIS[k].name, format: KPIS[k].format, about: KPIS[k].about, value: vals[k] ?? null,
       score: scoreOf(k, vals[k], s.thresholds), weight: s.weights[d.id][k], bad: (s.thresholds[k] || KPIS[k]).bad, good: (s.thresholds[k] || KPIS[k]).good }));
@@ -776,7 +801,7 @@ export async function overview(env, viewer, { country, months, live = false } = 
     settings: s, kpiInfo: KPIS, overall,
     departments: m.departments.map((d) => ({ ...d })),
     fund: { ...f, people: f.people.slice(0, 200) },
-    revenueSource: rev.manual.length ? 'wip+manual' : 'wip',
+    revenueSource: rev.manual.length ? 'invoices+manual' : 'invoices',
     missing: m.people.filter((p) => p.included && !p.counted).length,
     personMonths: Object.fromEntries(personMonths),
     overtime: ot.forDept(null),
@@ -794,6 +819,63 @@ export async function refreshNow(env, viewer) {
   try { const { pollRecent } = await import('./sync.js'); await pollRecent(env, { force: true }); out.time = true; } catch (err) { out.timeError = err.message; }
   try { const W = await import('./wip.js'); await W.quick(env); out.wip = true; } catch (err) { out.wipError = err.message; }
   return { ok: true, ...out, at: new Date().toISOString() };
+}
+
+// ---------- for the quote builder ----------
+
+// Each country's prices and everyone's Velocity, worked out at most every five minutes.
+const BOOKS = new Map();
+export async function priceBook(env, country, { fresh = false } = {}) {
+  country = countryArg(country);
+  const hit = BOOKS.get(country);
+  if (!fresh && hit && Date.now() - hit.at < 5 * 60_000) return hit.book;
+  const m = await model(env, country);
+  const f = await fund(env, m);
+  price(m, f.cashForPrice);
+  const s = m.settings;
+  const book = {
+    country, symbol: COUNTRIES[country].symbol, unitHours: s.unitHours, siteDayHours: s.siteDayHours, tokenHours: s.tokenHours,
+    departments: Object.fromEntries(m.departments.filter((d) => d.sellable).map((d) => [d.id, {
+      pricePerUnit: d.pricePerUnit ?? null, costPerUnit: d.costPerUnit ?? null, pricePerSiteDay: d.pricePerSiteDay ?? null, costPerSiteDay: d.costPerSiteDay ?? null }])),
+    people: Object.fromEntries(m.people.filter((p) => p.velocity).map((p) => [p.account_id, { velocity: p.velocity, department: p.department }])),
+  };
+  BOOKS.set(country, { at: Date.now(), book });
+  return book;
+}
+export const forgetPrices = () => BOOKS.clear();
+
+// Someone's Velocity now, from whichever country they're in; 1, the average, when there's none yet.
+export async function velocityNow(env, accountId) {
+  for (const c of Object.keys(COUNTRIES)) {
+    const b = await priceBook(env, c);
+    if (b.people[accountId]) return { velocity: b.people[accountId].velocity, known: true, country: c };
+  }
+  return { velocity: 1, known: false, country: null };
+}
+
+// Units logged on categories (and their sub-tasks), each hour at the Velocity of whoever logged it at the time.
+export async function unitsOn(env, categoryIds, unitHours = 7.5) {
+  const vh = await velocityHistory(env);
+  const out = new Map(categoryIds.map((id) => [String(id), { units: 0, hours: 0, people: new Set() }]));
+  const ids = [...out.keys()];
+  for (let i = 0; i < ids.length; i += 40) {
+    const part = ids.slice(i, i + 40);
+    const q = part.map(() => '?').join(', ');
+    const { results } = await env.DB.prepare(
+      `SELECT l.account_id, l.issue_id, j.parent_id, l.work_date, l.seconds FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+        WHERE l.issue_id IN (${q}) OR j.parent_id IN (${q})`
+    ).bind(...part, ...part).all();
+    for (const r of results) {
+      const c = out.get(String(r.issue_id)) || out.get(String(r.parent_id));
+      if (!c) continue;
+      const v = velocityOn(vh.get(r.account_id), r.work_date) || 1;
+      c.hours += r.seconds / 3600;
+      c.units += (r.seconds / 3600) * v / unitHours;
+      c.people.add(r.account_id);
+    }
+  }
+  for (const c of out.values()) c.people = c.people.size;
+  return out;
 }
 
 // ---------- people: list, one person, saving ----------
@@ -838,6 +920,7 @@ export async function personDetail(env, viewer, { id, country } = {}) {
 
 export async function savePerson(env, viewer, body) {
   mustSee(viewer);
+  forgetPrices();
   const id = String(body.accountId || '');
   const before = await env.DB.prepare('SELECT * FROM perf_people WHERE account_id = ?').bind(id).first();
   const emp = id.startsWith('ext-') ? (before ? { account_id: id, name: before.name } : null) : await env.DB.prepare('SELECT * FROM employees WHERE account_id = ?').bind(id).first();
@@ -921,6 +1004,7 @@ export async function recordVelocities(env, country, m = null, { onlyMissing = f
 
 export async function saveExpense(env, viewer, body) {
   mustSee(viewer);
+  forgetPrices();
   const country = countryArg(body.country);
   const department = DEPT_IDS.includes(body.department) ? body.department : null;
   const name = String(body.name || '').trim().slice(0, 120);

@@ -1,0 +1,374 @@
+// Quoter: the item list the quote builder picks from, and building a draft quote in Quoter from a
+// hub quote, with its contact, Business Case, labour and items.
+//
+// Quoter's API (api.quoter.com/v1) signs in with a client ID and secret (Worker secrets
+// QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET, made by the Account Owner under Account > API Keys).
+// Every quote it creates is a draft owned by whoever made the key. It can't put line items into
+// groups, mark them optional or set the quote number, so those are done in Quoter afterwards.
+// It allows 5 requests a second; a big quote is built over more than one request so no single
+// Worker run makes more than about 40 calls out.
+import { getState, setState, londonDate } from './sync.js';
+
+const BASE = 'https://api.quoter.com/v1';
+const CALLS_PER_RUN = 40;
+const refuse = (message, status = 400) => Object.assign(new Error(message), { status });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export const configured = (env) => Boolean(env.QUOTER_CLIENT_ID && env.QUOTER_CLIENT_SECRET);
+export const MARKER = '.NOTE TO SALES, PLEASE PUT INFORMATION HERE!!';
+export const TEMPLATE_KEYS = [['uk:Projecting', 'UK, Projecting'], ['uk:Service', 'UK, Service'], ['uk:Condor', 'UK, Condor'],
+  ['sa:Projecting', 'Africa, Projecting'], ['sa:Service', 'Africa, Service'], ['sa:Condor', 'Africa, Condor']];
+// How a category's labour goes onto the quote: which Quoter item, and what its quantity counts.
+export const PER = { unit: 'Units', sprint: 'Sprints', siteDay: 'Site days', hour: 'Hours' };
+
+export const DEFAULT_SETTINGS = {
+  enabled: false,
+  templates: {
+    'uk:Projecting': 'UK Projects Template', 'uk:Service': 'UK Service Template', 'uk:Condor': 'UK Projects Template',
+    'sa:Projecting': 'Africa Projects Template', 'sa:Service': 'Africa Service Template', 'sa:Condor': 'Africa Condor Template',
+  },
+  labour: {
+    software: { item: 'StoraWeigh Planned Development Sprint Allocation', per: 'sprint' },
+    hardware: { item: 'Electrical Panel Design Sprint Allocation', per: 'sprint' },
+    engineering: { item: 'Engineer Days for Planned Site Work (Weekday rate)', per: 'siteDay' },
+    condor: { item: 'Condor Planned Development Sprint Allocation', per: 'sprint' },
+  },
+  sprintUnits: 5,
+  // Each template's Business Case as it stands in Quoter, with the marker where the hub's text goes.
+  businessCase: {},
+};
+
+export async function settings(env) {
+  let saved = {};
+  try { saved = JSON.parse((await getState(env, 'quoter_settings')) || '{}'); } catch { saved = {}; }
+  const d = DEFAULT_SETTINGS;
+  return {
+    enabled: Boolean(saved.enabled),
+    templates: { ...d.templates, ...(saved.templates || {}) },
+    labour: Object.fromEntries(Object.keys(d.labour).map((k) => [k, { ...d.labour[k], ...(saved.labour?.[k] || {}) }])),
+    sprintUnits: Number(saved.sprintUnits) > 0 ? Number(saved.sprintUnits) : d.sprintUnits,
+    businessCase: saved.businessCase && typeof saved.businessCase === 'object' ? saved.businessCase : {},
+  };
+}
+
+export async function saveSettings(env, viewer, body) {
+  if (!viewer.isAdmin) throw refuse('Only admins can change how quotes go to Quoter.', 403);
+  const now = await settings(env);
+  const clip = (v, n) => String(v ?? '').slice(0, n);
+  const next = {
+    enabled: body.enabled === undefined ? now.enabled : Boolean(body.enabled),
+    templates: Object.fromEntries(TEMPLATE_KEYS.map(([k]) => [k, clip(body.templates?.[k] ?? now.templates[k], 200)])),
+    labour: Object.fromEntries(Object.keys(DEFAULT_SETTINGS.labour).map((k) => [k, {
+      item: clip(body.labour?.[k]?.item ?? now.labour[k].item, 200),
+      per: PER[body.labour?.[k]?.per] ? body.labour[k].per : now.labour[k].per,
+    }])),
+    sprintUnits: Number(body.sprintUnits) > 0 ? Math.min(100, Number(body.sprintUnits)) : now.sprintUnits,
+    businessCase: Object.fromEntries(Object.entries(body.businessCase || now.businessCase).filter(([, v]) => v).map(([k, v]) => [clip(k, 200), clip(v, 20000)])),
+  };
+  if (next.enabled && !configured(env)) throw refuse('Add the Quoter API key to the Worker first (QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET).');
+  await setState(env, 'quoter_settings', JSON.stringify(next));
+  return { ok: true, settings: next };
+}
+
+// ---------- talking to Quoter ----------
+
+async function token(env, { fresh = false } = {}) {
+  if (!configured(env)) throw refuse('Quoter isn\'t connected yet.');
+  if (!fresh) {
+    try { const t = JSON.parse((await getState(env, 'quoter_token')) || 'null'); if (t?.access && t.exp > Date.now() + 60_000) return t.access; } catch { /* sign in again */ }
+  }
+  const r = await fetch(`${BASE}/auth/oauth/authorize`, {
+    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ client_id: env.QUOTER_CLIENT_ID, client_secret: env.QUOTER_CLIENT_SECRET, grant_type: 'client_credentials' }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.access_token) throw refuse(`Quoter didn't let the hub sign in: ${errorText(data) || r.status}`, 502);
+  // Access tokens last an hour.
+  await setState(env, 'quoter_token', JSON.stringify({ access: data.access_token, exp: Date.now() + (Number(data.expires_in) || 3600) * 1000 }));
+  return data.access_token;
+}
+
+const errorText = (data) => (Array.isArray(data?.errors) ? data.errors.map((e) => e.detail || e.title || e.key).filter(Boolean).join('; ') : data?.message || data?.error || '');
+
+// One call, counted against the run's allowance; a 429 waits a second and tries once more.
+export async function call(env, path, { method = 'GET', body = null, budget = null } = {}) {
+  if (budget) { if (budget.left <= 0) throw Object.assign(new Error('out of calls'), { outOfCalls: true }); budget.left -= 1; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const auth = await token(env, { fresh: attempt === 2 });
+    const r = await fetch(`${BASE}${path}`, {
+      method, headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json', accept: 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status === 429) { await sleep(1100); continue; }
+    if (r.status === 401 && attempt < 2) { await setState(env, 'quoter_token', 'null'); continue; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw refuse(`Quoter said: ${errorText(data) || `error ${r.status}`}`, r.status >= 500 ? 502 : 400);
+    await sleep(210);
+    return data;
+  }
+  throw refuse('Quoter is busy. Try again in a minute.', 503);
+}
+
+export async function templates(env) {
+  const out = [];
+  for (let page = 1; page <= 5; page++) {
+    const r = await call(env, `/quote_templates?page=${page}&limit=100`);
+    out.push(...(r.data || []).map((t) => ({ id: String(t.id), title: t.title })));
+    if (!r.has_more) break;
+  }
+  return out;
+}
+
+// ---------- the item list ----------
+
+const num = (v) => { const n = Number(String(v ?? '').replace(/[£R,\s]/g, '')); return Number.isFinite(n) && String(v ?? '').trim() !== '' ? n : null; };
+const yes = (v) => /^(yes|true|1)$/i.test(String(v ?? '').trim());
+const plain = (html) => String(html || '').replace(/<\s*(br|\/p|\/li|\/h\d)\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\n{3,}/g, '\n\n').trim();
+
+// From Quoter, page by page. Prices in both currencies only come with the CSV export, so an item
+// read from the API keeps any ZAR price the CSV gave it.
+export async function syncItems(env, viewer) {
+  if (!viewer.isAdmin && !viewer.can?.quotes) throw refuse('Only the sales team can read the item list.', 403);
+  const now = new Date().toISOString();
+  let n = 0;
+  const budget = { left: CALLS_PER_RUN };
+  for (let page = 1; page <= 30; page++) {
+    const r = await call(env, `/items?page=${page}&limit=100`, { budget });
+    const stmts = (r.data || []).map((i) => env.DB.prepare(
+      `INSERT INTO quoter_items (id, name, category, subcategory, description, manufacturer, code, supplier, supplier_sku, pricing_type, price_gbp, cost_gbp, recurring, allow_decimal, taxable, source, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, subcategory = excluded.subcategory, description = excluded.description,
+         manufacturer = excluded.manufacturer, code = excluded.code, supplier = excluded.supplier, supplier_sku = excluded.supplier_sku, pricing_type = excluded.pricing_type,
+         price_gbp = excluded.price_gbp, cost_gbp = excluded.cost_gbp, recurring = excluded.recurring, allow_decimal = excluded.allow_decimal, taxable = excluded.taxable,
+         source = 'api', synced_at = excluded.synced_at`
+    ).bind(String(i.id), String(i.name || '').slice(0, 300), nameOf(i.category), nameOf(i.subcategory), plain(i.description).slice(0, 4000), nameOf(i.manufacturer), i.code || null,
+      nameOf(i.supplier), i.sku || i.supplier_sku || null, i.pricing_scheme || null, num(i.price_decimal ?? i.price), num(i.cost_decimal ?? i.cost),
+      i.recurring ? String(i.recurring_interval || 'Monthly') : 'No', i.allow_decimal_quantities ? 1 : 0, i.taxable === false ? 0 : 1, now));
+    for (let k = 0; k < stmts.length; k += 50) await env.DB.batch(stmts.slice(k, k + 50));
+    n += stmts.length;
+    if (!r.has_more) break;
+  }
+  await setState(env, 'quoter_items_at', now);
+  return { ok: true, items: n };
+}
+const nameOf = (v) => (v == null ? null : typeof v === 'object' ? v.name || v.title || null : String(v));
+
+// From the CSV export (Products > Export), which also carries the rand prices.
+export async function importItems(env, viewer, { csv }) {
+  if (!viewer.isAdmin && !viewer.can?.quotes) throw refuse('Only the sales team can load the item list.', 403);
+  const { parseCsv } = await import('./stock.js');
+  const rows = parseCsv(String(csv || ''));
+  if (rows.length < 2) throw refuse('That file has no items in it.');
+  const head = rows[0].map((h) => h.replace(/^\*/, '').toLowerCase());
+  const col = (re) => head.findIndex((h) => re.test(h));
+  const C = { name: col(/^item name/), cat: col(/^category/), sub: col(/^subcategory/), desc: col(/^description/), maker: col(/^manufacturer/), code: col(/^code$/),
+    supplier: col(/^supplier$/), sku: col(/^supplier sku/), type: col(/^pricing type/), gbp: col(/^gbp price/), gbpCost: col(/^gbp cost \(/), zar: col(/^zar price/),
+    zarCost: col(/^zar cost \(/), recurring: col(/^recurring/), decimal: col(/^allow decimal/), taxable: col(/^taxable/), level: col(/^item level/) };
+  if (C.name < 0 || C.cat < 0) throw refuse('That doesn\'t look like a Quoter item export (no Item Name or Category column).');
+  const now = new Date().toISOString();
+  const stmts = [];
+  const seen = new Set();
+  for (const r of rows.slice(1)) {
+    const g = (k) => (C[k] >= 0 ? String(r[C[k]] ?? '').trim() : '');
+    if (!g('name') || /child/i.test(g('level'))) continue;
+    // The export has no Quoter ID, so items are known by name and code.
+    const id = `csv:${(g('code') || g('name')).toLowerCase()}|${g('name').toLowerCase()}`.slice(0, 300);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stmts.push(env.DB.prepare(
+      `INSERT INTO quoter_items (id, name, category, subcategory, description, manufacturer, code, supplier, supplier_sku, pricing_type, price_gbp, cost_gbp, price_zar, cost_zar, recurring, allow_decimal, taxable, source, synced_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'csv', ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category, subcategory = excluded.subcategory, description = excluded.description,
+         manufacturer = excluded.manufacturer, code = excluded.code, supplier = excluded.supplier, supplier_sku = excluded.supplier_sku, pricing_type = excluded.pricing_type,
+         price_gbp = excluded.price_gbp, cost_gbp = excluded.cost_gbp, price_zar = excluded.price_zar, cost_zar = excluded.cost_zar, recurring = excluded.recurring,
+         allow_decimal = excluded.allow_decimal, taxable = excluded.taxable, synced_at = excluded.synced_at`
+    ).bind(id, g('name').slice(0, 300), g('cat') || null, g('sub') || null, plain(g('desc')).slice(0, 4000), g('maker') || null, g('code') || null, g('supplier') || null,
+      g('sku') || null, g('type') || null, num(g('gbp')), num(g('gbpCost')), num(g('zar')), num(g('zarCost')), g('recurring') || 'No', yes(g('decimal')) ? 1 : 0,
+      g('taxable') && !yes(g('taxable')) ? 0 : 1, now));
+  }
+  for (let k = 0; k < stmts.length; k += 50) await env.DB.batch(stmts.slice(k, k + 50));
+  await setState(env, 'quoter_items_at', now);
+  return { ok: true, items: stmts.length };
+}
+
+// Searching the item list, with what Stock last paid for the same part.
+export async function searchItems(env, { q = '', country = 'uk', limit = 20 } = {}) {
+  const term = String(q || '').trim().slice(0, 40);
+  if (!term) return [];
+  const like = `%${term.replace(/[%_]/g, ' ')}%`;
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM quoter_items WHERE (name LIKE ? OR code LIKE ? OR supplier_sku LIKE ? OR manufacturer LIKE ?) AND COALESCE(category, '') NOT LIKE 'Jira%'
+     ORDER BY CASE WHEN name LIKE ? THEN 0 ELSE 1 END, name LIMIT ?`
+  ).bind(like, like, like, like, `${term.replace(/[%_]/g, ' ')}%`, Math.min(50, limit)).all();
+  const bought = await lastBought(env, results);
+  return results.map((i) => itemOut(i, country, bought.get(i.id)));
+}
+
+export function itemOut(i, country, bought = null) {
+  const sa = country === 'sa';
+  return {
+    id: i.id, name: i.name, category: i.category, subcategory: i.subcategory, description: i.description, manufacturer: i.manufacturer, code: i.code,
+    supplier: i.supplier, supplierSku: i.supplier_sku, recurring: i.recurring && i.recurring !== 'No', taxable: Boolean(i.taxable), allowDecimal: Boolean(i.allow_decimal),
+    price: sa ? i.price_zar : i.price_gbp, cost: sa ? i.cost_zar : i.cost_gbp, bought,
+  };
+}
+
+// The last price Stock paid for the same part (by code, supplier part or manufacturer's part number),
+// to compare with the cost saved in Quoter. In pounds, as Stock records it.
+export async function lastBought(env, items) {
+  const out = new Map();
+  const codes = new Map();
+  for (const i of items) for (const c of [i.code, i.supplier_sku]) if (c) codes.set(String(c).toUpperCase(), i.id);
+  if (!codes.size) return out;
+  const list = [...codes.keys()];
+  for (let k = 0; k < list.length; k += 25) {
+    const part = list.slice(k, k + 25);
+    const q = part.map(() => '?').join(', ');
+    const { results } = await env.DB.prepare(
+      `SELECT s.id, UPPER(s.code) AS c1, UPPER(s.supplier_part) AS c2, UPPER(s.mpn) AS c3,
+              (SELECT u.unit_cost FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS cost,
+              (SELECT u.received_at FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS at,
+              (SELECT u.supplier FROM stock_units u WHERE u.item_id = s.id AND u.unit_cost > 0 ORDER BY u.received_at DESC LIMIT 1) AS supplier
+         FROM stock_items s WHERE UPPER(s.code) IN (${q}) OR UPPER(s.supplier_part) IN (${q}) OR UPPER(s.mpn) IN (${q})`
+    ).bind(...part, ...part, ...part).all().catch(() => ({ results: [] }));
+    for (const r of results) {
+      if (r.cost == null) continue;
+      for (const c of [r.c1, r.c2, r.c3]) if (c && codes.has(c)) out.set(codes.get(c), { cost: r.cost, at: r.at, supplier: r.supplier });
+    }
+  }
+  return out;
+}
+
+export async function categories(env) {
+  const { results } = await env.DB.prepare("SELECT DISTINCT category FROM quoter_items WHERE category IS NOT NULL AND category NOT LIKE 'Jira%' ORDER BY category").all().catch(() => ({ results: [] }));
+  return results.map((r) => r.category);
+}
+
+export async function itemCount(env) {
+  return (await env.DB.prepare('SELECT COUNT(*) AS n FROM quoter_items').first().catch(() => null))?.n || 0;
+}
+
+// ---------- building a quote ----------
+
+const html = (text) => String(text || '').split(/\n{2,}/).map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>')}</p>`).join('');
+
+// The template's Business Case with the hub's text where the marker is.
+export function businessCase(templateText, ours) {
+  if (!templateText) return null;
+  const at = templateText.indexOf(MARKER);
+  const body = html(ours);
+  return at < 0 ? `${templateText}${body}` : `${templateText.slice(0, at)}${body}${templateText.slice(at + MARKER.length)}`;
+}
+
+// Everything that goes onto the quote, in order: invoicing terms, then each category's labour
+// followed by the items put with it, then everything else.
+export function linesFor({ sections, lines, labour, sprintUnits, labourItems }) {
+  const out = [];
+  const take = (grp) => lines.filter((l) => (l.grp || 'general') === grp).sort((a, b) => a.position - b.position || a.id - b.id);
+  out.push(...take('invoicing'));
+  for (const s of sections) {
+    const u = s.help?.units;
+    const map = labour[s.discipline];
+    if (u && s.quoted_hours != null && map?.item) {
+      const item = labourItems.get(map.item.toLowerCase()) || null;
+      const site = map.per === 'siteDay';
+      const qty = map.per === 'unit' ? u.quoted : map.per === 'sprint' ? u.quoted / sprintUnits : map.per === 'hour' ? s.quoted_hours : s.quoted_hours / u.siteDayHours;
+      const total = site ? (u.sitePrice ?? (u.siteDays != null && u.pricePerSiteDay ? u.siteDays * u.pricePerSiteDay : null)) : u.price;
+      out.push({
+        labour: true, discipline: s.discipline, name: item?.name || map.item, category: item?.category || 'Project', description: s.line_description || '',
+        manufacturer: item?.manufacturer || 'Promtek Ltd', part_number: item?.code || null, supplier: item?.supplier || null, supplier_sku: item?.supplier_sku || null,
+        quantity: qty, unit_price: total != null && qty ? total / qty : null, unit_cost: null, recurring: 0, taxable: 1,
+      });
+    }
+    out.push(...take(s.discipline));
+  }
+  // Items put with a category the quote doesn't have go before everything else.
+  const done = new Set(['invoicing', 'general', ...sections.map((s) => s.discipline)]);
+  for (const g of ['software', 'hardware', 'engineering', 'condor']) if (!done.has(g)) out.push(...take(g));
+  out.push(...take('general'));
+  return out;
+}
+
+const lineBody = (quoterId, l) => ({
+  quote_id: quoterId, name: String(l.name).slice(0, 255), category: l.category || 'General', quantity: Number(l.quantity) || 0,
+  ...(l.description ? { description: html(l.description) } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
+  ...(l.part_number ? { part_number: l.part_number } : {}), ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { supplier_sku: l.supplier_sku } : {}),
+  ...(l.unit_price != null ? { unit_price: Number(l.unit_price) } : {}), ...(l.unit_cost != null ? { unit_cost: Number(l.unit_cost) } : {}),
+  recurring: Boolean(l.recurring), taxable: l.taxable !== 0 && l.taxable !== false,
+});
+
+async function contactId(env, c, budget) {
+  const found = await call(env, `/contacts?filter[email]=${encodeURIComponent(c.email)}&limit=5`, { budget }).catch(() => null);
+  const hit = (found?.data || []).find((x) => String(x.email || '').toLowerCase() === c.email.toLowerCase());
+  if (hit) return String(hit.id);
+  const made = await call(env, '/contacts', { method: 'POST', budget, body: {
+    first_name: c.firstName, last_name: c.lastName || '', email: c.email, organization: c.organization || '', ...(c.title ? { title: c.title } : {}),
+    ...(c.phone ? { work_phone: c.phone } : {}), ...(c.mobile ? { mobile_phone: c.mobile } : {}),
+    ...(c.address ? { billing_address: c.address } : {}), ...(c.address2 ? { billing_address2: c.address2 } : {}), ...(c.city ? { billing_city: c.city } : {}),
+    ...(c.postcode ? { billing_postal_code: c.postcode } : {}), ...(c.country ? { billing_country_iso: c.country } : {}),
+  } });
+  return String(made.id);
+}
+
+// Starts the quote in Quoter, or carries on one already started, until every line is on it.
+export async function build(env, viewer, { quote, sections, lines, country, templateTitle }) {
+  const s = await settings(env);
+  if (!s.enabled || !configured(env)) throw refuse('Building quotes in Quoter isn\'t switched on yet.');
+  const budget = { left: CALLS_PER_RUN };
+  let pending = null;
+  try { pending = quote.quoter_pending ? JSON.parse(quote.quoter_pending) : null; } catch { pending = null; }
+  const save = (fields) => env.DB.prepare(`UPDATE quotes SET ${Object.keys(fields).map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+    .bind(...Object.values(fields), new Date().toISOString(), quote.id).run();
+  try {
+    if (!pending) {
+      const c = quote.contact ? JSON.parse(quote.contact) : null;
+      if (!c?.email || !c?.firstName) throw refuse('Add the customer contact\'s first name and email first.');
+      const tpl = (await templates(env)).find((t) => t.title.toLowerCase() === String(templateTitle || '').toLowerCase());
+      if (!tpl) throw refuse(`There's no Quoter template called "${templateTitle}". Check the templates in the quote settings.`);
+      const labourItems = new Map(((await env.DB.prepare('SELECT * FROM quoter_items').all()).results || []).map((i) => [i.name.toLowerCase(), i]));
+      const all = linesFor({ sections, lines, labour: s.labour, sprintUnits: s.sprintUnits, labourItems });
+      // New items for Quoter's item list go there first (pound prices only: the API takes one price).
+      const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
+      const cid = await contactId(env, c, budget);
+      const letter = businessCase(s.businessCase[templateTitle], quote.description);
+      const made = await call(env, '/quotes', { method: 'POST', budget, body: {
+        contact_id: cid, template_id: tpl.id, name: quote.title, currency_abbr: country === 'sa' ? 'ZAR' : 'GBP', ...(letter ? { cover_letter: letter } : {}),
+      } });
+      pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0 };
+      await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
+    }
+    while (pending.newItems.length) {
+      const id = pending.newItems[0];
+      const l = lines.find((x) => x.id === id);
+      if (l) {
+        const item = await call(env, '/items', { method: 'POST', budget, body: {
+          name: l.name, category: l.category || 'Hardware', ...(l.part_number ? { code: l.part_number } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
+          ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { sku: l.supplier_sku } : {}), ...(l.description ? { description: html(l.description) } : {}),
+          ...(l.unit_price != null ? { price_decimal: Number(l.unit_price) } : {}), ...(l.unit_cost != null ? { cost_decimal: Number(l.unit_cost) } : {}),
+          taxable: l.taxable !== 0,
+        } });
+        await env.DB.prepare('UPDATE quote_lines SET item_id = ?, add_to_catalogue = 0 WHERE id = ?').bind(String(item.id), id).run();
+      }
+      pending.newItems.shift();
+      await save({ quoter_pending: JSON.stringify(pending) });
+    }
+    while (pending.done < pending.lines.length) {
+      await call(env, '/line_items', { method: 'POST', budget, body: pending.lines[pending.done] });
+      pending.done += 1;
+      if (pending.done % 5 === 0) await save({ quoter_pending: JSON.stringify(pending) });
+    }
+    await save({ quoter_pending: null, quoter_built_at: new Date().toISOString(), quoter_built_by: viewer.email || null, quoter_error: null });
+    return { done: true, quoterId: pending.quoterId, number: pending.number };
+  } catch (err) {
+    if (err.outOfCalls && pending) {
+      await save({ quoter_pending: JSON.stringify(pending) });
+      return { done: false, quoterId: pending.quoterId, progress: { done: pending.done, of: pending.lines.length } };
+    }
+    if (pending) await save({ quoter_pending: JSON.stringify(pending), quoter_error: err.message.slice(0, 500) });
+    else await save({ quoter_error: err.message.slice(0, 500) });
+    throw err;
+  }
+}
+
+export const today = () => londonDate();

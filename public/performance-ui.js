@@ -153,7 +153,7 @@ function overviewHtml() {
   return `<div class="card">
       <h2 style="margin-top:0">${esc(COUNTRY_NAMES[S.country])} at a glance</h2>
       <div class="pf-stats">
-        ${stat('Revenue', money(o.revenue), `over ${periodText()}`, tipOf(`Revenue over ${periodText()}`, d.departments.filter((x) => x.sellable).map((x) => `${x.name}: ${money(x.figures.revenue)}`)))}
+        ${stat('Revenue', money(o.revenue), `invoiced over ${periodText()}`, tipOf(`Invoiced over ${periodText()}`, d.departments.filter((x) => x.sellable).map((x) => `${x.name}: ${money(x.figures.revenue)}`)))}
         ${stat('Net margin', pct(o.netMargin), 'after every cost, before the rewards fund')}
         ${stat('Revenue per head', money(o.revenuePerHead), 'a year, at this rate')}
         ${stat('Profit per head', money(o.profitPerHead), 'a year, at this rate')}
@@ -250,7 +250,7 @@ function deptHtml(x) {
           tipOf(`Billable hours against available, ${periodText()}`, briefIn(x.id).filter(([, b]) => b.counted).map(([id, b]) => { const avail = (b.billableHours * S.data.months) / 12; const used = periodOf(id, 'billable'); return [b.name, used, avail]; })
             .sort((a, b) => (b[2] ? b[1] / b[2] : 0) - (a[2] ? a[1] / a[2] : 0)).map(([n, u, a]) => `${n}: ${num(u, 0)} of ${num(a, 0)} h (${pct(a ? u / a : null)})`)))}
         ${stat('Revenue', money(fg.revenue), fg.revenue == null ? 'none recorded yet' : `${money(fg.revenuePerUnit, 2)} per Unit delivered`,
-          tipOf('Revenue by month', x.series.filter((m) => S.data.periodMonths.includes(m.month)).map((m) => `${monthLong(m.month)}: ${money(m.revenue)}`)))}
+          tipOf('Invoiced by month', x.series.filter((m) => S.data.periodMonths.includes(m.month)).map((m) => `${monthLong(m.month)}: ${money(m.revenue)}`)))}
         ${stat('Profit', money(fg.profit), `net margin ${pct(fg.netMargin)}`, fg.revenue == null ? '' : tipOf(`Profit over ${periodText()}`, [`Revenue: ${money(fg.revenue)}`,
           `Staff: −${money(x.headcountCost * S.data.months / 12)}`, `Overheads: −${money(x.overheads * S.data.months / 12)}`, `Direct costs: −${money(x.directCosts * S.data.months / 12)}`,
           `Sales and Operations: −${money(x.sharedShare * S.data.months / 12)}`, ...(x.fundShare ? [`Rewards fund: −${money(x.fundShare * S.data.months / 12)}`] : []), `Profit: ${money(fg.profit)}`]))}
@@ -263,7 +263,7 @@ function deptHtml(x) {
       </div>
       <h3>Units delivered each month</h3>${chart(x.series, { expected: expectedMonth, extra: (s) => [`Billable hours: ${num(s.billable, 1)}`, `Other hours: ${num(s.internal, 1)}`] })}
       <p class="muted small">The line is the planned ${pct(x.settings.plannedUtilisation)} of capacity: ${num(expectedMonth, 1)} Units a month.</p>
-      ${x.series.some((s) => s.revenue != null) ? `<h3>Revenue each month</h3>${chart(x.series, { key: 'revenue', money: true, label: 'Revenue' })}` : ''}
+      ${x.series.some((s) => s.revenue != null) ? `<h3>Invoiced each month</h3>${chart(x.series, { key: 'revenue', money: true, label: 'Revenue' })}` : ''}
     </div>
     <div class="card"><h2 style="margin-top:0">Capacity and prices</h2>
       <div class="pf-stats">
@@ -519,13 +519,13 @@ function setRevenue() {
   const z = S.set;
   const sell = z.departments.filter((d) => d.sellable);
   return `<div class="card"><h2 style="margin-top:0">Revenue</h2>
-      <p class="muted small" style="margin-top:0">Projecting and Service revenue comes from the WIP each month: the value of work done. Condor product sales aren't in the WIP, so add them here. A figure added here for a department and month replaces the WIP's for that month.</p>
+      <p class="muted small" style="margin-top:0">A figure added here for a department and month replaces what was invoiced for it that month.</p>
       ${z.revenue.length ? `<div class="st-table-wrap"><table class="st-table"><thead><tr><th>Month</th><th>Department</th><th>Amount (${sym()})</th><th>Note</th><th></th></tr></thead><tbody>
       ${z.revenue.map((r) => `<tr><td>${esc(monthLong(r.month))}</td><td>${esc(DEPT_NAMES[r.department])}</td><td>${money(r.amount, 2)}</td><td>${esc(r.note || '')}</td><td><button class="btn danger" type="button" data-pf-revenue-remove="${r.id}">Remove</button></td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted small">Nothing added yet.</p>'}</div>
     <form class="card pf-form" data-pf-revenue="new"><h2 style="margin-top:0">Add revenue</h2><div class="pf-grid">
       <label>Month<input type="month" name="month" required></label>
-      <label>Department<select name="department">${sell.map((d) => `<option value="${d.id}"${d.id === 'condor' ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>
+      <label>Department<select name="department">${sell.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label>
       <label>Amount (${sym()})<input type="number" step="any" name="amount" required></label><label>Note<input name="note" maxlength="200"></label>
     </div><div class="row" style="margin-top:1rem"><button class="btn" type="submit">Add</button></div></form>`;
 }
