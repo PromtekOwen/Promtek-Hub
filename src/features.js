@@ -148,6 +148,7 @@ export const FEATURES = [
   f('performance', 'live', 'Update to now, for live figures including this month so far', '2026-11-28'),
   f('performance', 'breakdowns', 'Hover over a score or figure to see what makes it up', '2026-11-28'),
   f('performance', 'xpvelocity', 'XP from Velocity: XP rates follow how finished work compares with its quotes, worked out each Monday', '2026-11-28'),
+  f('performance', 'workload', 'Workload ahead: hours each department can expect over the next six months from won and likely quotes, against the hours it has planned', '2026-11-28'),
   f('xp', 'xpvelocity', 'Your XP rate this week, from how your finished jobs compared with their quotes', '2026-11-28'),
 
   // COSHH

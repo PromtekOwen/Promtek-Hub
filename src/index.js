@@ -1241,6 +1241,7 @@ async function route(request, env, url, user) {
         person: () => P.personDetail(env, user, { id: q('id'), country: q('country') }),
         settings: () => P.settingsView(env, user, { country: q('country') }),
         xp: () => P.xpView(env, user),
+        workload: async () => (await import('./forecast.js')).forecast(env, user, { country: q('country') }),
       };
       if (get[sub]) return json(await get[sub]());
     }

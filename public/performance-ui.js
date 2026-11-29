@@ -7,7 +7,7 @@ const S = {
   country: 'uk', months: 3, live: false, liveAt: null, tab: 'overview', data: null, people: null, person: null, personId: null, deptFilter: '',
   setTab: 'general', set: null, inSettings: false, error: null, busy: false,
 };
-const TABS = [['overview', 'Overview'], ['projecting', 'Projecting'], ['service', 'Service'], ['condor', 'Condor'], ['operations', 'Operations'], ['sales', 'Sales'], ['people', 'People'], ['fund', 'Rewards fund']];
+const TABS = [['overview', 'Overview'], ['projecting', 'Projecting'], ['service', 'Service'], ['condor', 'Condor'], ['operations', 'Operations'], ['sales', 'Sales'], ['workload', 'Workload ahead'], ['people', 'People'], ['fund', 'Rewards fund']];
 const SET_TABS = [['general', 'General'], ['departments', 'Departments'], ['scores', 'Scores'], ['fund', 'Rewards fund'], ['xp', 'XP from Velocity'], ['expenses', 'Expenses'], ['revenue', 'Revenue'], ['access', 'Access']];
 const DEPTS = ['projecting', 'service', 'condor', 'operations', 'sales'];
 const DEPT_NAMES = { projecting: 'Projecting', service: 'Service', condor: 'Condor', operations: 'Operations', sales: 'Sales' };
@@ -98,6 +98,7 @@ export async function settingsRender() {
 async function load() {
   try {
     if (S.tab === 'people' || DEPTS.includes(S.tab) || S.personId) S.people = await get(`people?country=${S.country}`);
+    if (S.tab === 'workload') S.workload = await get(`workload?country=${S.country}`).catch((err) => ({ error: err.message }));
     if (S.personId) S.person = await get(`person?id=${encodeURIComponent(S.personId)}&country=${S.country}`).catch((err) => { S.personId = null; throw err; });
     S.data = await get(`overview?country=${S.country}&months=${S.months}${S.live ? '&live=1' : ''}`);
     if (S.live) S.data.liveAt = S.liveAt;
@@ -138,8 +139,58 @@ function html() {
       ${depts.map((x) => scoreCard(x.id, x.name, x.score, scoreTip(`How ${x.name}'s score is made up`, x.kpis.map((k) => ({ name: `${k.name} ${fmt(k.value, k.format)}`, score: k.score, weight: k.weight }))))).join('')}
     </div>
     <nav class="st-tabs" aria-label="Performance">${TABS.map(([k, l]) => `<button class="st-tab${S.tab === k ? ' on' : ''}" data-pf-tab="${k}">${l}</button>`).join('')}</nav>
-    ${S.personId && S.person ? personHtml() : S.tab === 'overview' ? overviewHtml() : S.tab === 'people' ? peopleHtml() : S.tab === 'fund' ? fundHtml() : deptHtml(depts.find((x) => x.id === S.tab))}
+    ${S.personId && S.person ? personHtml() : S.tab === 'overview' ? overviewHtml() : S.tab === 'people' ? peopleHtml() : S.tab === 'fund' ? fundHtml() : S.tab === 'workload' ? workloadHtml() : deptHtml(depts.find((x) => x.id === S.tab))}
   </div>`;
+}
+
+// ---------- workload ahead ----------
+
+const wlMonth = (m) => (m ? new Date(`${m}-15T12:00:00`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '—');
+const wlHrs = (h) => (h == null || !Number.isFinite(h) ? '—' : `${Math.round(h).toLocaleString('en-GB')} h`);
+
+function workloadHtml() {
+  const w = S.workload;
+  if (!w) return '<div class="card"><p class="muted" style="margin:0">Loading…</p></div>';
+  if (w.error) return `<div class="card notice"><p style="margin:0">${esc(w.error)}</p></div>`;
+  const c = w.coverage;
+  if (!c.learnedFrom) return `<div class="card"><h2 style="margin-top:0">Workload ahead</h2><p>No finished order could be traced back to a won quote yet, so there's nothing to learn hours from. Orders are matched by the quote number on the order Epic in Jira, and time by the worklogs on its items.</p></div>`;
+  const depts = w.departments;
+  const cell = (g, d) => g.committed[d] + g.likely[d];
+  const rows = depts.map((d) => {
+    const cells = w.grid.map((g) => {
+      const total = cell(g, d.id), load = d.planned ? total / d.planned : null;
+      const cls = load == null ? '' : load > 1.1 ? ' wl-over' : load < 0.6 ? ' wl-under' : ' wl-ok';
+      return `<td class="wl-cell${cls}" data-tip="${esc(`${d.name}, ${wlMonth(g.month)}\nWon and running: ${wlHrs(g.committed[d.id])}\nLikely from pending: ${wlHrs(g.likely[d.id])}\nPlanned for customer work: ${wlHrs(d.planned)}`)}" tabindex="0">
+        <b>${wlHrs(total)}</b><span class="wl-meter"><i style="width:${Math.min(100, (g.committed[d.id] / (d.planned || total || 1)) * 100)}%"></i><s style="width:${Math.min(100, (total / (d.planned || total || 1)) * 100)}%"></s></span><small>${load == null ? '' : `${pct(load)} of planned`}</small></td>`;
+    }).join('');
+    return `<tr><th scope="row">${esc(d.name)}<small class="muted">${wlHrs(d.planned)} planned a month</small></th>${cells}</tr>`;
+  }).join('');
+  const pastRows = depts.map((d) => `<tr><td>${esc(d.name)}</td>${w.past.map((p) => `<td>${wlHrs(p.hours[d.id])}</td>`).join('')}<td>${wlHrs(d.planned)}</td></tr>`).join('');
+  return `<div class="card"><h2 style="margin-top:0">Workload ahead</h2>
+      <p class="muted small" style="margin-top:0">Hours of work each department can expect, from orders already won and still running, and from pending quotes at their likelihood of being won. Planned is the department's billable hours at its planned utilisation.</p>
+      <div class="st-table-wrap"><table class="st-table wl-table"><thead><tr><th></th>${w.grid.map((g) => `<th>${wlMonth(g.month)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="wl-key"><span><i></i>Won and running</span><span><s></s>Likely from pending</span><span class="wl-over">Over 110% of planned</span><span class="wl-under">Under 60%</span></p></div>
+    <div class="pf-stats">
+      ${stat('Left on won orders', wlHrs(w.totals.running), 'still to do on orders won and running')}
+      ${stat('Likely from pending', wlHrs(w.totals.pending), `${w.totals.pendingCount} pending quotes, at their likelihood`)}
+      ${stat('Hours per 1,000', `${num(w.rates.perThousand, 1)} h`, `learned from ${c.learnedFrom} finished jobs`)}
+      ${stat('Won jobs traced', pct(c.wonJobs ? c.withHours / c.wonJobs : null), `${c.withHours} of ${c.wonJobs} won over four months ago have time logged`, `Of ${c.wonJobs} jobs won over four months ago, ${c.withOrder} have an order in Jira with their quote number and ${c.withHours} have time logged on it. The rest are mostly hardware or supply with no engineering, or orders where the quote number wasn't filled in.`)}
+    </div>
+    <div class="card"><h2 style="margin-top:0">Hours logged on orders</h2>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th>${w.past.map((p) => `<th>${wlMonth(p.month)}</th>`).join('')}<th>Planned a month</th></tr></thead><tbody>${pastRows}</tbody></table></div>
+      <p class="muted small">What's actually been logged on customer orders, to set the forecast against.</p></div>
+    <div class="card"><h2 style="margin-top:0">Hours per 1,000 quoted, by kind of quote</h2>
+      <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Kind</th><th>Finished jobs</th><th>Won value</th><th>Hours logged</th><th>Hours per 1,000 used</th></tr></thead>
+      <tbody>${w.rates.kinds.map((k) => `<tr><td>${esc(k.kind)}</td><td>${k.n}</td><td>${money(k.value)}</td><td>${wlHrs(k.hours)}</td><td>${num(k.used, 1)} h</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted small">A kind with few finished jobs is held towards the overall ${num(w.rates.perThousand, 1)} h until there's enough history. Of a job's hours, ${w.spread.slice(0, 3).map((x, i) => `${pct(x)} ${['come in the month it is won', 'the month after', 'the month after that'][i]}`).join(', ')}.</p></div>
+    <div class="pf-split">
+      <div class="card"><h2 style="margin-top:0">Most work left on won orders</h2>
+        <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Quote</th><th>Customer</th><th>Expected</th><th>Logged</th><th>Left</th></tr></thead>
+        <tbody>${w.running.map((r) => `<tr><td><b>${esc(r.key)}</b>${r.hasOrder ? '' : ' <small class="muted">no order yet</small>'}</td><td>${esc(r.customer || '—')}</td><td>${wlHrs(r.expected)}</td><td>${wlHrs(r.logged)}</td><td>${wlHrs(r.left)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None</td></tr>'}</tbody></table></div></div>
+      <div class="card"><h2 style="margin-top:0">Most likely work from pending quotes</h2>
+        <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Quote</th><th>Customer</th><th>If won</th><th>Likelihood</th><th>From</th></tr></thead>
+        <tbody>${w.pending.map((r) => `<tr><td><b>${esc(r.number || '—')}</b></td><td>${esc(r.customer || '—')}</td><td>${wlHrs(r.hoursIf)}</td><td>${pct(r.likelihood)}${r.set ? ' <small class="muted">set by sales</small>' : ''}</td><td>${wlMonth(r.start)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">None</td></tr>'}</tbody></table></div></div>
+    </div>`;
 }
 
 function stat(label, value, sub = '', tip = '') {
@@ -586,7 +637,7 @@ function onClick(e) {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.pfCountry) { if (S.country === t.dataset.pfCountry) return; S.country = t.dataset.pfCountry; S.personId = null; S.person = null; S.people = null; refresh(); return; }
-  if (t.dataset.pfTab) { S.tab = t.dataset.pfTab; S.personId = null; S.person = null; if ((DEPTS.includes(S.tab) || S.tab === 'people') && !S.people) { refresh(); return; } redraw(); return; }
+  if (t.dataset.pfTab) { S.tab = t.dataset.pfTab; S.personId = null; S.person = null; if (((DEPTS.includes(S.tab) || S.tab === 'people') && !S.people) || (S.tab === 'workload' && S.workload?.country !== S.country)) { refresh(); return; } redraw(); return; }
   if (t.dataset.pfPerson) { S.personId = t.dataset.pfPerson; refresh().then(() => window.scrollTo(0, 0)); return; }
   if (t.hasAttribute('data-pf-goto-scores')) { S.setTab = 'scores'; return; }
   if (t.hasAttribute('data-pf-refresh')) {

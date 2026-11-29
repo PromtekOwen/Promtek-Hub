@@ -3348,3 +3348,22 @@ p .cust-shield { width: 18px; height: 18px; }
 .qs-key { display: inline-flex; align-items: center; gap: .3rem; } .qs-key i, .qs-key b { display: inline-block; width: .7rem; height: .7rem; border-radius: 2px; }
 .qs-key i { background: color-mix(in srgb, var(--blue-deep) 35%, transparent); } .qs-key b { background: var(--blue-deep); margin-left: .4rem; }
 @media (max-width: 640px) { .qs-split { grid-template-columns: 1fr; } }
+.wl-table th[scope="row"] { text-align: left; white-space: normal; min-width: 9rem; }
+.wl-table th[scope="row"] small { display: block; font-weight: 400; }
+.wl-table td.wl-cell { min-width: 7.5rem; vertical-align: top; }
+.wl-cell b { display: block; }
+.wl-cell small { display: block; font-size: .78rem; opacity: .8; }
+.wl-meter { position: relative; display: block; height: .55rem; margin: .3rem 0 .2rem; border-radius: 999px; background: var(--line); overflow: hidden; }
+.wl-meter i, .wl-meter s { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; text-decoration: none; }
+.wl-meter s { background: color-mix(in srgb, var(--blue-deep) 35%, transparent); }
+.wl-meter i { background: var(--blue-deep); z-index: 1; }
+.wl-cell.wl-over { background: color-mix(in srgb, #d9822b 16%, transparent); }
+.wl-cell.wl-under { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.wl-key { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; font-size: .82rem; margin: .6rem 0 0; }
+.wl-key span { display: inline-flex; align-items: center; gap: .35rem; }
+.wl-key i, .wl-key s { display: inline-block; width: .8rem; height: .55rem; border-radius: 999px; }
+.wl-key i { background: var(--blue-deep); } .wl-key s { background: color-mix(in srgb, var(--blue-deep) 35%, transparent); }
+.wl-key .wl-over, .wl-key .wl-under { padding: .1rem .45rem; border-radius: 4px; }
+.wl-key .wl-over { background: color-mix(in srgb, #d9822b 16%, transparent); } .wl-key .wl-under { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.pf-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 34rem), 1fr)); gap: 1rem; }
+.pf-split > .card { min-width: 0; }
