@@ -105,7 +105,7 @@ export default {
     if (estimate) return Response.redirect(`${url.origin}/#/condor?estimate=${estimate[1].toUpperCase()}`, 302);
     // Quoter's webhook: it can't sign in, so its deliveries are checked by their hash instead.
     // Cloudflare Access needs a Bypass rule for this one path (SETUP.md, Part 21).
-    if (url.pathname === '/hooks/quoter') return (await import('./quotestatus.js')).webhook(request, rawEnv);
+    if (url.pathname === '/hooks/quoter') return (await import('./quotestatus.js')).webhook(request, rawEnv, ctx);
     if (!url.pathname.startsWith('/api/')) return rawEnv.ASSETS.fetch(request);
 
     if (fromAnotherSite(request, url)) return json({ error: 'That request didn\'t come from the hub.' }, 403);
@@ -878,6 +878,42 @@ async function route(request, env, url, user) {
       let run = null;
       try { run = await Con.run(env, { force: true }); } catch (err) { run = { error: err.message }; }
       return json({ ...r, run });
+    }
+    // The contract builder, and contracts set up from accepted quotes.
+    if (pathname.startsWith('/api/contracts/builder')) {
+      const CS = await import('./contractsetup.js');
+      const sub = pathname.slice('/api/contracts/builder'.length);
+      if (method === 'GET' && sub === '') return json(await CS.builder(env, user));
+      if (method === 'GET' && sub === '/renewal') return json(await CS.renewal(env, user, url.searchParams.get('key') || ''));
+      if (method === 'GET' && sub === '/oa') {
+        const bytes = await CS.previewOa(env, user, { id: url.searchParams.get('setup'), draftId: url.searchParams.get('draft') });
+        return new Response(bytes, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': 'inline; filename="Order Acknowledgement.pdf"', 'Cache-Control': 'no-store' } });
+      }
+      if (method === 'POST' && sub === '/draft') {
+        const r = await CS.saveDraft(env, user, body);
+        await Audit.record(env, user, { area: 'Service contracts', action: body.id ? 'Contract draft changed' : 'Contract draft made', subjectType: 'contract-draft', subjectId: String(r.id),
+          label: body.spec?.customer || body.spec?.projectKey || 'Contract draft', changes: [{ label: 'Total', before: '', after: String(r.total) }] });
+        return json(r);
+      }
+      if (method === 'POST' && sub === '/delete') {
+        const r = await CS.deleteDraft(env, user, body.id);
+        await Audit.record(env, user, { area: 'Service contracts', action: 'Contract draft deleted', subjectType: 'contract-draft', subjectId: String(body.id), label: r.deleted.customer || 'Contract draft', changes: [{ label: 'Draft', before: r.deleted.customer || '', after: 'Deleted' }] });
+        return json({ ok: true });
+      }
+      if (method === 'POST' && sub === '/retry') return json(await CS.retry(env, user, body.id));
+      if (method === 'POST' && sub === '/miles') return json(await CS.milesFor(env, user, body));
+      if (method === 'POST' && sub === '/project') {
+        const r = await CS.chooseProject(env, user, body);
+        await Audit.record(env, user, { area: 'Service contracts', action: 'Customer chosen for an accepted contract', subjectType: 'contract-setup', subjectId: String(body.id), label: r.quoteNumber || '', changes: [{ label: 'Customer', before: '', after: body.projectKey }] });
+        return json(r);
+      }
+      if (method === 'POST' && sub === '/settings') {
+        const r = await CS.saveSettings(env, user, body);
+        await Audit.record(env, user, { area: 'Service contracts', action: 'Contract builder settings changed', label: body.country === 'sa' ? 'South Africa' : 'UK',
+          changes: [{ label: 'Settings', before: JSON.stringify(r.before).slice(0, 400), after: JSON.stringify(r.after).slice(0, 400) }] });
+        return json({ ok: true });
+      }
+      return json({ error: 'Not found' }, 404);
     }
     if (method === 'POST' && pathname === '/api/contracts/refresh') {
       if (!user.isAdmin) return json({ error: 'Admin only.' }, 403);

@@ -126,7 +126,7 @@ async function search(b, jql, fields, pageSize = 100) {
 }
 
 // Moves an issue to a status, through the steps in `via` if Jira has no direct way.
-async function moveTo(b, key, target, via = []) {
+export async function moveTo(b, key, target, via = []) {
   const steps = [...via];
   for (let hop = 0; hop < 4; hop++) {
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${key}/transitions`);
@@ -907,9 +907,10 @@ async function applyStatuses(env, b, st, today) {
       const n = tokenCounts(tokens);
       const visits = (k) => st.items.filter((i) => i.contract_key === c.issue_key && i.kind === k);
       const line = (k, label) => { const v = visits(k); return v.length ? `\n${label}: ${v.filter((x) => x.done).length} of ${v.length} done` : ''; };
-      await tell(env, { kind: 'contract-renewal', dedupe: `contract-renewal:${c.issue_key}:${c.end_date}`,
+      const admins = await (await import('./contractsetup.js')).tileAdminEmails(env).catch(() => []);
+      await tell(env, { kind: 'contract-renewal', dedupe: `contract-renewal:${c.issue_key}:${c.end_date}`, also: admins,
         subject: `${c.customer}'s service contract is due for renewal`,
-        body: `${c.issue_key} (${c.tier || 'no tier'}) ends on ${fmtDate(c.end_date)}.\n\nTokens: ${n.spent} used, ${n.allocated} set aside for jobs, ${n.free} free, of ${n.total}${line('visit', 'Service visits')}${line('calibration', 'Calibration visits')}${line('obsolescence', 'Obsolescence survey')}\n\nOpen Service contracts in the hub for the full picture.` });
+        body: `${c.issue_key} (${c.tier || 'no tier'}) ends on ${fmtDate(c.end_date)}.\n\nTokens: ${n.spent} used, ${n.allocated} set aside for jobs, ${n.free} free, of ${n.total}${line('visit', 'Service visits')}${line('calibration', 'Calibration visits')}${line('obsolescence', 'Obsolescence survey')}\n\nOpen the contract in Service contracts and choose Renew to start next year's contract with this one's details filled in.` });
     }
   }
 }

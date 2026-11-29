@@ -170,6 +170,8 @@ export const FEATURES = [
   f('contracts', 'list', 'Each customer\'s service contract: status, tier, visits done and tokens'),
   f('contracts', 'tracking', 'Contracts moved on automatically as dates arrive, with alerts'),
   f('contracts', 'insights', 'Insights across every contract'),
+  f('contracts', 'builder', 'Contract builder: new contracts and renewals priced as Quoter prices them, with what to enter in Quoter', '2026-11-28'),
+  f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 
   // Capacity
   f('capacity', 'who', 'Who has what on, and who has room'),

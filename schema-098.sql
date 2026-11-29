@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS contract_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, country TEXT NOT NULL, project_key TEXT, customer TEXT, renewal_of TEXT, quote_number TEXT, status TEXT NOT NULL DEFAULT 'draft', spec TEXT NOT NULL, total REAL, setup_id INTEGER, created_by TEXT, created_at TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS contract_drafts_quote ON contract_drafts (quote_number);
+CREATE TABLE IF NOT EXISTS contract_setups (id INTEGER PRIMARY KEY AUTOINCREMENT, quoter_id TEXT UNIQUE, quote_number TEXT, draft_id INTEGER, country TEXT NOT NULL, project_key TEXT, customer TEXT, contract_key TEXT, spec TEXT NOT NULL, quote TEXT, accepted_on TEXT NOT NULL, status TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '{}', error TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS contract_setups_status ON contract_setups (status);

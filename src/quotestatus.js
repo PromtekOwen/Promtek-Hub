@@ -59,7 +59,7 @@ async function logHook(env, ok, detail, quoterId = null) {
 }
 
 // Quoter's POST. Answers quickly; Quoter only needs to hear it arrived.
-export async function webhook(request, env) {
+export async function webhook(request, env, ctx = null) {
   if (request.method !== 'POST') return new Response('Quoter sends quotes here.', { status: 405 });
   if (!env.QUOTER_WEBHOOK_KEY) { await logHook(env, false, 'The hash key secret (QUOTER_WEBHOOK_KEY) isn\'t set in the hub'); return new Response('Not set up', { status: 503 }); }
   let form;
@@ -81,6 +81,21 @@ export async function webhook(request, env) {
   try {
     const r = await saveFromQuoter(env, q);
     await logHook(env, true, `${r.created ? 'New quote' : r.changed.length ? `Changed ${r.changed.join(', ')}` : 'No change'}: ${q.number || q.name || q.id}`, String(q.id));
+    // A service contract quote: tied to its draft, and set up in Jira once it's accepted.
+    try {
+      const CS = await import('./contractsetup.js');
+      const c = await CS.fromQuoter(env, q);
+      if (c?.queued && !c.already) {
+        await logHook(env, true, `Accepted service contract: setting it up in Jira (${q.number || q.id})`, String(q.id));
+        const work = CS.runSetup(env, c.setup).catch((err) => console.error('Contract set-up:', err));
+        if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
+      } else if (c?.setup && !c.queued && !c.already) {
+        await logHook(env, true, `Accepted service contract waiting for its customer to be chosen (${q.number || q.id})`, String(q.id));
+      }
+    } catch (err) {
+      console.error('Contract from Quoter:', err);
+      await logHook(env, false, `Accepted service contract couldn't be queued: ${err.message}`, String(q.id));
+    }
   } catch (err) {
     console.error('Quoter webhook:', err);
     await logHook(env, false, `Couldn't save it: ${err.message}`, String(q.id));

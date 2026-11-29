@@ -631,6 +631,22 @@ The **Service contracts** tile shows each customer's Service Contract item from 
 
 **Logging time** to a Service Contract item first asks whether it was really a contracted visit, and offers that customer's visits instead.
 
+### Contract builder, and contracts from accepted quotes
+
+**Setting it up:** run every line of `schema-098.sql` in the D1 console. The Quoter webhook from Part 21 must already be set up; nothing else is needed. Then, as an admin of the tile, open **Contract builder → Prices and people**: check the prices (they start as the UK prices on current contract quotes; South Africa's start as a copy and need setting in rand), choose who each kind of item is assigned to, and type the name the Order Acknowledgement is signed with.
+
+**Building a contract.** **New contract**, or **Renew** on any contract's page, which fills in the customer, tier, tokens, visits and bank holiday cover from the current contract and starts the dates the day after it ends. Choose the tier, dates, tokens, visits (with engineers and days each), phone support, bank holiday cover, obsolescence report, invoicing and mileage (worked out from the site address). The price is worked out as Quoter works it out. **In Quoter** lists every item and quantity, the invoicing option and the date lines to enter; **Copy for Quoter** copies them, with the configuration, equipment, weighers and schedule. Once the quote is made, type its Quoter quote number into the draft: that's how the hub knows which contract it is. (Contract quotes made in Quoter without the builder still work: the hub reads them from the quote's lines.)
+
+**When it's accepted.** Quoter's webhook tells the hub, and the hub:
+- creates the Service Contract item in the customer's Jira project (from the draft; otherwise from the quote number's project key, the organisation matches, or the project's name; if none fit, the contract waits under **Accepted contracts** for someone to choose the customer) with the tier, rate, UK or Africa, visit flags, start, end and chase-up dates, tokens, bank holiday cover, total, PO number, contact and address, and its own key as the SCON number;
+- creates everything under it in one go: every invoice ("Invoice 1 of 12", or one "100% Invoiced with Order Acknowledgement" when upfront) with its due date, every service and calibration visit ("Service Visit 1 of 2"), one Service Token per token, and the Obsolescence Report;
+- makes the Order Acknowledgement (MD11 for the UK, MD12 for South Africa) and attaches it to the contract and the first invoice, and attaches the quote PDF from Quoter;
+- moves the contract to Contract Confirmed. From there the tile moves it on by its dates as usual.
+
+The first invoice is due the day the contract is accepted; the rest fall on the start date's day of the month, each invoicing period after the start. The PO number comes from Quoter's checkout field when the customer accepted it, otherwise from the quote's notes when it was marked ordered; with neither, the field is left blank. If Jira refuses anything, the contract shows **Stopped** with Jira's reason and a **Retry** button; retrying carries on from where it stopped and never makes anything twice. The hub also retries by itself, and alerts if it has failed three times.
+
+**Renewal alerts** go to the Service team lead and the tile's admins on the chase-up date, and point to **Renew** on the contract.
+
 ## Part 14e2: PSC
 
 The **PSC** tile shows every support request: the PSC issue types (Incident, Further Investigation, PSC, Problem, Change, Service Request, plus Snag and Sub-Snag when asked for) in the PSC project and the customer projects. The Service team, team leads, Management and admins see it. It's read from Jira every 10 minutes by the background job, and straight away with **Refresh**.

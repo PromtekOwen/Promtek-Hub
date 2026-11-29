@@ -13758,8 +13758,8 @@ function conFlagOrgHtml(f) {
 }
 
 function conTabsHtml(data) {
-  if (!data.canInsights) return '';
-  return `<div class="tabs con-tabs">${[['contracts', 'Contracts'], ['insights', 'Insights']].map(([k, l]) =>
+  const tabs = [['contracts', 'Contracts'], ['builder', 'Contract builder'], ...(data.canInsights ? [['insights', 'Insights']] : [])];
+  return `<div class="tabs con-tabs">${tabs.map(([k, l]) =>
     `<button class="tab${conTab === k ? ' on' : ''}" data-con-tab="${k}">${l}</button>`).join('')}</div>`;
 }
 
@@ -13784,6 +13784,7 @@ async function contractsHtml() {
   if (conOpen) return contractDetailHtml();
   const [data, mine] = await Promise.all([api('/api/contracts'), api('/api/contracts/mine').catch(() => ({ time: [] }))]);
   if (conTab === 'insights' && data.canInsights) return conTabsHtml(data) + await contractInsightsHtml();
+  if (conTab === 'builder') return conTabsHtml(data) + await (await builderUi()).html();
   const today = data.today;
   const count = (fn) => data.contracts.filter(fn).length;
   const tiers = [...new Set(data.contracts.map((c) => c.tier).filter(Boolean))].sort();
@@ -13936,7 +13937,7 @@ async function contractDetailHtml() {
     <section class="card con-detail-head">
       <div class="con-head">
         <div class="con-name"><h2>${esc(c.customer)}</h2><p class="muted">${jiraLink(c.key)}${c.tier ? ` · ${esc(c.tier)}` : ''}${c.bankHoliday ? ' · covers bank holidays' : ''}</p></div>
-        <div class="con-tags">${c.bankHoliday ? bankHolidayIcon() : ''}${conStatus(c.status)}</div>
+        <div class="con-tags">${c.bankHoliday ? bankHolidayIcon() : ''}${conStatus(c.status)}<button class="btn secondary con-renew" data-con-renew="${esc(c.key)}">Renew</button></div>
       </div>
       <p class="con-dates">${fullDate(c.start)} to ${fullDate(c.end)} <span class="muted">· renewal ${fullDate(c.renewal)}${c.renewalSet ? '' : ' (a month before the end, as none is set in Jira)'}</span></p>
       ${conPeriodBar(c, today)}
@@ -14045,12 +14046,14 @@ async function contractsClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (t('a')) return false;
   const tab = t('[data-con-tab]');
-  if (tab) { conTab = tab.dataset.conTab; conOpen = null; return render(); }
+  if (tab) { conTab = tab.dataset.conTab; conOpen = null; if (conTab === 'builder' && builderMod) builderMod.forget(); return render(); }
   const f = t('[data-con-filter]');
   if (f) { conFilter = f.dataset.conFilter; return render(); }
   if (t('[data-con-flags]')) { conAllFlags = !conAllFlags; return render(); }
   if (t('[data-con-load-orgs]')) { conOrgs = await api('/api/psc/orgs').catch((err) => ({ orgs: [], error: err.message })); return render(); }
   if (t('[data-con-back]')) { conOpen = null; return render(); }
+  const renew = t('[data-con-renew]');
+  if (renew) { const mod = await builderUi(); await mod.startRenewal(renew.dataset.conRenew); conTab = 'builder'; conOpen = null; window.scrollTo(0, 0); return render(); }
   if (await tokenClick(t)) return true;
   const charge = t('[data-con-charge]');
   if (charge) {
@@ -20675,6 +20678,14 @@ async function perfUi() {
   perfMod ||= await import('./performance-ui.js');
   perfMod.init({ api, esc, toast, saveFile, me: () => me });
   return perfMod;
+}
+
+// Service contracts' Contract builder, in its own module.
+let builderMod = null;
+async function builderUi() {
+  builderMod ||= await import('./contract-builder-ui.js');
+  builderMod.init({ api, esc, toast, render });
+  return builderMod;
 }
 
 // The Sales tile's Quote status tab, in its own module.

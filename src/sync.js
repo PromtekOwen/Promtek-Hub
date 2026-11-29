@@ -1025,6 +1025,7 @@ export async function runScheduled(rawEnv) {
       return r?.idle ? { idle: true } : r;
     },
     contracts: async () => {
+      await attempt('Contract set-ups', async () => (await import('./contractsetup.js')).processPending(env));
       const r = await attempt('Service contracts', async () => (await import('./contracts.js')).run(env));
       return r?.idle ? { idle: true } : r;
     },
