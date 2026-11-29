@@ -81,6 +81,7 @@ export const FEATURES = [
   f('quotes', 'spares', 'Critical Spares quotes: tick spares by section with quantities, and configure weighing spares', '2026-11-28'),
   f('quotes', 'supplierprices', 'Price Check: open each part on its supplier\'s website and confirm or update its cost, at least monthly, beside what Stock last paid', '2026-11-28'),
   f('quotes', 'quotestatus', 'Quote status: every Quoter quote\'s status straight from Quoter, with expected orders, conversion by customer and salesperson, and a history of changes', '2026-11-28'),
+  f('quotes', 'quotelikelihood', 'Quote status: each pending quote\'s likelihood of being won, from the customer\'s track record, value, kind of quote, who quoted and its age, with expected revenue from pending and an Insights view of trends and win rates', '2026-11-28'),
   f('quotes', 'costs', 'Change an item\'s cost on the quote, or use Stock\'s or the supplier\'s price, and send it to Quoter\'s item list', '2026-11-28'),
   f('quotes', 'businesscase', 'The description is now the Business Case, with bold, italic, underline, headings and lists that carry across to Jira and Quoter', '2026-11-28'),
 

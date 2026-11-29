@@ -1,11 +1,13 @@
 // The Sales tile's Quote status tab: every quote in Quoter, its status and totals, what sales expect
 // of it, and the conversion figures that follow.
 
+import { buildModel, BANDS, bandOf, typeOf, percentile } from './quote-likelihood.js';
+
 let H = null; // helpers from the hub: api, esc, toast, saveFile, render, me
 const view = document.getElementById('view');
 const WON = ['accepted', 'ordered', 'won', 'fulfilled'];
 const STATUS_NAMES = { draft: 'Draft', pending: 'Pending', accepted: 'Accepted', ordered: 'Ordered', won: 'Won', fulfilled: 'Fulfilled', lost: 'Lost', expired: 'Expired', declined: 'Declined' };
-const VIEWS = [['quotes', 'Quotes'], ['customers', 'Customers'], ['team', 'Sales team'], ['pipeline', 'Upcoming']];
+const VIEWS = [['quotes', 'Quotes'], ['customers', 'Customers'], ['team', 'Sales team'], ['pipeline', 'Upcoming'], ['insights', 'Insights']];
 
 const S = { country: 'uk', year: String(new Date().getFullYear()), status: 'all', owner: '', search: '', show: 'quotes', open: null, log: null, data: null, sort: 'created', error: null };
 
@@ -47,22 +49,26 @@ function shown() {
     .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
       expected: () => String(a.expected_month || '9999').localeCompare(String(b.expected_month || '9999')) }[S.sort] || (() => 0))());
 }
-// Each customer's conversion rate over every quote for the country, which is a quote's confidence unless one's been given.
-function conversions() {
-  const by = new Map();
-  for (const r of (S.data?.rows || []).filter((x) => x.country === S.country && x.status !== 'draft')) {
-    const k = r.customer || '';
-    const c = by.get(k) || { total: 0, won: 0 };
-    c.total++; if (isWon(r)) c.won++;
-    by.set(k, c);
-  }
-  return new Map([...by].map(([k, c]) => [k, c.total ? c.won / c.total : null]));
+// The likelihood model for the country, from every quote there (built once per load).
+let modelFor = null;
+function model() {
+  const key = `${S.country}|${S.data?.loadedAt}`;
+  if (modelFor?.key !== key) modelFor = { key, m: buildModel((S.data?.rows || []).filter((r) => r.country === S.country && r.status !== 'draft')) };
+  return modelFor.m;
 }
-const confidenceOf = (r, conv) => (r.confidence != null ? r.confidence : conv.get(r.customer || '') ?? null);
+// A quote's chance of being won: sales' own figure if set, otherwise the model's. Decided quotes are 1 or 0.
+function chance(r) {
+  if (isWon(r)) return 1;
+  if (r.status === 'lost' || r.status === 'expired' || r.status === 'declined') return 0;
+  if (r.confidence != null) return r.confidence;
+  return model().likelihood(r).p;
+}
+const sumExpected = (rows) => rows.filter((r) => r.status === 'pending').reduce((t, r) => t + (r.one_time || 0) * chance(r), 0);
+const winRate = (rows) => { const d = rows.filter((r) => isWon(r) || r.status === 'lost'); return d.length ? d.filter(isWon).length / d.length : null; };
 
 function groupBy(rows, key) {
   const m = new Map();
-  for (const r of rows) { const k = key(r) || '—'; if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
+  for (const r of rows) { const k = key(r) === '' || key(r) == null ? '—' : key(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }
   return m;
 }
 const sum = (rows, f = (r) => r.one_time || 0) => rows.reduce((t, r) => t + f(r), 0);
@@ -73,7 +79,7 @@ const avg = (xs) => { const v = xs.filter((x) => x != null); return v.length ? v
 
 export async function html() {
   if (!S.data) {
-    try { S.data = await H.api('/api/quote-status'); S.error = null; } catch (err) { S.error = err.message; }
+    try { S.data = await H.api('/api/quote-status'); S.data.loadedAt = Date.now(); S.error = null; } catch (err) { S.error = err.message; }
   }
   if (S.error) return `<div class="card"><p class="bad">${esc(S.error)}</p></div>`;
   const rows = base();
@@ -86,7 +92,8 @@ export async function html() {
       ${card('Total pipeline value', money(sum(rows)), `${rows.length} ${rows.length === 1 ? 'quote' : 'quotes'}`)}
       ${card('Pending pipeline', money(sum(pending)), `${pending.length} active`)}
       ${card('Lost quotes', String(lost.length), `Lost value ${money(sum(lost))}`)}
-      ${card('Conversion rate', pct(rows.length ? won.length / rows.length : null), `Won ${won.length} | Lost ${lost.length}`)}
+      ${card('Conversion rate', pct(rows.length ? won.length / rows.length : null), `Won ${won.length} | Lost ${lost.length} · ${pct(winRate(rows))} of decided quotes won`)}
+      ${card('Expected from pending', money(sumExpected(pending)), 'Each pending quote\'s value times its likelihood')}
     </div>`;
   const bar = `<div class="qs-bar">
       ${countries.size > 1 || S.country !== 'uk' ? `<span class="segment" role="group" aria-label="Country">${[['uk', 'UK'], ['sa', 'Africa']].map(([k, l]) => `<button class="seg${S.country === k ? ' on' : ''}" data-qs-country="${k}">${l}</button>`).join('')}</span>` : ''}
@@ -94,14 +101,13 @@ export async function html() {
       <label>Quoted by<select data-qs-owner><option value="">Everyone</option>${owners.map((o) => `<option${S.owner === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
       <span class="segment" role="group" aria-label="View">${VIEWS.map(([k, l]) => `<button class="seg${S.show === k ? ' on' : ''}" data-qs-show="${k}">${l}</button>`).join('')}</span>
     </div>`;
-  const body = { quotes: quotesHtml, customers: customersHtml, team: teamHtml, pipeline: pipelineHtml }[S.show]();
+  const body = { quotes: quotesHtml, customers: customersHtml, team: teamHtml, pipeline: pipelineHtml, insights: insightsHtml }[S.show]();
   return `<div data-qs-root>${bar}${cards}${body}</div>`;
 }
 const card = (label, value, sub) => `<div class="qs-card"><span>${esc(label)}</span><strong>${value}</strong><small>${esc(sub)}</small></div>`;
 
 function quotesHtml() {
   const rows = shown();
-  const conv = conversions();
   const filters = `<div class="qs-bar">
       <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['pending', 'Pending'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts']].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
       <input type="search" data-qs-search placeholder="Search quote, customer or name" value="${esc(S.search)}" aria-label="Search">
@@ -116,13 +122,13 @@ function quotesHtml() {
         <td>${esc(r.customer || '—')}<small class="muted">${esc(r.owner_name || '')}</small></td>
         <td>${dayText(created(r))}</td><td>${statusChip(r.status)}${r.won_date ? `<small class="muted">Won ${dayText(r.won_date)}</small>` : ''}</td>
         <td class="num">${money2(r.one_time)}${r.monthly ? `<small class="muted">+ ${money2(r.monthly)} a month</small>` : ''}</td>
-        <td class="num">${pct(confidenceOf(r, conv))}${r.confidence != null ? '<small class="muted">set</small>' : ''}</td><td>${monthText(r.expected_month)}</td></tr>
+        <td class="num">${r.status === 'pending' ? `${pct(chance(r))}${r.confidence != null ? '<small class="muted">set by sales</small>' : ''}` : isWon(r) ? '<span class="muted">Won</span>' : '—'}</td><td>${monthText(r.expected_month)}</td></tr>
       ${open ? `<tr class="qs-detail"><td colspan="7">${detailHtml(r)}</td></tr>` : ''}`;
   }).join('');
   return `${filters}<div class="card qs-table-card"><div class="table-wrap"><table class="qs-table">
-      <thead><tr><th>Quote</th><th>Customer and who quoted</th><th>Created</th><th>Status</th><th class="num">Value</th><th class="num">Confidence</th><th>Expected</th></tr></thead>
+      <thead><tr><th>Quote</th><th>Customer and who quoted</th><th>Created</th><th>Status</th><th class="num">Value</th><th class="num">Likelihood</th><th>Expected</th></tr></thead>
       <tbody>${body}</tbody></table></div>
-      <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, what's expected of it and its history. Confidence is the customer's conversion rate unless one is set.</p></div>`;
+      <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
 }
 
 function detailHtml(r) {
@@ -136,7 +142,7 @@ function detailHtml(r) {
         ${S.data.canImport ? `<button class="linklike" data-qs-hide="${r.id}">Hide this quote</button>` : ''}</div>
       <div class="qs-fields">
         ${f('expected_month', 'Expected order acceptance month', `<input type="month" data-qs-edit="expected_month" data-id="${r.id}" value="${val('expected_month')}">`)}
-        ${f('confidence', 'Confidence of order acceptance (%)', `<input type="number" min="0" max="100" step="1" data-qs-edit="confidence" data-id="${r.id}" value="${r.confidence != null ? Math.round(r.confidence * 1000) / 10 : ''}" placeholder="${(() => { const c = conversions().get(r.customer || ''); return c == null ? '' : Math.round(c * 100); })()}">`)}
+        ${f('confidence', 'Confidence of order acceptance (%), if you know better', `<input type="number" min="0" max="100" step="1" data-qs-edit="confidence" data-id="${r.id}" value="${r.confidence != null ? Math.round(r.confidence * 1000) / 10 : ''}" placeholder="${Math.round(model().likelihood(r).p * 100)}">`)}
         ${f('milestones', 'Milestone allocation (e.g. 70/30 or 50/40/10)', `<input data-qs-edit="milestones" data-id="${r.id}" value="${val('milestones')}">`)}
         ${f('milestone1', 'Milestone 1 expected date', `<input type="date" data-qs-edit="milestone1" data-id="${r.id}" value="${val('milestone1')}">`)}
         ${f('milestone2', 'Milestone 2 expected date', `<input type="date" data-qs-edit="milestone2" data-id="${r.id}" value="${val('milestone2')}">`)}
@@ -144,36 +150,49 @@ function detailHtml(r) {
         ${f('lost_feedback', 'If lost, feedback from the customer', `<textarea rows="2" data-qs-edit="lost_feedback" data-id="${r.id}">${val('lost_feedback')}</textarea>`)}
         ${f('comments', 'Comments', `<textarea rows="2" data-qs-edit="comments" data-id="${r.id}">${val('comments')}</textarea>`)}
       </div>
+      ${r.status === 'pending' ? whyHtml(r) : ''}
       <h3>History</h3>
       ${log == null ? '<p class="muted">Loading…</p>' : log.length ? `<ul class="plain qs-log">${log.map((l) => `<li><span class="muted">${new Date(l.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
           <strong>${esc(l.field)}</strong>${l.before != null || l.after != null ? `: ${esc(l.before ?? '(blank)')} → ${esc(l.after ?? '(blank)')}` : ''} <span class="muted">by ${esc(l.by_name || 'someone')}</span>${l.comment ? ` <em>${esc(l.comment)}</em>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No changes yet.</p>'}
     </div>`;
 }
 
+// What makes up a pending quote's likelihood.
+function whyHtml(r) {
+  const m = model();
+  const l = m.likelihood(r);
+  const eff = (e) => (Math.abs(e - 1) < 0.03 ? '<span class="muted">no real difference</span>' : e > 1 ? `<span class="good">${num1(e)}× more likely</span>` : `<span class="bad">${num1(1 / e)}× less likely</span>`);
+  return `<h3>Likelihood: ${pct(l.p)}${r.confidence != null ? ` <span class="muted">(sales have set ${pct(r.confidence)})</span>` : ''}</h3>
+    <ul class="plain qs-why"><li><span>Starting point</span><span>${pct(l.base)} of the ${m.decided} decided quotes were won</span></li>
+      ${l.parts.map((p) => `<li><span>${esc(p.factor)}: ${esc(p.factor === 'Value' ? bandName(bandOf(r.one_time)) : p.label)}</span><span>${eff(p.effect)} <small class="muted">${esc(p.note)}</small></span></li>`).join('')}</ul>`;
+}
+const num1 = (x) => (Math.round(x * 10) / 10).toLocaleString('en-GB');
+
 function customersHtml() {
   const rows = base();
   const groups = [...groupBy(rows, (r) => r.customer)].map(([name, rs]) => {
     const won = rs.filter(isWon), pend = rs.filter((r) => r.status === 'pending'), lost = rs.filter((r) => r.status === 'lost');
     const conv = rs.length ? won.length / rs.length : null;
-    return { name, n: rs.length, quoted: sum(rs), won: sum(won), projected: sum(rs) * (conv || 0), pending: sum(pend), nPend: pend.length, nLost: lost.length, nWon: won.length, conv, days: avg(won.map(daysToWin)) };
+    return { name, n: rs.length, quoted: sum(rs), won: sum(won), projected: sum(rs) * (conv || 0), pending: sum(pend), nPend: pend.length, nLost: lost.length, nWon: won.length, conv, rate: winRate(rs), expected: sumExpected(pend), days: avg(won.map(daysToWin)) };
   }).sort((a, b) => b.quoted - a.quoted);
   if (!groups.length) return '<div class="card"><p class="muted" style="margin:0">No quotes for these choices.</p></div>';
   return `<div class="card"><h2 style="margin-top:0">Customer conversion</h2><div class="table-wrap"><table class="qs-table qs-num">
-      <thead><tr><th>Customer</th><th>Quotes</th><th>Total quoted</th><th>Total won</th><th>Projected spend</th><th>Pending pipeline</th><th>Pending</th><th>Lost</th><th>Won</th><th>Conversion</th><th>Days to win</th></tr></thead>
-      <tbody>${groups.map((g) => `<tr><td>${esc(g.name)}</td><td>${g.n}</td><td>${money(g.quoted)}</td><td>${money(g.won)}</td><td>${money(g.projected)}</td><td>${money(g.pending)}</td><td>${g.nPend}</td><td>${g.nLost}</td><td>${g.nWon}</td><td>${pct(g.conv)}</td><td>${g.days == null ? '—' : Math.round(g.days)}</td></tr>`).join('')}</tbody></table></div>
-      <p class="help">Projected spend is the total quoted times the customer's conversion rate. Days to win runs from a quote's creation to its won date.</p></div>`;
+      <thead><tr><th>Customer</th><th>Quotes</th><th>Total quoted</th><th>Total won</th><th>Projected spend</th><th>Pending pipeline</th><th>Expected from pending</th><th>Pending</th><th>Lost</th><th>Won</th><th>Conversion</th><th>Win rate</th><th>Days to win</th></tr></thead>
+      <tbody>${groups.map((g) => `<tr><td>${esc(g.name)}</td><td>${g.n}</td><td>${money(g.quoted)}</td><td>${money(g.won)}</td><td>${money(g.projected)}</td><td>${money(g.pending)}</td><td>${money(g.expected)}</td><td>${g.nPend}</td><td>${g.nLost}</td><td>${g.nWon}</td><td>${pct(g.conv)}</td><td>${pct(g.rate)}</td><td>${g.days == null ? '—' : Math.round(g.days)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="help">Conversion is won ÷ every quote, as on the old sheet; win rate is won ÷ decided (won or lost), leaving pending quotes out. Projected spend is the total quoted times the conversion rate; expected from pending is each pending quote's value times its likelihood. Days to win runs from a quote's creation to its won date.</p></div>`;
 }
 
 function teamHtml() {
   const rows = base();
   const people = [...groupBy(rows, (r) => r.owner_name)].map(([name, rs]) => ({ name, n: rs.length, value: sum(rs), pend: rs.filter((r) => r.status === 'pending').length, lost: rs.filter((r) => r.status === 'lost').length,
-    won: rs.filter(isWon).length, wonValue: sum(rs.filter(isWon)) })).sort((a, b) => b.value - a.value);
+    won: rs.filter(isWon).length, wonValue: sum(rs.filter(isWon)), rate: winRate(rs), avgValue: rs.length ? sum(rs) / rs.length : null, expected: sumExpected(rs.filter((r) => r.status === 'pending')) })).sort((a, b) => b.value - a.value);
   const total = sum(rows);
   const statuses = [['Pending', rows.filter((r) => r.status === 'pending'), 'Active pipeline'], ['Lost', rows.filter((r) => r.status === 'lost'), 'Unsuccessful'], ['Won / converted', rows.filter(isWon), 'Closed won']];
   return `<div class="card"><h2 style="margin-top:0">By who quoted</h2><div class="table-wrap"><table class="qs-table qs-num">
-      <thead><tr><th>Quoted by</th><th>Quotes</th><th>Pipeline</th><th>Pending</th><th>Lost</th><th>Won</th><th>Won value</th><th>Conversion</th></tr></thead>
-      <tbody>${people.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.n}</td><td>${money(p.value)}</td><td>${p.pend}</td><td>${p.lost}</td><td>${p.won}</td><td>${money(p.wonValue)}</td><td>${pct(p.n ? p.won / p.n : null)}</td></tr>`).join('')}
-        <tr class="qs-total"><td>Team total</td><td>${rows.length}</td><td>${money(total)}</td><td>${statuses[0][1].length}</td><td>${statuses[1][1].length}</td><td>${statuses[2][1].length}</td><td>${money(sum(statuses[2][1]))}</td><td>${pct(rows.length ? statuses[2][1].length / rows.length : null)}</td></tr></tbody></table></div></div>
+      <thead><tr><th>Quoted by</th><th>Quotes</th><th>Pipeline</th><th>Average quote</th><th>Pending</th><th>Expected from pending</th><th>Lost</th><th>Won</th><th>Won value</th><th>Conversion</th><th>Win rate</th></tr></thead>
+      <tbody>${people.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.n}</td><td>${money(p.value)}</td><td>${money(p.avgValue)}</td><td>${p.pend}</td><td>${money(p.expected)}</td><td>${p.lost}</td><td>${p.won}</td><td>${money(p.wonValue)}</td><td>${pct(p.n ? p.won / p.n : null)}</td><td>${pct(p.rate)}</td></tr>`).join('')}
+        <tr class="qs-total"><td>Team total</td><td>${rows.length}</td><td>${money(total)}</td><td>${money(rows.length ? total / rows.length : null)}</td><td>${statuses[0][1].length}</td><td>${money(sumExpected(statuses[0][1]))}</td><td>${statuses[1][1].length}</td><td>${statuses[2][1].length}</td><td>${money(sum(statuses[2][1]))}</td><td>${pct(rows.length ? statuses[2][1].length / rows.length : null)}</td><td>${pct(winRate(rows))}</td></tr></tbody></table></div>
+      <p class="help">Win rates differ partly because people quote different kinds of work: small service quotes are won far more often than large projects.</p></div>
     <div class="card"><h2 style="margin-top:0">By status</h2><div class="table-wrap"><table class="qs-table qs-num">
       <thead><tr><th>Status</th><th>Quotes</th><th>Total value</th><th>Of the pipeline</th><th>Outcome</th></tr></thead>
       <tbody>${statuses.map(([l, rs, o]) => `<tr><td>${l}</td><td>${rs.length}</td><td>${money(sum(rs))}</td><td>${pct(total ? sum(rs) / total : null)}</td><td>${o}</td></tr>`).join('')}</tbody></table></div></div>`;
@@ -184,8 +203,7 @@ function pipelineHtml() {
   const months = [0, 1, 2].map((i) => { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 15)); return d.toISOString().slice(0, 7); });
   const all = (S.data.rows || []).filter((r) => r.country === S.country && r.status !== 'draft' && (!S.owner || r.owner_name === S.owner));
   const upcoming = all.filter((r) => r.status === 'pending' && months.includes(r.expected_month)).sort((a, b) => a.expected_month.localeCompare(b.expected_month) || (b.one_time || 0) - (a.one_time || 0));
-  const conv = conversions();
-  const weighted = upcoming.reduce((t, r) => t + (r.one_time || 0) * (confidenceOf(r, conv) ?? 0), 0);
+  const weighted = upcoming.reduce((t, r) => t + (r.one_time || 0) * chance(r), 0);
   const won = base().filter(isWon);
   const k = (x) => `${sym()}${x.toLocaleString('en-GB')}`;
   const bands = [[`Up to ${k(20000)}`, 0, 20000], [`${k(20000)} to ${k(50000)}`, 20000, 50000], [`Over ${k(50000)}`, 50000, Infinity]].map(([l, lo, hi]) => {
@@ -193,19 +211,110 @@ function pipelineHtml() {
     return { l, n: rs.length, days: avg(rs.map(daysToWin)) };
   });
   return `<div class="qs-cards">
-      ${card('Upcoming projected revenue', money(sum(upcoming)), `${money(weighted)} at each quote's confidence`)}
+      ${card('Upcoming projected revenue', money(sum(upcoming)), `${money(weighted)} at each quote's likelihood`)}
       ${card('Scheduled deals', String(upcoming.length), 'Pending, expected in the window')}
       ${card('Target closing window', `${monthText(months[0])} – ${monthText(months[2])}`, 'This month and the next two')}
     </div>
     <div class="card"><h2 style="margin-top:0">Expected in the next three months</h2>
-      ${upcoming.length ? `<div class="table-wrap"><table class="qs-table"><thead><tr><th>Quote</th><th>Customer</th><th>Quote name</th><th>Quoted by</th><th>Expected</th><th class="num">Confidence</th><th class="num">Value</th></tr></thead>
+      ${upcoming.length ? `<div class="table-wrap"><table class="qs-table"><thead><tr><th>Quote</th><th>Customer</th><th>Quote name</th><th>Quoted by</th><th>Expected</th><th class="num">Likelihood</th><th class="num">Value</th></tr></thead>
         <tbody>${upcoming.map((r) => `<tr class="qs-row" data-qs-goto="${r.id}" tabindex="0"><td><strong>${esc(number(r))}</strong></td><td>${esc(r.customer || '—')}</td><td>${esc(r.name || '—')}</td><td>${esc(r.owner_name || '—')}</td><td>${monthText(r.expected_month)}</td>
-          <td class="num">${pct(confidenceOf(r, conv))}</td><td class="num">${money(r.one_time)}</td></tr>`).join('')}</tbody></table></div>`
+          <td class="num">${pct(chance(r))}</td><td class="num">${money(r.one_time)}</td></tr>`).join('')}</tbody></table></div>`
         : '<p class="muted" style="margin:0">No pending quotes have an expected month in the window. Set one on a quote under Quotes.</p>'}</div>
     <div class="card"><h2 style="margin-top:0">Average time to win</h2><div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Value</th><th>Won</th><th>Average days</th></tr></thead>
       <tbody>${bands.map((b) => `<tr><td>${esc(b.l)}</td><td>${b.n}</td><td>${b.days == null ? '—' : Math.round(b.days * 10) / 10}</td></tr>`).join('')}</tbody></table></div>
       <p class="help">Quotes won among those created in the period chosen, from creation to the won date.</p></div>`;
 }
+
+// Trends and figures for sales and finance, over the quotes in the period chosen.
+function insightsHtml() {
+  const rows = base();
+  if (!rows.length) return '<div class="card"><p class="muted" style="margin:0">No quotes in the period chosen.</p></div>';
+  const m = model();
+  const won = rows.filter(isWon), lost = rows.filter((r) => r.status === 'lost'), pend = rows.filter((r) => r.status === 'pending');
+  const values = rows.map((r) => r.one_time || 0);
+  const days = won.map(daysToWin).filter((d) => d != null);
+  const today = new Date().toISOString().slice(0, 10);
+  const age = (r) => Math.max(0, Math.round((new Date(today) - new Date(created(r))) / 86_400_000));
+  const rate = (rs) => { const w = rs.filter(isWon).length, d = w + rs.filter((r) => r.status === 'lost').length; return d ? `${pct(w / d)} <small class="muted">${w} of ${d}</small>` : '—'; };
+
+  // Month by month: quotes created that month and how they've gone.
+  const months = [...groupBy(rows, (r) => created(r).slice(0, 7))].filter(([k]) => k).sort((a, b) => a[0].localeCompare(b[0]));
+  const top = Math.max(...months.map(([, rs]) => sum(rs)), 1);
+  const monthRows = months.map(([k, rs]) => `<tr><td>${monthText(k)}</td><td>${rs.length}</td><td>${money(sum(rs))}</td>
+    <td class="qs-barcell"><span class="qs-bar"><i style="width:${(sum(rs) / top) * 100}%"></i><b style="width:${(sum(rs.filter(isWon)) / top) * 100}%"></b></span></td>
+    <td>${rs.filter(isWon).length}</td><td>${money(sum(rs.filter(isWon)))}</td><td>${rate(rs)}</td><td>${money(sumExpected(rs))}</td></tr>`).join('');
+
+  // By value band and by kind of quote.
+  const byGroup = (key, order) => {
+    const g = groupBy(rows, key);
+    return (order || [...g.keys()].sort((a, b) => sum(g.get(b)) - sum(g.get(a)))).filter((k) => g.has(k)).map((k) => {
+      const rs = g.get(k);
+      return `<tr><td>${esc(typeof k === 'number' ? bandName(k) : k)}</td><td>${rs.length}</td><td>${money(sum(rs))}</td><td>${rate(rs)}</td><td>${money(sum(rs.filter(isWon)))}</td><td>${rs.filter((r) => r.status === 'pending').length}</td><td>${money(sumExpected(rs))}</td></tr>`;
+    }).join('');
+  };
+  const groupHead = (first) => `<thead><tr><th>${first}</th><th>Quotes</th><th>Quoted</th><th>Win rate</th><th>Won value</th><th>Pending</th><th>Expected from pending</th></tr></thead>`;
+
+  // New against existing customers: was this the customer's first quote for the country?
+  const all = (S.data.rows || []).filter((r) => r.country === S.country && r.status !== 'draft');
+  const first = new Map();
+  for (const r of [...all].sort((a, b) => created(a).localeCompare(created(b)))) if (!first.has(r.customer || '')) first.set(r.customer || '', r.id);
+  const isNew = (r) => first.get(r.customer || '') === r.id;
+  const newRows = rows.filter(isNew), oldRows = rows.filter((r) => !isNew(r));
+
+  // Customers: how much of what's won comes from the biggest few.
+  const custWon = [...groupBy(won, (r) => r.customer || '—')].map(([k, rs]) => [k, sum(rs), rs.length]).sort((a, b) => b[1] - a[1]);
+  const wonTotal = sum(won);
+  const top5 = custWon.slice(0, 5).reduce((t, x) => t + x[1], 0);
+  const repeat = [...groupBy(rows, (r) => r.customer || '')].filter(([k, rs]) => k && rs.length > 1).length;
+  const customers = new Set(rows.map((r) => r.customer).filter(Boolean)).size;
+
+  // Pending quotes by age.
+  const ages = [[0, 30, 'Under 30 days'], [30, 90, '30 to 90 days'], [90, 180, '90 to 180 days'], [180, Infinity, 'Over 180 days']].map(([lo, hi, l]) => {
+    const rs = pend.filter((r) => age(r) >= lo && age(r) < hi);
+    return `<tr><td>${l}</td><td>${rs.length}</td><td>${money(sum(rs))}</td><td>${money(sumExpected(rs))}</td><td>${pct(rs.length ? sumExpected(rs) / (sum(rs) || 1) : null)}</td></tr>`;
+  }).join('');
+  const stale = pend.filter((r) => age(r) > 90).sort((a, b) => (b.one_time || 0) - (a.one_time || 0));
+  const noMonth = pend.filter((r) => !r.expected_month);
+  const withFeedback = lost.filter((r) => (r.lost_feedback || '').trim());
+  const monthly = won.filter((r) => r.monthly > 0);
+
+  const bt = m.backtest();
+  return `<div class="qs-cards">
+      ${card('Average quote', money(rows.length ? sum(rows) / rows.length : null), `Median ${money(percentile(values, 0.5))} · ${rows.length} quotes`)}
+      ${card('Average won quote', money(won.length ? wonTotal / won.length : null), `Lost quotes averaged ${money(lost.length ? sum(lost) / lost.length : null)}`)}
+      ${card('Time to win', days.length ? `${Math.round(percentile(days, 0.5))} days` : '—', days.length ? `Half are won within that; three in four within ${Math.round(percentile(days, 0.75))} days` : 'No won dates yet')}
+      ${card('Recurring won', `${money(sum(monthly, (r) => r.monthly || 0))} a month`, `From ${monthly.length} won ${monthly.length === 1 ? 'quote' : 'quotes'} with a monthly total`)}
+      ${card('Customers', String(customers), `${repeat} quoted more than once · top 5 are ${pct(wonTotal ? top5 / wonTotal : null)} of won value`)}
+    </div>
+    <div class="card"><h2 style="margin-top:0">Month by month</h2>
+      <div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Created</th><th>Quotes</th><th>Quoted</th><th class="qs-barcell"><span class="qs-key"><i></i>Quoted <b></b>Won</span></th><th>Won</th><th>Won value</th><th>Win rate</th><th>Expected from pending</th></tr></thead><tbody>${monthRows}</tbody></table></div>
+      <p class="help">Each quote counts in the month it was created, so recent months fill in as their quotes are decided.</p></div>
+    <div class="qs-split">
+      <div class="card"><h2 style="margin-top:0">By value</h2><div class="table-wrap"><table class="qs-table qs-num">${groupHead('Value')}<tbody>${byGroup((r) => bandOf(r.one_time), BANDS.map((_, i) => i))}</tbody></table></div>
+        <p class="help">Win rate is won ÷ decided (won or lost); pending quotes aren't counted either way.</p></div>
+      <div class="card"><h2 style="margin-top:0">By kind of quote</h2><div class="table-wrap"><table class="qs-table qs-num">${groupHead('Kind')}<tbody>${byGroup((r) => typeOf(r.name))}</tbody></table></div>
+        <p class="help">The kind is read from the quote name.</p></div>
+    </div>
+    <div class="qs-split">
+      <div class="card"><h2 style="margin-top:0">New and existing customers</h2><div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th></th><th>Quotes</th><th>Quoted</th><th>Win rate</th><th>Won value</th></tr></thead>
+        <tbody><tr><td>First quote for the customer</td><td>${newRows.length}</td><td>${money(sum(newRows))}</td><td>${rate(newRows)}</td><td>${money(sum(newRows.filter(isWon)))}</td></tr>
+        <tr><td>Customer quoted before</td><td>${oldRows.length}</td><td>${money(sum(oldRows))}</td><td>${rate(oldRows)}</td><td>${money(sum(oldRows.filter(isWon)))}</td></tr></tbody></table></div>
+        <h3>Most won</h3><div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Customer</th><th>Won</th><th>Won value</th><th>Share</th></tr></thead>
+        <tbody>${custWon.slice(0, 8).map(([k, v, n]) => `<tr><td>${esc(k)}</td><td>${n}</td><td>${money(v)}</td><td>${pct(wonTotal ? v / wonTotal : null)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">None won yet</td></tr>'}</tbody></table></div></div>
+      <div class="card"><h2 style="margin-top:0">Pending quotes by age</h2><div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Pending for</th><th>Quotes</th><th>Value</th><th>Expected</th><th>Likelihood</th></tr></thead><tbody>${ages}</tbody></table></div>
+        <ul class="plain qs-why"><li><span>No expected month set</span><span>${noMonth.length} of ${pend.length} pending · ${money(sum(noMonth))}</span></li>
+          <li><span>Lost quotes with feedback</span><span>${withFeedback.length} of ${lost.length}</span></li></ul>
+        ${stale.length ? `<h3>Largest pending for over 90 days</h3><div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Quote</th><th>Customer</th><th>Days</th><th>Likelihood</th><th>Value</th></tr></thead>
+          <tbody>${stale.slice(0, 8).map((r) => `<tr class="qs-row" data-qs-goto="${r.id}" tabindex="0"><td><strong>${esc(number(r))}</strong></td><td>${esc(r.customer || '—')}</td><td>${age(r)}</td><td>${pct(chance(r))}</td><td>${money(r.one_time)}</td></tr>`).join('')}</tbody></table></div>
+          <p class="help">Worth chasing, or marking lost so the pipeline stays honest.</p>` : ''}</div>
+    </div>
+    <div class="card"><h2 style="margin-top:0">How reliable the likelihood is</h2>
+      <p>Each of the ${bt.n} decided quotes was scored as if it were still pending, without its own result, and compared with what happened. Its error is ${pct(bt.better)} lower than giving every quote the same ${pct(m.p0)} chance.</p>
+      <div class="table-wrap"><table class="qs-table qs-num"><thead><tr><th>Likelihood given</th><th>Quotes</th><th>Average likelihood</th><th>Actually won</th></tr></thead>
+        <tbody>${bt.bins.filter((b) => b.n).map((b) => `<tr><td>${pct(b.lo)} to ${pct(Math.min(b.hi, 1))}</td><td>${b.n}</td><td>${pct(b.predicted)}</td><td>${pct(b.actual)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="help">Uses every quote for ${S.country === 'sa' ? 'South Africa' : 'the UK'}, whatever the period chosen. The closer the last two columns, the more the figures can be trusted.</p></div>`;
+}
+const bandName = (i) => { const [lo, hi] = BANDS[i] || []; return lo == null ? '—' : hi === Infinity ? `Over ${money(lo)}` : lo === 0 ? `Under ${money(hi)}` : `${money(lo)} to ${money(hi)}`; };
 
 // ---------- events ----------
 
@@ -275,10 +384,9 @@ function onInput(e) {
 }
 
 function downloadCsv() {
-  const conv = conversions();
-  const head = ['Quote number', 'Quoted by', 'Customer', 'Created', 'Quote name', 'Status', 'Won date', 'One-time total', 'Monthly total', 'Confidence', 'Expected month', 'Milestone allocation', 'Milestone 1', 'Milestone 2', 'Milestone 3', 'If lost, feedback', 'Comments'];
+  const head = ['Quote number', 'Quoted by', 'Customer', 'Created', 'Quote name', 'Status', 'Won date', 'One-time total', 'Monthly total', 'Likelihood', 'Expected month', 'Milestone allocation', 'Milestone 1', 'Milestone 2', 'Milestone 3', 'If lost, feedback', 'Comments'];
   const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = shown().map((r) => [number(r), r.owner_name, r.customer, created(r), r.name, r.status, r.won_date, r.one_time, r.monthly, confidenceOf(r, conv) == null ? '' : Math.round(confidenceOf(r, conv) * 100) / 100,
+  const lines = shown().map((r) => [number(r), r.owner_name, r.customer, created(r), r.name, r.status, r.won_date, r.one_time, r.monthly, r.status === 'pending' ? Math.round(chance(r) * 100) / 100 : '',
     r.expected_month, r.milestones, r.milestone1, r.milestone2, r.milestone3, r.lost_feedback, r.comments].map(cell).join(','));
   H.saveFile(new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' }), `Quote status ${S.country === 'sa' ? 'Africa' : 'UK'} ${S.year === 'all' ? 'all years' : S.year}.csv`);
 }
