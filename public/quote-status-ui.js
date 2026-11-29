@@ -241,7 +241,7 @@ function insightsHtml() {
   const months = [...groupBy(rows, (r) => created(r).slice(0, 7))].filter(([k]) => k).sort((a, b) => a[0].localeCompare(b[0]));
   const top = Math.max(...months.map(([, rs]) => sum(rs)), 1);
   const monthRows = months.map(([k, rs]) => `<tr><td>${monthText(k)}</td><td>${rs.length}</td><td>${money(sum(rs))}</td>
-    <td class="qs-barcell"><span class="qs-bar"><i style="width:${(sum(rs) / top) * 100}%"></i><b style="width:${(sum(rs.filter(isWon)) / top) * 100}%"></b></span></td>
+    <td class="qs-barcell"><span class="qs-meter"><i style="width:${(sum(rs) / top) * 100}%"></i><b style="width:${(sum(rs.filter(isWon)) / top) * 100}%"></b></span></td>
     <td>${rs.filter(isWon).length}</td><td>${money(sum(rs.filter(isWon)))}</td><td>${rate(rs)}</td><td>${money(sumExpected(rs))}</td></tr>`).join('');
 
   // By value band and by kind of quote.
