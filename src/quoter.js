@@ -526,7 +526,7 @@ export function businessCase(templateText, ours, { deliveryProcess = true, image
     : templateText.includes(MARKER) ? templateText.replace(MARKER, () => body) : `${templateText}${body}`;
   if (deliveryProcess && imageUrl && !out.includes(imageUrl) && !/promtek-delivery-process/i.test(out)) {
     const heading = /Promtek Delivery Process/i.test(out) ? '' : `<h2>Promtek Delivery Process</h2><p>${DELIVERY_TEXT}</p>`;
-    out += `${heading}<p><img src="${imageUrl}" alt="Promtek Delivery Process" style="width:100%;max-width:100%;" /></p>`;
+    out += `${heading}<p><img src="${imageUrl}" alt="Promtek Delivery Process" width="560" style="width:560px;max-width:80%;height:auto;" /></p>`;
   }
   return out;
 }
@@ -565,6 +565,62 @@ export function plainer(html, level) {
   return level >= 4 ? '' : h;
 }
 const refusedOutright = (err) => err?.upstream === 403;
+export { refusedOutright };
+
+// ---------- content blocks and pictures (ScalePad) ----------
+
+// A picture put in ScalePad's rich-text store, so Quoter shows it from its own address rather than
+// fetching it from the hub. Each picture goes up once; its address is kept by where it came from.
+const IMAGES = 'scalepad_images';
+export async function uploadedImage(env, { source, name, bytes }, budget) {
+  let saved = {};
+  try { saved = JSON.parse((await getState(env, IMAGES)) || '{}'); } catch { saved = {}; }
+  if (saved[source]) return saved[source];
+  const buf = new Uint8Array(await bytes());
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  const r = await call(env, 'https://api.scalepad.com/app/v1/rich-text/files', { method: 'POST', budget, body: { file_name: name, content_base64: btoa(bin) } });
+  const find = (o) => { if (typeof o === 'string') return /^https:\/\//.test(o) ? o : null; if (o && typeof o === 'object') for (const v of Object.values(o)) { const f = find(v); if (f) return f; } return null; };
+  const url = find(r);
+  if (!url) throw Object.assign(new Error('ScalePad took the picture but didn\'t say where it is.'), { status: 502 });
+  saved[source] = url;
+  await setState(env, IMAGES, JSON.stringify(saved));
+  return url;
+}
+
+// Puts a block of rich text on a quote, in its content blocks: in place of a block with a matching name
+// (the template's Business Case, say), or first in the section before the line items. The blocks already
+// on the quote are kept. The section names are read from the quote; if it has none yet, the likely ones
+// are tried in turn. Sent plainer (no pictures, then no formatting) if ScalePad turns it away outright.
+const BLOCK_KEYS = [['before_line_items', 'after_line_items'], ['before', 'after'], ['intro', 'terms'], ['top', 'bottom'], ['pre_line_items', 'post_line_items'], ['header', 'footer']];
+export async function putContentBlock(env, quoterId, { name, html, match = null }, budget) {
+  const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
+  const now = (q?.data || q)?.content_blocks;
+  const shape = (x) => ({ name: String(x.name ?? x.title ?? '').slice(0, 200), body: x.body ?? x.content ?? x.html ?? '' });
+  const have = now && typeof now === 'object' && !Array.isArray(now) ? Object.fromEntries(Object.entries(now).map(([k, v]) => [k, (Array.isArray(v) ? v : []).map(shape)])) : null;
+  const keys = have ? Object.keys(have) : [];
+  const tries = keys.length ? [[keys.find((k) => /before|intro|top|pre|head|open|start/i.test(k)) || keys[0]]] : BLOCK_KEYS.map((pair) => [pair[0]]);
+  const reasons = [];
+  for (const [key] of tries) {
+    for (let level = 0; level <= 3; level++) {
+      const body = level ? plainer(html, level) : html;
+      const next = have ? JSON.parse(JSON.stringify(have)) : {};
+      let placed = false;
+      if (match) for (const k of Object.keys(next)) for (const b of next[k]) if (!placed && match.test(b.name)) { b.body = body; placed = true; }
+      if (!placed) next[key] = [{ name, body }, ...(next[key] || [])];
+      try {
+        await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { method: 'PATCH', budget, body: { content_blocks: next } });
+        return { ok: true, key, level, note: level ? `${name} went ${level === 1 ? 'without its pictures' : 'without its formatting'}, as ScalePad turned it away.` : null };
+      } catch (err) {
+        if (err.outOfCalls) throw err;
+        reasons.push(String(err.message).slice(0, 160));
+        if (err.upstream === 403) continue;          // turned away outright: plainer
+        break;                                       // anything else: the next section name, if there is one
+      }
+    }
+  }
+  return { ok: false, note: `${name} couldn't go on the quote (${reasons.slice(-1)[0] || 'refused'}): add it in Quoter.` };
+}
 
 // ScalePad's address shape, from the contact's lines.
 const spAddress = (c, country) => ({ country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
@@ -630,14 +686,26 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
 // price or quantity where it isn't what was sent.
 export async function pricePatches(env, quoterId, intended, budget) {
   const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
-  const lines = ((q?.data || q)?.sections || []).flatMap((sec) => (sec.line_items || []).map((x) => ({ ...x, sectionId: String(sec.id) })));
-  const priceOf = (x) => { const v = x?.unit_price_decimal ?? x?.unit_price ?? x?.price_decimal ?? x?.price; return v == null || v === '' ? null : Number(v); };
-  const qtyOf = (x) => { const v = x?.quantity_decimal ?? x?.quantity; return v == null || v === '' ? null : Number(v); };
+  // Every line on the quote, wherever it sits (sections, bundles), with the section it belongs to.
+  const lines = [];
+  const walk = (x, sectionId) => {
+    if (!x || typeof x !== 'object') return;
+    if (Array.isArray(x)) { x.forEach((y) => walk(y, sectionId)); return; }
+    const isLine = (x.name || x.title) && (x.quantity_decimal !== undefined || x.quantity !== undefined || x.qty !== undefined);
+    if (isLine && x.id) lines.push({ ...x, sectionId });
+    const sec = !isLine && x.id && (x.line_items || x.lineItems || x.items) ? String(x.id) : sectionId;
+    for (const k of ['sections', 'line_items', 'lineItems', 'items', 'children', 'bundle_items', 'groups']) if (x[k]) walk(x[k], sec);
+  };
+  const root = q?.data || q;
+  walk(root?.sections || root?.line_items || [], null);
+  const num = (v) => (v == null || v === '' ? null : typeof v === 'object' ? num(v.amount ?? v.value ?? v.decimal) : Number(v));
+  const priceOf = (x) => num(x.unit_price_decimal ?? x.unit_price ?? x.price_decimal ?? x.price ?? x.unit_price_amount);
+  const qtyOf = (x) => num(x.quantity_decimal ?? x.quantity ?? x.qty);
   const used = new Set();
   const out = [];
   for (const l of intended) {
-    const x = lines.find((y) => !used.has(y.id) && String(y.name || '').trim().toLowerCase() === String(l.name).slice(0, 100).trim().toLowerCase());
-    if (!x) continue;
+    const x = lines.find((y) => !used.has(y.id) && String(y.name ?? y.title ?? '').trim().toLowerCase() === String(l.name).slice(0, 100).trim().toLowerCase());
+    if (!x || !x.sectionId) continue;
     used.add(x.id);
     const price = priceOf(x), qty = qtyOf(x), want = Number(l.unit_price || 0);
     const body = {};
@@ -646,6 +714,14 @@ export async function pricePatches(env, quoterId, intended, budget) {
     if (Object.keys(body).length) out.push({ section: x.sectionId, line: String(x.id), body });
   }
   return out;
+}
+
+// An item list description, sized for a quote: pictures no wider than half the page, and headings as
+// bold text rather than headings, so they sit with the line's own text.
+export function tidyDescription(html) {
+  return String(html || '')
+    .replace(/<img\b([^>]*)>/gi, (m, attrs) => `<img${attrs.replace(/\s(width|height|style)="[^"]*"/gi, '')} width="320" style="width:320px;max-width:50%;height:auto;">`)
+    .replace(/<h[1-6]\b[^>]*>/gi, '<p><strong>').replace(/<\/h[1-6]>/gi, '</strong></p>');
 }
 
 // Starts the quote in Quoter, or carries on one already started, until every line is on it.
@@ -668,9 +744,25 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
-      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
-      pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [] };
+      // Through ScalePad the Business Case is the quote's content block, not its cover page, so it goes on once the quote's made.
+      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
+      pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [],
+        caseToDo: viaScalePad(env) && Boolean(letter), template: templateTitle };
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
+    }
+    if (pending.caseToDo) {
+      const s2 = await settings(env);
+      let imageUrl = '';
+      if (s2.deliveryProcess) {
+        imageUrl = await uploadedImage(env, { source: s2.deliveryImage || DELIVERY_IMAGE_PATH, name: 'promtek-delivery-process.jpg',
+          bytes: async () => (s2.deliveryImage ? await (await fetch(s2.deliveryImage)).arrayBuffer() : await (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${DELIVERY_IMAGE_PATH}`))).arrayBuffer()) }, budget)
+          .catch((err) => { if (err.outOfCalls) throw err; pending.notes.push(`The Delivery Process picture didn't upload (${String(err.message).slice(0, 120)}).`); return ''; });
+      }
+      const letter2 = businessCase(s2.businessCase[pending.template], quote.business_case || quote.description, { deliveryProcess: s2.deliveryProcess && Boolean(imageUrl), imageUrl });
+      const r = await putContentBlock(env, pending.quoterId, { name: 'Business Case', html: letter2, match: /business case/i }, budget);
+      if (r.note) pending.notes.push(r.note);
+      pending.caseToDo = false;
+      await save({ quoter_pending: JSON.stringify(pending) });
     }
     while (pending.newItems.length) {
       const id = pending.newItems[0];

@@ -556,7 +556,7 @@ export async function milesFor(env, viewer, { address, country }) {
 const JOBS = 'contract_quoter_jobs';
 const ITEM_HTML = 'quoter_item_html';
 const TIERS_IMAGE_PATH = '/quote/promtek-contract-tiers.jpg';
-const DROPPABLE = ['description', 'category', 'taxable', 'unit_cost_decimal'];
+const DROPPABLE = ['description', 'category', 'code', 'unit_price_decimal'];
 
 async function jobs(env) { return json(await getState(env, JOBS), {}); }
 async function saveJob(env, id, job) { const all = await jobs(env); if (job) all[id] = job; else delete all[id]; await setState(env, JOBS, JSON.stringify(all)); }
@@ -576,10 +576,11 @@ async function itemDescriptions(env, Q, names, budget) {
       if (!item) item = SP.page(await Q.call(env, `/items?filter[name]=${encodeURIComponent(`eq:${name}`)}&page_size=5`, { budget }).catch((err) => { if (err.outOfCalls) throw err; return null; })).rows
         .find((x) => String(x.name || '').trim().toLowerCase() === k) || null;
       item = item?.data || item;
-      cache[k] = { html: String(item?.description ?? item?.description_html ?? '').slice(0, 20000), at: new Date().toISOString() };
+      const cat = item?.category && typeof item.category === 'object' ? item.category : null;
+      cache[k] = { html: String(item?.description ?? item?.description_html ?? '').slice(0, 20000), category: String(cat?.id ?? item?.category_id ?? '') || null, at: new Date().toISOString() };
     }
   } finally { await setState(env, ITEM_HTML, JSON.stringify(cache)); }
-  return Object.fromEntries(names.map((n) => [n, cache[n.toLowerCase()]?.html || '']));
+  return Object.fromEntries(names.map((n) => [n, cache[n.toLowerCase()] || {}]));
 }
 
 // The fields named in a refusal from Quoter (line_items[0].category, line_items/0/category).
@@ -626,34 +627,55 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
       const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
         city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
         templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
-        letter: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
+        // Through ScalePad the template's cover page is kept, and the configuration goes on as a content block next.
+        letter: Q.viaScalePad(env) ? null : P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
       job.quoterId = String(made.id);
       if (made.letterNote) job.notes.push(made.letterNote);
-      job.stage = Q.viaScalePad(env) ? 'descriptions' : 'lines';
+      job.stage = Q.viaScalePad(env) ? 'letter' : 'lines';
       if (!Q.viaScalePad(env)) job.legacy = true;
       await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
         .bind(job.quoterId, made.number || null, 'sent', now(), d.id).run();
       await save();
     }
     const qid = job.quoterId;
+    // The tier comparison (uploaded to ScalePad, so Quoter shows it from its own address), the configuration,
+    // equipment, weighers and schedule, as a content block before the line items.
+    if (job.stage === 'letter') {
+      let imageUrl = '';
+      const src = settings.tiersImage || (d.country === 'uk' ? TIERS_IMAGE_PATH : '');
+      if (src) {
+        imageUrl = await Q.uploadedImage(env, { source: src, name: 'promtek-contract-tiers.jpg',
+          bytes: async () => (settings.tiersImage ? await (await fetch(settings.tiersImage)).arrayBuffer() : await (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${TIERS_IMAGE_PATH}`))).arrayBuffer()) }, budget)
+          .catch((err) => { if (err.outOfCalls) throw err; job.notes.push(`The tier picture didn't upload (${String(err.message).slice(0, 120)}).`); return ''; });
+      }
+      const r = await Q.putContentBlock(env, qid, { name: `${spec.tier} Maintenance Contract Configuration`, html: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
+      if (r.note) job.notes.push(r.note);
+      job.stage = 'descriptions';
+      await save();
+    }
     if (job.stage === 'descriptions') {
       const html = await itemDescriptions(env, Q, [...new Set(job.main.map((l) => l.name))], budget);
-      for (const l of job.main) if (html[l.name]) l.description = html[l.name];
+      for (const l of job.main) {
+        const it = html[l.name] || {};
+        if (it.html) l.description = Q.tidyDescription(it.html);
+        if (it.category) l.categoryId = it.category;
+      }
       job.stage = 'sections';
       await save();
     }
     if (job.stage === 'sections') {
       const names = ['Contract Pricing Breakdown', 'Invoice Schedule'];
-      for (const body of [{ sections: names.map((name) => ({ name })) }, { sections: names.map((title) => ({ title })) }]) {
+      const reasons = [];
+      for (const body of [names.map((name) => ({ name })), { sections: names.map((name) => ({ name })) }]) {
         try {
           const r = await Q.call(env, `/quotes/${encodeURIComponent(qid)}/sections`, { method: 'POST', budget, body });
           const all = (r?.data || r)?.sections || [];
           const find = (n) => all.find((x) => String(x.name ?? x.title ?? '').toLowerCase() === n.toLowerCase());
           const a = find(names[0]) || all[all.length - 2], b = find(names[1]) || all[all.length - 1];
           if (a?.id && b?.id && a.id !== b.id) { job.sections = { main: String(a.id), invoice: String(b.id) }; break; }
-        } catch (err) { if (err.outOfCalls) throw err; job.sectionError = String(err.message).slice(0, 300); }
+        } catch (err) { if (err.outOfCalls) throw err; reasons.push(String(err.message).slice(0, 200)); if (err.upstream === 403 || err.upstream === 404) break; }
       }
-      if (!job.sections) { job.legacy = true; job.notes.push('Quoter didn\'t take the sections, so every line is in one list.'); }
+      if (!job.sections) { job.legacy = true; job.notes.push(`Quoter didn't take the sections, so every line is in one list (${reasons.slice(-1)[0] || 'no reason given'}).`); }
       job.stage = 'lines';
       await save();
     }
@@ -663,10 +685,13 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
         while (job.sent[part] < list.length) {
           if (!job.legacy && job.sections) {
             const batch = list.slice(job.sent[part], job.sent[part] + 25);
-            const body = { line_items: batch.map((l) => Object.fromEntries(Object.entries({
-              name: String(l.name).slice(0, 100), description: (job.descLevel ? Q.plainer(l.description, job.descLevel) : l.description) || undefined, category: l.category, quantity_decimal: String(l.quantity), unit_price_decimal: String(Number(l.unit_price || 0).toFixed(2)),
-              taxable: l.taxable !== 0,
-            }).filter(([k, v]) => v !== undefined && !job.drop.includes(k)))) };
+            const items = batch.map((l) => Object.fromEntries(Object.entries({
+              name: String(l.name).slice(0, 100), description: (job.descLevel ? Q.plainer(l.description, job.descLevel) : l.description) || undefined,
+              category: l.categoryId ? { id: l.categoryId } : undefined, code: l.part_number || undefined,
+              quantity_decimal: String(l.quantity), unit_price_decimal: String(Number(l.unit_price || 0).toFixed(2)),
+            }).filter(([k, v]) => v !== undefined && !job.drop.includes(k))));
+            // ScalePad takes the lines as a list on their own; a list inside an object is tried if not.
+            const body = job.lineShape === 'object' ? { line_items: items } : items;
             try {
               await Q.call(env, `/quotes/${encodeURIComponent(qid)}/sections/${encodeURIComponent(job.sections[part])}/line-items`, { method: 'POST', budget, body });
               job.sent[part] += batch.length;
@@ -682,6 +707,7 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
               // A field Quoter won't take is left off and the lines sent again; anything else, they go the older way.
               const bad2 = fieldsIn(err.message).filter((f) => DROPPABLE.includes(f) && !job.drop.includes(f));
               if (bad2.length && job.drop.length < DROPPABLE.length) job.drop.push(...bad2);
+              else if (job.lineShape !== 'object' && err.upstream !== 403) job.lineShape = 'object';
               else { job.legacy = true; job.notes.push(`Lines went on the older way: ${String(err.message).slice(0, 200)}`); }
             }
           } else {

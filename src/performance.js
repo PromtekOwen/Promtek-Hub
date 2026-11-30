@@ -97,16 +97,18 @@ export function mustSee(viewer) {
 }
 
 // ---------- who can see each team's people (pay included) ----------
-// Each department can name who sees its People: names, pay, Velocity and each person's own page.
-// Nobody named means everyone with Performance can, as before. Hub admins always can. Everyone with
-// Performance still sees every department's figures.
+// Each department names who sees its People: names, pay, Velocity and each person's own page. It's
+// strict: only developers and directors (Management) see every team's people; anyone else, hub admins
+// included, sees a team's people only once they're named for it. Everyone with Performance still sees
+// every department's figures. Hub admins, developers and directors can change who's named.
 const PEOPLE_ACCESS = 'perf_people_access';
 export async function peopleAccess(env) {
   let saved = {};
   try { saved = JSON.parse((await getState(env, PEOPLE_ACCESS)) || '{}'); } catch { saved = {}; }
   return Object.fromEntries(DEPT_IDS.map((id) => [id, Array.isArray(saved[id]) ? saved[id].map(String) : []]));
 }
-export const canSeePeople = (viewer, access, dept) => Boolean(viewer.isAdmin) || !(access[dept] || []).length || (access[dept] || []).includes(viewer.accountId);
+const seesAll = (viewer) => Boolean(viewer.groups?.includes('developer') || viewer.groups?.includes('management'));
+export const canSeePeople = (viewer, access, dept) => seesAll(viewer) || (access[dept] || []).includes(viewer.accountId);
 const hiddenFor = (viewer, access) => DEPT_IDS.filter((d) => !canSeePeople(viewer, access, d));
 function mustSeePeople(viewer, access, ...depts) {
   if (depts.filter(Boolean).some((d) => !canSeePeople(viewer, access, d))) throw refuse('You can\'t see the people in that team.', 403);
@@ -116,7 +118,7 @@ function mustSeePeople(viewer, access, ...depts) {
 export async function savePeopleAccess(env, viewer, body) {
   mustSee(viewer);
   const before = await peopleAccess(env);
-  if (!viewer.isAdmin && hiddenFor(viewer, before).length) throw refuse('Only hub admins, or someone who can see every team\'s people, can change this.', 403);
+  if (!viewer.isAdmin && !seesAll(viewer)) throw refuse('Only hub admins, developers and directors can change this.', 403);
   const config = await loadAccessConfig(env);
   const allowed = new Set(Array.isArray(config.tileAdmins?.performance) ? config.tileAdmins.performance : []);
   const { results } = await env.DB.prepare("SELECT account_id, name FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%'").all();
@@ -126,10 +128,8 @@ export async function savePeopleAccess(env, viewer, body) {
     if (!body.departments || !(d in body.departments)) continue;
     next[d] = [...new Set((Array.isArray(body.departments[d]) ? body.departments[d] : []).map(String))].filter((id) => names.has(id) && (allowed.has(id) || id === viewer.accountId));
   }
-  // Nobody shuts themselves out of a team by accident.
-  if (!viewer.isAdmin) for (const d of DEPT_IDS) if (next[d].length && !next[d].includes(viewer.accountId)) next[d].push(viewer.accountId);
   await setState(env, PEOPLE_ACCESS, JSON.stringify(next));
-  const say = (ids) => (ids.length ? ids.map((id) => names.get(id) || id).join(', ') : 'Everyone with Performance');
+  const say = (ids) => (ids.length ? ids.map((id) => names.get(id) || id).join(', ') : 'Nobody named');
   const changes = DEPT_IDS.filter((d) => before[d].join() !== next[d].join()).map((d) => ({ label: `${DEPARTMENTS.find((x) => x.id === d).name} people`, before: say(before[d]), after: say(next[d]) }));
   if (changes.length) await Audit.record(env, viewer, { area: 'Performance', action: 'Who can see people changed', subjectType: 'access', subjectId: 'performance-people', label: TILES.performance.name, changes });
   return { ok: true, departments: next };
@@ -1132,7 +1132,7 @@ export async function settingsView(env, viewer, { country } = {}) {
     peopleAccess: await (async () => {
       const pa = await peopleAccess(env);
       const nameOf = (id) => emps.find((e) => e.account_id === id)?.name || id;
-      return { canChange: Boolean(viewer.isAdmin) || !hiddenFor(viewer, pa).length,
+      return { canChange: Boolean(viewer.isAdmin) || seesAll(viewer),
         departments: Object.fromEntries(DEPT_IDS.map((d) => [d, pa[d].map((id) => ({ id, name: nameOf(id) }))])) };
     })(),
   };

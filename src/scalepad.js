@@ -19,7 +19,8 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
   if (!connected(env)) throw Object.assign(new Error('ScalePad isn\'t connected: the Worker needs the SCALEPAD_API_KEY secret.'), { status: 400 });
   for (let attempt = 0; attempt < 3; attempt++) {
     if (budget) { if (budget.left <= 0) throw Object.assign(new Error('out of calls'), { outOfCalls: true }); budget.left -= 1; }
-    const r = await fetch(`${BASE}${path}`, {
+    // A full address reaches ScalePad's other APIs (rich-text pictures live under /app/v1).
+    const r = await fetch(/^https:\/\//.test(path) ? path : `${BASE}${path}`, {
       method, headers: { 'x-api-key': env.SCALEPAD_API_KEY, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });

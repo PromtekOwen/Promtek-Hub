@@ -391,7 +391,7 @@ function peopleHtml() {
   return `<div class="card">
       <div class="pf-row"><h2 style="margin:0">People in ${esc(COUNTRY_NAMES[S.country])}</h2>
         <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.filter((k) => !peopleHidden(k)).map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
-      ${(P.hidden || []).length ? `<p class="muted small">${esc(P.hidden.map((k) => DEPT_NAMES[k]).join(', '))} ${P.hidden.length === 1 ? 'isn\'t' : 'aren\'t'} shown here: their people are only open to the people named in the Access settings.</p>` : ''}
+      ${(P.hidden || []).length ? `<p class="muted small">${esc(P.hidden.map((k) => DEPT_NAMES[k]).join(', '))} ${P.hidden.length === 1 ? 'isn\'t' : 'aren\'t'} shown here: their people are only open to the people named for them in the Access settings.</p>` : ''}
       <p class="muted small">Velocity is each person's cost against their department's average. Choose someone to change their pay, time split or department.</p>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th><th>Overtime balance</th></tr></thead>
       <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button><small class="muted" style="display:block">${esc([p.role, p.external ? 'Not in the hub' : '', p.counted ? '' : p.included ? 'No salary yet' : 'Not counted'].filter(Boolean).join(' · '))}</small></td>
@@ -651,11 +651,11 @@ function peopleAccessHtml() {
     const have = new Set(list.map((p) => p.id));
     return `<div class="pf-team-access"><h3 style="margin:.8rem 0 .3rem">${esc(DEPT_NAMES[k])}</h3>
       ${list.length ? `<ul class="pf-list">${list.map((p) => `<li class="pf-row"><span>${esc(p.name)}</span>${pa.canChange ? `<button class="btn danger" type="button" data-pf-people-remove="${k}|${esc(p.id)}">Remove</button>` : ''}</li>`).join('')}</ul>`
-        : '<p class="muted small" style="margin:0">Everyone with Performance</p>'}
+        : '<p class="muted small" style="margin:0">Nobody named: only developers and directors</p>'}
       ${pa.canChange ? `<form class="pf-inline" data-pf-people-add="${k}" style="margin-top:.4rem"><select name="person" aria-label="Person who can see ${esc(DEPT_NAMES[k])} people"><option value="">Choose someone…</option>${pool.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>` : ''}</div>`;
   }).join('');
   return `<div class="card"><h2 style="margin-top:0">Who can see each team's people</h2>
-      <p class="muted small" style="margin-top:0">Everyone with Performance sees every team's figures. A team's People (names, pay, Velocity and each person's own page) are open only to those named here, and hub admins; with nobody named, everyone with Performance can see them.${pa.canChange ? '' : ' Only hub admins, or someone who can see every team\'s people, can change this.'}</p>
+      <p class="muted small" style="margin-top:0">Everyone with Performance sees every team's figures. A team's People (names, pay, Velocity and each person's own page) are open only to the people named here, and to developers and directors, who see every team. Nobody else sees them, hub admins included.${pa.canChange ? '' : ' Only hub admins, developers and directors can change this.'}</p>
       ${rows}</div>`;
 }
 

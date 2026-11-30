@@ -205,7 +205,7 @@ export function letterHtml(spec, prices = defaultPrices(spec.country), { imageUr
   const table = (heads, rows) => `<table style="width:100%;border-collapse:collapse"><thead><tr>${heads.map((h) => `<th ${head}>${escHtml(h)}</th>`).join('')}</tr></thead>
 <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td ${cell}>${escHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   const out = [];
-  if (imageUrl) out.push(`<p><img src="${escHtml(imageUrl)}" alt="Maintenance contract tiers" style="width:100%;max-width:100%"></p>`);
+  if (imageUrl) out.push(`<p><img src="${escHtml(imageUrl)}" alt="Maintenance contract tiers" width="560" style="width:560px;max-width:80%;height:auto;"></p>`);
   out.push(`<h2>PROMTEK ${tier.toUpperCase()} MAINTENANCE CONTRACT</h2>`,
     `<p>Following our discovery session the ${tier} maintenance contract was selected as the most suitable contract type for your current business needs.</p>`,
     '<p>This is the configuration that was selected:</p>',
