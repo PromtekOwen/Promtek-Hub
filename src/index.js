@@ -902,10 +902,11 @@ async function route(request, env, url, user) {
       }
       if (method === 'POST' && sub === '/retry') return json(await CS.retry(env, user, body.id));
       if (method === 'POST' && sub === '/quoter') {
-        const r = await CS.sendToQuoter(env, user, body);
-        await Audit.record(env, user, { area: 'Service contracts', action: 'Contract sent to Quoter', subjectType: 'contract-draft', subjectId: String(body.id), label: r.number || r.quoterId, changes: [{ label: 'Quoter', before: '', after: r.number || r.quoterId }] });
+        const r = await CS.sendToQuoter(env, user, { ...body, origin: url.origin });
+        if (r.done) await Audit.record(env, user, { area: 'Service contracts', action: 'Contract sent to Quoter', subjectType: 'contract-draft', subjectId: String(body.id), label: r.number || r.quoterId, changes: [{ label: 'Quoter', before: '', after: r.number || r.quoterId }] });
         return json(r);
       }
+      if (method === 'POST' && sub === '/quoter-number') return json(await CS.quoterNumber(env, user, body));
       if (method === 'POST' && sub === '/miles') return json(await CS.milesFor(env, user, body));
       if (method === 'POST' && sub === '/project') {
         const r = await CS.chooseProject(env, user, body);

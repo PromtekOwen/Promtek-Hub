@@ -173,6 +173,61 @@ export function suggestSchedule(spec) {
   return out;
 }
 
+// ---------- the quote's cover letter ----------
+
+const escHtml = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const dmy = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
+const cash = (v, country) => `${country === 'sa' ? 'R' : '£'}${Number(v || 0).toLocaleString('en-GB', { minimumFractionDigits: Number(v) % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
+
+// The configuration chosen, as label and value, as the cover letter lists it.
+export function configuration(spec, prices = defaultPrices(spec.country)) {
+  const t = prices.tiers[spec.tier] || prices.tiers.Gold;
+  const yes = (b) => (b ? 'Included' : 'Not Included');
+  const sv = spec.service || {}, cv = spec.calibration || {};
+  const days = (v) => num(v.visits) * Math.max(1, num(v.days, 1));
+  const visit = (v) => (num(v.visits) ? `Included (${Math.max(1, num(v.engineers, 1))} engineer${num(v.engineers, 1) > 1 ? 's' : ''} for ${days(v)} separate day${days(v) > 1 ? 's' : ''} on site)` : 'Not Included');
+  return [
+    ['Contract Type', spec.tier], ['Callout Hourly Rates', `${cash(t.hourly, spec.country)} / hour`], ['Callout Mileage Rates', `${cash(t.mileage, spec.country)} / mile`],
+    ['Callout Response Times', t.response || ''], ['Invoice payment terms', t.terms || ''],
+    ['Service Visit', `${visit(sv)} ***`], ['Obsolescence Report', yes(spec.obsolescence && num(sv.visits))], ['Support Cover', t.cover || ''],
+    ['Service Tokens', `${num(spec.tokens)} tokens`], ['Calibration Visit', `${visit(cv)} ***`],
+    ['Dedicated service line', yes(t.serviceLine)], ['Support portal access', yes(t.portal)],
+    ['Token rollover', `${yes(t.rollover)}${t.rollover ? ' *' : ''}`], ['Service items', `${yes(t.serviceItems)}${t.serviceItems ? ' **' : ''}`],
+  ];
+}
+
+// The first pages of the quote, before the template's own terms (which start at section 4): the tier
+// comparison, the configuration chosen, the equipment and weighers covered, and the visit schedule.
+export function letterHtml(spec, prices = defaultPrices(spec.country), { imageUrl = '' } = {}) {
+  const tier = escHtml(spec.tier);
+  const cell = 'style="border:1px solid #d9d9d9;padding:4px 8px;text-align:left"';
+  const head = 'style="border:1px solid #d9d9d9;padding:4px 8px;text-align:left;background:#f2f2f2"';
+  const table = (heads, rows) => `<table style="width:100%;border-collapse:collapse"><thead><tr>${heads.map((h) => `<th ${head}>${escHtml(h)}</th>`).join('')}</tr></thead>
+<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td ${cell}>${escHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+  const out = [];
+  if (imageUrl) out.push(`<p><img src="${escHtml(imageUrl)}" alt="Maintenance contract tiers" style="width:100%;max-width:100%"></p>`);
+  out.push(`<h2>PROMTEK ${tier.toUpperCase()} MAINTENANCE CONTRACT</h2>`,
+    `<p>Following our discovery session the ${tier} maintenance contract was selected as the most suitable contract type for your current business needs.</p>`,
+    '<p>This is the configuration that was selected:</p>',
+    `<ul>${configuration(spec, prices).map(([k, v]) => `<li>${escHtml(k)}: <strong>${escHtml(v)}</strong></li>`).join('')}</ul>`,
+    `<ul><li>Contract Start Date: <strong>${dmy(spec.start)}</strong></li><li>Contract End Date: <strong>${dmy(spec.end)}</strong></li></ul>`);
+  const equipment = (spec.equipment || []).filter((e) => String(e.name || '').trim());
+  out.push('<h2>1. EQUIPMENT COVERED</h2>', '<p>Below is a list of the Promtek equipment covered.</p>',
+    table(['EQUIPMENT', 'LOCATION'], equipment.length ? equipment.map((e) => [e.name, e.location || 'TBC']) : [['To be confirmed', 'TBC']]));
+  const weighers = (spec.weighers || []).filter((w) => String(w.ref || '').trim());
+  out.push('<h2>2. WEIGHERS COVERED</h2>');
+  if (weighers.length) out.push('<p>Below is a list of the weighers covered.</p>', table(['WEIGHER', 'SIZE', 'AMPLIFIER'], weighers.map((w) => [w.ref, w.size || '', w.amplifier || ''])));
+  else if (!num(spec.calibration?.visits)) out.push('<p>We understand that a calibration service is already provided via a third party.</p>');
+  else out.push('<p>The weighers to be calibrated will be confirmed with the site contact.</p>');
+  out.push('<p>We understand that Trading Standard Weights can be obtained by the site contact as and when required.</p>');
+  const sched = spec.schedule && Object.values(spec.schedule).some((v) => v?.length) ? spec.schedule : suggestSchedule(spec);
+  const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  out.push('<h2>3. SERVICE &amp; CALIBRATION SCHEDULE</h2>',
+    `<table style="width:100%;border-collapse:collapse;table-layout:fixed"><thead><tr>${MONTHS.map((m) => `<th style="border:1px solid #d9d9d9;padding:4px;text-align:center;background:#f2f2f2">${m}</th>`).join('')}</tr></thead>
+<tbody><tr>${MONTHS.map((_, i) => `<td style="border:1px solid #d9d9d9;padding:6px 2px;text-align:center;height:28px">${escHtml((sched[i + 1] || []).join(' '))}</td>`).join('')}</tr></tbody></table>`);
+  return out.join('\n');
+}
+
 // ---------- reading a contract quote sent by Quoter ----------
 
 export function isContractQuote(data) {
@@ -228,7 +283,11 @@ export function readQuote(data, { country } = {}) {
   const start = items.find((l) => /contract start date/i.test(l.name || ''));
   const end = items.find((l) => /contract end date/i.test(l.name || ''));
   const dates = readDates(start?.name?.split(/date:?/i)[1], end?.name?.split(/date:?/i)[1]);
-  const invoicing = /bi-?annual|twice/i.test(text) ? 'biannual' : /quarter/i.test(text) ? 'quarterly' : /upfront|up-front|100%/i.test(text) ? 'upfront' : 'monthly';
+  // The invoicing line names its schedule, or carries it in its description.
+  const invText = items.filter((l) => /invoic/i.test(l.name || '')).map((l) => `${l.name} ${String(l.description || '').replace(/<[^>]+>/g, ' ')}`).join('\n');
+  const invoicing = invText && /bi-?annual|twice|quarter|upfront|up-front|monthly/i.test(invText)
+    ? (/bi-?annual|twice/i.test(invText) ? 'biannual' : /quarter/i.test(invText) ? 'quarterly' : /upfront|up-front/i.test(invText) ? 'upfront' : 'monthly')
+    : /bi-?annual|twice/i.test(text) ? 'biannual' : /quarter/i.test(text) ? 'quarterly' : /upfront|up-front|100%/i.test(text) ? 'upfront' : 'monthly';
   const sv = has(items, /number of service visits/i) ? qtyOf(items, /number of service visits/i) : qtyOf(items, /\bservice visit\b/i);
   const cv = has(items, /number of calibration visits/i) ? qtyOf(items, /number of calibration visits/i) : qtyOf(items, /\bcalibration visit\b/i);
   const person = data?.person || {};

@@ -181,6 +181,7 @@ export const FEATURES = [
   f('contracts', 'tracking', 'Contracts moved on automatically as dates arrive, with alerts'),
   f('contracts', 'insights', 'Insights across every contract'),
   f('contracts', 'builder', 'Contract builder: new contracts and renewals priced as Quoter prices them, with what to enter in Quoter', '2026-11-28'),
+  f('contracts', 'quoterletter', 'Make it in Quoter: the tier comparison and chosen configuration, equipment, weighers and schedule at the front, item descriptions with their pictures, the invoicing schedule in its own section, and Quoter\'s quote number picked up by itself', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 
   // Capacity

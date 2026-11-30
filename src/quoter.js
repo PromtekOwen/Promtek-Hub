@@ -608,6 +608,28 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
   return { id: String(made.id), number: made.number || null };
 }
 
+// What needs putting right on a quote made through ScalePad: each line found by name, in order, and its
+// price or quantity where it isn't what was sent.
+export async function pricePatches(env, quoterId, intended, budget) {
+  const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
+  const lines = ((q?.data || q)?.sections || []).flatMap((sec) => (sec.line_items || []).map((x) => ({ ...x, sectionId: String(sec.id) })));
+  const priceOf = (x) => { const v = x?.unit_price_decimal ?? x?.unit_price ?? x?.price_decimal ?? x?.price; return v == null || v === '' ? null : Number(v); };
+  const qtyOf = (x) => { const v = x?.quantity_decimal ?? x?.quantity; return v == null || v === '' ? null : Number(v); };
+  const used = new Set();
+  const out = [];
+  for (const l of intended) {
+    const x = lines.find((y) => !used.has(y.id) && String(y.name || '').trim().toLowerCase() === String(l.name).slice(0, 100).trim().toLowerCase());
+    if (!x) continue;
+    used.add(x.id);
+    const price = priceOf(x), qty = qtyOf(x), want = Number(l.unit_price || 0);
+    const body = {};
+    if (price == null ? want > 0 : Math.abs(price - want) > 0.005) body.unit_price_decimal = want.toFixed(2);
+    if (qty != null && Math.abs(qty - Number(l.quantity)) > 0.0001) body.quantity_decimal = String(l.quantity);
+    if (Object.keys(body).length) out.push({ section: x.sectionId, line: String(x.id), body });
+  }
+  return out;
+}
+
 // Starts the quote in Quoter, or carries on one already started, until every line is on it.
 // all: the quote's lines in order, from quoteplan.js; lines: its stored lines, for new items.
 export async function build(env, viewer, { quote, all, lines, country, templateTitle, origin = '' }) {
@@ -656,6 +678,17 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       await call(env, '/line_items', { method: 'POST', budget, body: pending.lines[pending.done] });
       pending.done += 1;
       if (pending.done % 5 === 0) await save({ quoter_pending: JSON.stringify(pending) });
+    }
+    // Through ScalePad, each line's price and quantity is checked on the quote and put right where Quoter didn't take it.
+    if (viaScalePad(env)) {
+      if (!pending.patches) { pending.patches = await pricePatches(env, pending.quoterId, pending.lines.map((l) => ({ name: l.name, quantity: l.quantity, unit_price: l.unit_price })), budget); await save({ quoter_pending: JSON.stringify(pending) }); }
+      while (pending.patches.length) {
+        const pt = pending.patches[0];
+        await call(env, `/quotes/${encodeURIComponent(pending.quoterId)}/sections/${encodeURIComponent(pt.section)}/line-items/${encodeURIComponent(pt.line)}`, { method: 'PATCH', budget, body: pt.body })
+          .catch((err) => { if (err.outOfCalls) throw err; console.warn('Price not put right in Quoter:', err.message); });
+        pending.patches.shift();
+        await save({ quoter_pending: JSON.stringify(pending) });
+      }
     }
     await save({ quoter_pending: null, quoter_built_at: new Date().toISOString(), quoter_built_by: viewer.email || null, quoter_error: null });
     return { done: true, quoterId: pending.quoterId, number: pending.number };

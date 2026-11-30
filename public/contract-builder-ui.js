@@ -139,10 +139,12 @@ function editorHtml() {
     <aside class="cb-side">
       <section class="card cb-price" data-cb-price>${priceHtml()}</section>
       <section class="card"><h2 style="margin-top:0">In Quoter</h2>
-        ${field('Quoter quote number', `<input type="text" data-cb-qn value="${esc(S.quoteNumber || '')}" placeholder="Once it's made in Quoter">`, 'So the hub knows this is the contract when it\'s accepted')}
+        ${draftOf()?.quoterId
+    ? field('Quoter quote number', `<input type="text" value="${esc(S.quoteNumber || '')}" placeholder="Given when it's published in Quoter" readonly>`, S.quoteNumber ? 'From Quoter' : 'Quoter numbers the quote when it\'s published; it appears here by itself')
+    : field('Quoter quote number', `<input type="text" data-cb-qn value="${esc(S.quoteNumber || '')}" placeholder="Once it's made in Quoter">`, 'So the hub knows this is the contract when it\'s accepted')}
         <div data-cb-quoter>${quoterHtml()}</div>
-        <p class="row"><button class="btn secondary" data-cb-copy="1">Copy for Quoter</button>${S.data.quoterOn && S.draftId && !draftOf()?.quoterId ? '<button class="btn" data-cb-quoter-send="1">Make it in Quoter</button>' : ''}</p>
-        ${draftOf()?.quoterId ? `<p class="muted small">In Quoter${draftOf().quoteNumber ? ` as ${esc(draftOf().quoteNumber)}` : ''}: group the visit lines into their bundles there if wanted, then send it.</p>` : ''}
+        <p class="row"><button class="btn secondary" data-cb-copy="1">Copy for Quoter</button>${S.data.quoterOn && S.draftId && (!draftOf()?.quoterId || draftOf()?.quoterBusy) ? `<button class="btn" data-cb-quoter-send="1"${S.sending ? ' disabled' : ''}>${S.sending ? esc(S.sending) : draftOf()?.quoterBusy ? 'Carry on in Quoter' : 'Make it in Quoter'}</button>` : ''}</p>
+        ${draftOf()?.quoterId && !draftOf()?.quoterBusy ? `<p class="muted small">In Quoter${draftOf().quoteNumber ? ` as ${esc(draftOf().quoteNumber)}` : ' as a draft'}: group the visit lines into their bundles there if wanted, then publish it.</p>` : ''}
         ${draftOf()?.quoterError ? `<div class="notice error small"><p>${esc(draftOf().quoterError)}</p></div>` : ''}</section>
       <div class="row cb-actions"><button class="btn" data-cb-save="1">Save</button>${S.draftId ? `<a class="btn secondary" href="/api/contracts/builder/oa?draft=${S.draftId}" target="_blank" rel="noopener">Order Acknowledgement</a><button class="btn secondary danger" data-cb-delete="1">Delete</button>` : ''}</div>
     </aside></div>`;
@@ -176,8 +178,7 @@ function quoterText() {
     `Contract Start Date: ${ukDate(s.start)}`, `Contract End Date: ${ukDate(s.end)}`, '',
     'Line items (quantity):',
     ...p.lines.filter((l) => l.qty || l.bundle).map((l) => `${l.parent ? '    ' : ''}${l.item}: ${l.qty}`),
-    `Service Contract Invoicing Schedule: ${s.start && s.end ? P.invoicingText(s.invoicing, s.start, s.end) : ''}`,
-    `Contract Start Date:${ukDate(s.start)}`, `Contract End Date:${ukDate(s.end)}`, '',
+    '', 'Invoice Schedule:', `Service Contract Invoicing Schedule: ${s.start && s.end ? P.invoicingText(s.invoicing, s.start, s.end) : ''}`, '',
     `Total: ${money(p.total, s.country)}`,
   ];
   if (s.equipment?.length) lines.push('', 'Equipment covered:', ...s.equipment.map((e) => `${e.name}${e.location ? ` - ${e.location}` : ''}`));
@@ -190,8 +191,7 @@ function quoterHtml() {
   const s = S.spec;
   const p = P.price(s, prices());
   return `<ul class="plain cb-quoter">${p.lines.filter((l) => l.qty || l.bundle).map((l) => `<li class="${l.parent ? 'cb-sub' : ''}"><span>${esc(l.item)}</span><strong>${l.qty}</strong></li>`).join('')}
-    <li><span>Invoicing schedule option</span><strong>${s.start && s.end ? esc(P.invoicingText(s.invoicing, s.start, s.end)) : '—'}</strong></li>
-    <li><span>Contract Start Date:</span><strong>${ukDate(s.start) || '—'}</strong></li><li><span>Contract End Date:</span><strong>${ukDate(s.end) || '—'}</strong></li></ul>`;
+    <li><span>Invoicing schedule option</span><strong>${s.start && s.end ? esc(P.invoicingText(s.invoicing, s.start, s.end)) : '—'}</strong></li></ul>`;
 }
 
 function refreshSide() {
@@ -248,7 +248,12 @@ async function onClick(e) {
     const d = S.data.drafts.find((x) => String(x.id) === openD.dataset.cbOpen);
     if (!d) return;
     S.open = 'edit'; S.spec = JSON.parse(JSON.stringify(d.spec)); S.draftId = d.id; S.quoteNumber = d.quoteNumber || ''; S.renewalOf = d.renewalOf; S.renewalFrom = null; S.dirty = false;
-    return H.render();
+    H.render();
+    // Made in Quoter and not numbered yet: Quoter is asked whether it's been published.
+    if (d.quoterId && !d.quoteNumber && !d.quoterBusy) {
+      post('quoter-number', { id: d.id }).then((r) => { if (r.number && S.draftId === d.id && !S.quoteNumber) { S.quoteNumber = r.number; d.quoteNumber = r.number; H.render(); } }).catch(() => {});
+    }
+    return;
   }
   const tier = t('[data-cb-tier]');
   if (tier) {
@@ -283,10 +288,21 @@ async function onClick(e) {
   }
   if (t('[data-cb-save]')) return save();
   if (t('[data-cb-quoter-send]')) {
+    if (S.sending) return;
     if (S.dirty) await save();
-    const btn = t('[data-cb-quoter-send]'); btn.disabled = true;
-    try { const r = await post('quoter', { id: S.draftId }); H.toast(`Made in Quoter${r.number ? ` as ${r.number}` : ''}`); if (r.number) S.quoteNumber = r.number; }
-    catch (err) { H.toast(err.message); }
+    // Made in steps: sent again until it's finished.
+    S.sending = 'Making it in Quoter…'; H.render();
+    try {
+      let r = null;
+      for (let i = 0; i < 10; i++) {
+        r = await post('quoter', { id: S.draftId });
+        if (r.done) break;
+        S.sending = r.progress?.of ? `Making it in Quoter… ${r.progress.sent} of ${r.progress.of} lines` : 'Making it in Quoter…'; H.render();
+      }
+      if (r?.done) { H.toast(r.notes?.length ? `Made in Quoter, with notes below` : 'Made in Quoter as a draft'); if (r.number) S.quoteNumber = r.number; }
+      else H.toast('Still going: press Carry on in Quoter to finish it');
+    } catch (err) { H.toast(err.message); }
+    S.sending = null;
     S.data = await H.api('/api/contracts/builder'); return H.render();
   }
   if (t('[data-cb-delete]')) {
@@ -309,7 +325,7 @@ async function onClick(e) {
   }
   if (t('[data-cb-settings]')) { S.open = 'settings'; S.setCountry = Object.keys(S.data.settings)[0]; S.settings = JSON.parse(JSON.stringify(S.data.settings[S.setCountry])); return H.render(); }
   if (t('[data-cb-settings-save]')) {
-    try { await post('settings', { country: S.setCountry, prices: S.settings.prices, assignees: S.settings.assignees, signature: S.settings.signature }); H.toast('Saved'); S.data = null; S.open = null; return H.render(); }
+    try { await post('settings', { country: S.setCountry, prices: S.settings.prices, assignees: S.settings.assignees, signature: S.settings.signature, tiersImage: S.settings.tiersImage || '' }); H.toast('Saved'); S.data = null; S.open = null; return H.render(); }
     catch (err) { return H.toast(err.message); }
   }
 }
@@ -351,6 +367,8 @@ function settingsHtml() {
     <section class="card"><h2 style="margin-top:0">Who items are assigned to</h2>
       <div class="cb-grid3">${Object.entries(ROLE_NAMES).map(([k, l]) => field(l, `<select data-cb-assign="${k}"><option value="">Nobody</option>${people.map((p) => `<option value="${esc(p.accountId)}"${st.assignees[k] === p.accountId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`)).join('')}</div>
       ${field('Signed on the Order Acknowledgement by', `<input type="text" data-cb-price-f="signature" value="${esc(st.signature || '')}">`)}
+      ${field('Tier comparison picture on the quote (address)', `<input type="url" data-cb-price-f="tiersImage" value="${esc(st.tiersImage || '')}" placeholder="${S.setCountry === 'sa' ? 'https://… (none until one is set)' : 'Blank: the hub\'s copy'}">`,
+    S.setCountry === 'sa' ? 'Quoter fetches it for the top of the quote. The UK picture shows pound prices, so South Africa has none until one is set.' : 'Quoter fetches it for the top of the quote. If the hub can\'t be reached from outside Promtek, upload the picture to Quoter and paste its address here.')}
     </section>
     <p class="row"><button class="btn" data-cb-settings-save="1">Save</button></p>`;
 }

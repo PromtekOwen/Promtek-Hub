@@ -416,6 +416,8 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   const full = st.full || null;
   let cursor = full ? full.cursor : st.backfillDone ? null : st.cursor || null;
   let newest = st.newest || null;
+  // Contract drafts made in Quoter and waiting for the number Quoter gives them when they're published.
+  const drafts = new Set(((await env.DB.prepare("SELECT quoter_id FROM contract_drafts WHERE quoter_id IS NOT NULL AND status != 'done'").all().catch(() => ({ results: [] }))).results || []).map((x) => String(x.quoter_id)));
   try {
     for (;;) {
       // A full read goes newest-created first, so it can stop at the quotes made before tracking starts.
@@ -435,6 +437,7 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
         if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
         await saveFromQuoter(env, q2);
         out.saved++;
+        if (q2.number && drafts.has(String(q2.id))) await (await import('./contractsetup.js')).numberFromRead(env, q2.id, q2.number).catch(() => {});
       }
       cursor = next;
       if (full) { full.cursor = next; full.read += rows.length; }

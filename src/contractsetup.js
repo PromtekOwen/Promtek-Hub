@@ -45,12 +45,12 @@ export async function loadSettings(env) {
   const out = {};
   for (const c of ['uk', 'sa']) {
     const s = saved[c] || {};
-    out[c] = { prices: P.pricesFrom(s.prices, c), assignees: Object.fromEntries(ROLES.map((r) => [r, s.assignees?.[r] || ''])), signature: s.signature || '' };
+    out[c] = { prices: P.pricesFrom(s.prices, c), assignees: Object.fromEntries(ROLES.map((r) => [r, s.assignees?.[r] || ''])), signature: s.signature || '', tiersImage: s.tiersImage || '' };
   }
   return out;
 }
 
-export async function saveSettings(env, viewer, { country, prices, assignees, signature }) {
+export async function saveSettings(env, viewer, { country, prices, assignees, signature, tiersImage }) {
   if (!canSet(viewer)) throw bad('Only admins of the Service contracts tile can change these.', 403);
   if (!['uk', 'sa'].includes(country)) throw bad('Choose the UK or South Africa.');
   const saved = json(await getState(env, 'contract_builder'), {});
@@ -72,6 +72,7 @@ export async function saveSettings(env, viewer, { country, prices, assignees, si
   }
   if (assignees) next.assignees = Object.fromEntries(ROLES.map((r) => [r, /^[A-Za-z0-9:_-]{0,80}$/.test(assignees[r] || '') ? (assignees[r] || '') : (before.assignees?.[r] || '')]));
   if (typeof signature === 'string') next.signature = signature.trim().slice(0, 80);
+  if (typeof tiersImage === 'string') next.tiersImage = /^https:\/\/\S+$/i.test(tiersImage.trim()) ? tiersImage.trim().slice(0, 500) : '';
   saved[country] = next;
   await setState(env, 'contract_builder', JSON.stringify(saved));
   return { before, after: next };
@@ -100,7 +101,7 @@ export async function builder(env, viewer) {
     prices: Object.fromEntries(mine.map((c) => [c, settings[c].prices])),
     settings: canSet(viewer) ? Object.fromEntries(mine.map((c) => [c, settings[c]])) : null,
     projects: list,
-    drafts: drafts.filter((d) => mine.includes(d.country)).map(draftOut),
+    drafts: await (async () => { const jobs = json(await getState(env, JOBS), {}); return drafts.filter((d) => mine.includes(d.country)).map((d) => ({ ...draftOut(d), quoterBusy: Boolean(jobs[d.id]) })); })(),
     setups: setups.filter((s) => mine.includes(s.country)).map(setupOut),
   };
 }
@@ -150,7 +151,8 @@ export async function saveDraft(env, viewer, { id, spec: input = {}, quoteNumber
     if (d.status === 'done') throw bad('That contract has already been set up in Jira.');
     await env.DB.prepare('UPDATE contract_drafts SET country = ?, project_key = ?, customer = ?, spec = ?, total = ?, quote_number = COALESCE(?, quote_number), status = COALESCE(?, status), updated_by = ?, updated_at = ? WHERE id = ?')
       .bind(country, spec.projectKey || null, spec.customer, JSON.stringify(spec), total, qn === undefined ? null : qn, st || null, by, at, d.id).run();
-    if (qn === null) await env.DB.prepare('UPDATE contract_drafts SET quote_number = NULL WHERE id = ?').bind(d.id).run();
+    // Quoter's own number, for a quote made from here, isn't cleared by a blank box.
+    if (qn === null && !d.quoter_id) await env.DB.prepare('UPDATE contract_drafts SET quote_number = NULL WHERE id = ?').bind(d.id).run();
     return { id: d.id, total };
   }
   const r = await env.DB.prepare('INSERT INTO contract_drafts (country, project_key, customer, renewal_of, quote_number, status, spec, total, created_by, created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -545,54 +547,200 @@ export async function milesFor(env, viewer, { address, country }) {
 
 // ---------- sending a draft to Quoter ----------
 
-// Makes the contract's quote in Quoter from the tier's template, with the customer contact and every line
-// priced as the builder prices it. Quoter numbers it; that number ties the draft to the quote, so its
-// acceptance sets the contract up. Bundles can't be made through Quoter's API, so the visit lines go on
-// one by one; group them in Quoter if wanted.
-export async function sendToQuoter(env, viewer, { id }) {
+// Makes the contract's quote in Quoter from the tier's template: the cover letter (the tier comparison, the
+// configuration chosen, equipment, weighers and schedule), the customer contact, and every line priced as
+// the builder prices it, with the item list's description, in a Contract Pricing Breakdown section, and the
+// invoicing schedule in a section of its own. It's done in steps, each within a run's allowance of calls, so
+// the builder sends it again until it's finished; where it stopped is kept in the state 'contract_quoter_jobs'.
+// Quoter numbers the quote when it's published, and the hub picks that number up by itself.
+const JOBS = 'contract_quoter_jobs';
+const ITEM_HTML = 'quoter_item_html';
+const TIERS_IMAGE_PATH = '/quote/promtek-contract-tiers.jpg';
+const DROPPABLE = ['description', 'category', 'taxable', 'unit_cost_decimal'];
+
+async function jobs(env) { return json(await getState(env, JOBS), {}); }
+async function saveJob(env, id, job) { const all = await jobs(env); if (job) all[id] = job; else delete all[id]; await setState(env, JOBS, JSON.stringify(all)); }
+
+// The item list's description (with its pictures) for each line, kept a week.
+async function itemDescriptions(env, Q, names, budget) {
+  const cache = json(await getState(env, ITEM_HTML), {});
+  const fresh = (k) => cache[k] && Date.now() - Date.parse(cache[k].at) < 7 * 86_400_000;
+  const SP = await import('./scalepad.js');
+  try {
+    for (const name of names) {
+      const k = name.toLowerCase();
+      if (fresh(k)) continue;
+      const row = await env.DB.prepare('SELECT id, source FROM quoter_items WHERE lower(name) = ? ORDER BY (source = \'api\') DESC LIMIT 1').bind(k).first().catch(() => null);
+      let item = null;
+      if (row?.id && row.source === 'api') item = await Q.call(env, `/items/${encodeURIComponent(row.id)}`, { budget }).catch((err) => { if (err.outOfCalls) throw err; return null; });
+      if (!item) item = SP.page(await Q.call(env, `/items?filter[name]=${encodeURIComponent(`eq:${name}`)}&page_size=5`, { budget }).catch((err) => { if (err.outOfCalls) throw err; return null; })).rows
+        .find((x) => String(x.name || '').trim().toLowerCase() === k) || null;
+      item = item?.data || item;
+      cache[k] = { html: String(item?.description ?? item?.description_html ?? '').slice(0, 20000), at: new Date().toISOString() };
+    }
+  } finally { await setState(env, ITEM_HTML, JSON.stringify(cache)); }
+  return Object.fromEntries(names.map((n) => [n, cache[n.toLowerCase()]?.html || '']));
+}
+
+// The fields named in a refusal from Quoter (line_items[0].category, line_items/0/category).
+const fieldsIn = (msg) => [...String(msg).matchAll(/line_items[\[/.]\d+[\]/.]+([a-z_]+)/gi)].map((m) => m[1]);
+
+export async function sendToQuoter(env, viewer, { id, origin = '' }) {
   mustBuild(viewer);
   const Q = await import('./quoter.js');
   const st = await Q.settings(env);
   if (!st.enabled || !Q.configured(env)) throw bad('Building quotes in Quoter is switched off in the Sales tile\'s Quoter settings.');
   const d = await env.DB.prepare('SELECT * FROM contract_drafts WHERE id = ?').bind(Number(id)).first();
   if (!d || !countriesOf(viewer).includes(d.country)) throw bad('That draft is no longer here.', 404);
-  if (d.quoter_id) throw bad(`It's already in Quoter${d.quote_number ? ` as ${d.quote_number}` : ''}.`);
+  let job = (await jobs(env))[d.id] || null;
+  if (d.quoter_id && !job) throw bad(`It's already in Quoter${d.quote_number ? ` as ${d.quote_number}` : ''}.`);
   const spec = json(d.spec, {});
-  const missing = P.problems(spec);
-  if (missing.length) throw bad(`First add: ${missing.join(', ').toLowerCase()}.`);
-  const c = spec.contact || {};
-  if (!c.email || !c.name) throw bad('Add the customer contact\'s name and email first.');
-  const prices = (await loadSettings(env))[d.country].prices;
-  const p = P.price(spec, prices);
-  const title = `${spec.tier} Maintenance Contract`;
-  const tpl = Q.findTemplate(await Q.templates(env), title, d.country);
-  if (!tpl) throw bad(`There's no Quoter template called "${d.country === 'sa' ? 'Africa' : 'UK'} ${title}" (or "${title}").`);
-  // Quoter's own items, for each line's category and code.
-  const names = [...new Set(p.lines.map((l) => l.item))];
-  const { results: items } = await env.DB.prepare(`SELECT id, name, category, code FROM quoter_items WHERE lower(name) IN (${names.map(() => '?').join(',')})`).bind(...names.map((n) => n.toLowerCase())).all();
-  const item = (n) => items.find((x) => x.name.toLowerCase() === n.toLowerCase()) || {};
-  const ukDate = (x) => `${x.slice(8, 10)}/${x.slice(5, 7)}/${x.slice(0, 4)}`;
-  const lines = [
-    ...p.lines.filter((l) => !l.bundle && l.qty > 0).map((l) => ({ name: l.item, category: item(l.item).category || 'Service', part_number: item(l.item).code || null, quantity: l.qty, unit_price: l.unit || 0, taxable: 1 })),
-    { name: `Service Contract Invoicing Schedule: ${P.invoicingText(spec.invoicing, spec.start, spec.end)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
-    { name: `Contract Start Date:${ukDate(spec.start)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
-    { name: `Contract End Date:${ukDate(spec.end)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
-  ];
-  const budget = { left: 40 };
-  const [first, ...rest] = c.name.trim().split(/\s+/);
-  const addr = String(spec.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
-  let quoterId = null;
-  try {
-    const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
-      city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
-      templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null }, budget);
-    quoterId = String(made.id);
-    await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
-      .bind(quoterId, made.number || null, 'sent', now(), d.id).run();
-    for (const l of lines) await Q.call(env, '/line_items', { method: 'POST', budget, body: Q.lineBody(quoterId, l) });
-    return { ok: true, quoterId, number: made.number || null, lines: lines.length };
-  } catch (err) {
-    await env.DB.prepare('UPDATE contract_drafts SET quoter_error = ? WHERE id = ?').bind(String(err.message).slice(0, 500), d.id).run().catch(() => {});
-    throw bad(quoterId ? `The quote was started in Quoter but not every line went on: ${err.message}. Finish it in Quoter.` : `Quoter didn't take it: ${err.message}`);
+  const settings = (await loadSettings(env))[d.country];
+  if (!job) {
+    const missing = P.problems(spec);
+    if (missing.length) throw bad(`First add: ${missing.join(', ').toLowerCase()}.`);
+    if (!spec.contact?.email || !spec.contact?.name) throw bad('Add the customer contact\'s name and email first.');
+    const p = P.price(spec, settings.prices);
+    // Quoter's own items, for each line's category and code.
+    const names = [...new Set(p.lines.map((l) => l.item))];
+    const { results: items } = await env.DB.prepare(`SELECT id, name, category, code FROM quoter_items WHERE lower(name) IN (${names.map(() => '?').join(',')})`).bind(...names.map((n) => n.toLowerCase())).all();
+    const item = (n) => items.find((x) => x.name.toLowerCase() === n.toLowerCase()) || {};
+    // A visit's own line (its description says what a visit covers) leads its parts; Quoter's bundles can't be made through the API.
+    const main = p.lines.filter((l) => l.qty > 0).map((l) => ({ name: l.item, category: item(l.item).category || (l.cat === 'Engineering' ? 'Engineering' : 'Maintenance'), part_number: item(l.item).code || null,
+      quantity: l.qty, unit_price: l.bundle ? 0 : l.unit || 0, taxable: 1 }));
+    const invoice = [{ name: 'Service Contract Invoicing Schedule', category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1,
+      description: `<p>Contract Invoicing Schedule: ${P.invoicingText(spec.invoicing, spec.start, spec.end)}</p>` }];
+    job = { stage: 'quote', main, invoice, sent: { main: 0, invoice: 0 }, drop: [], legacy: false, sections: null, patches: null, notes: [], started: new Date().toISOString() };
   }
+  const budget = { left: 40 };
+  const save = () => saveJob(env, d.id, job);
+  try {
+    if (job.stage === 'quote') {
+      const c = spec.contact;
+      const title = `${spec.tier} Maintenance Contract`;
+      const tpl = Q.findTemplate(await Q.templates(env), title, d.country);
+      if (!tpl) throw bad(`There's no Quoter template called "${d.country === 'sa' ? 'Africa' : 'UK'} ${title}" (or "${title}").`);
+      const [first, ...rest] = c.name.trim().split(/\s+/);
+      const addr = String(spec.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
+      const imageUrl = settings.tiersImage || (d.country === 'uk' && origin ? `${origin}${TIERS_IMAGE_PATH}` : '');
+      const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
+        city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
+        templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
+        letter: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
+      job.quoterId = String(made.id);
+      job.stage = Q.viaScalePad(env) ? 'descriptions' : 'lines';
+      if (!Q.viaScalePad(env)) job.legacy = true;
+      await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
+        .bind(job.quoterId, made.number || null, 'sent', now(), d.id).run();
+      await save();
+    }
+    const qid = job.quoterId;
+    if (job.stage === 'descriptions') {
+      const html = await itemDescriptions(env, Q, [...new Set(job.main.map((l) => l.name))], budget);
+      for (const l of job.main) if (html[l.name]) l.description = html[l.name];
+      job.stage = 'sections';
+      await save();
+    }
+    if (job.stage === 'sections') {
+      const names = ['Contract Pricing Breakdown', 'Invoice Schedule'];
+      for (const body of [{ sections: names.map((name) => ({ name })) }, { sections: names.map((title) => ({ title })) }]) {
+        try {
+          const r = await Q.call(env, `/quotes/${encodeURIComponent(qid)}/sections`, { method: 'POST', budget, body });
+          const all = (r?.data || r)?.sections || [];
+          const find = (n) => all.find((x) => String(x.name ?? x.title ?? '').toLowerCase() === n.toLowerCase());
+          const a = find(names[0]) || all[all.length - 2], b = find(names[1]) || all[all.length - 1];
+          if (a?.id && b?.id && a.id !== b.id) { job.sections = { main: String(a.id), invoice: String(b.id) }; break; }
+        } catch (err) { if (err.outOfCalls) throw err; job.sectionError = String(err.message).slice(0, 300); }
+      }
+      if (!job.sections) { job.legacy = true; job.notes.push('Quoter didn\'t take the sections, so every line is in one list.'); }
+      job.stage = 'lines';
+      await save();
+    }
+    if (job.stage === 'lines') {
+      for (const part of ['main', 'invoice']) {
+        const list = job[part];
+        while (job.sent[part] < list.length) {
+          if (!job.legacy && job.sections) {
+            const batch = list.slice(job.sent[part], job.sent[part] + 25);
+            const body = { line_items: batch.map((l) => Object.fromEntries(Object.entries({
+              name: String(l.name).slice(0, 100), description: l.description || undefined, category: l.category, quantity_decimal: String(l.quantity), unit_price_decimal: String(Number(l.unit_price || 0).toFixed(2)),
+              taxable: l.taxable !== 0,
+            }).filter(([k, v]) => v !== undefined && !job.drop.includes(k)))) };
+            try {
+              await Q.call(env, `/quotes/${encodeURIComponent(qid)}/sections/${encodeURIComponent(job.sections[part])}/line-items`, { method: 'POST', budget, body });
+              job.sent[part] += batch.length;
+            } catch (err) {
+              if (err.outOfCalls) throw err;
+              // A field Quoter won't take is left off and the lines sent again; anything else, they go the older way.
+              const bad2 = fieldsIn(err.message).filter((f) => DROPPABLE.includes(f) && !job.drop.includes(f));
+              if (bad2.length && job.drop.length < DROPPABLE.length) job.drop.push(...bad2);
+              else { job.legacy = true; job.notes.push(`Lines went on the older way: ${String(err.message).slice(0, 200)}`); }
+            }
+          } else {
+            const l = list[job.sent[part]];
+            await Q.call(env, '/line_items', { method: 'POST', budget, body: { ...Q.lineBody(qid, l), ...(l.description ? { description: l.description } : {}) } });
+            job.sent[part] += 1;
+          }
+          await save();
+        }
+      }
+      job.stage = Q.viaScalePad(env) ? 'check' : 'done';
+      await save();
+    }
+    // Quoter's prices and quantities checked against the builder's, and put right where they differ.
+    if (job.stage === 'check') {
+      job.patches = await Q.pricePatches(env, qid, [...job.main, ...job.invoice], budget);
+      job.stage = 'patch';
+      await save();
+    }
+    if (job.stage === 'patch') {
+      while (job.patches?.length) {
+        const pt = job.patches[0];
+        await Q.call(env, `/quotes/${encodeURIComponent(qid)}/sections/${encodeURIComponent(pt.section)}/line-items/${encodeURIComponent(pt.line)}`, { method: 'PATCH', budget, body: pt.body })
+          .catch((err) => { if (err.outOfCalls) throw err; job.notes.push(`A price didn't go on: ${String(err.message).slice(0, 150)}`); });
+        job.patches.shift();
+        await save();
+      }
+      job.stage = 'done';
+    }
+    await saveJob(env, d.id, null);
+    await env.DB.prepare('UPDATE contract_drafts SET quoter_error = ? WHERE id = ?').bind(job.notes.length ? job.notes.join(' ').slice(0, 500) : null, d.id).run().catch(() => {});
+    return { ok: true, done: true, quoterId: qid, number: (await env.DB.prepare('SELECT quote_number FROM contract_drafts WHERE id = ?').bind(d.id).first())?.quote_number || null,
+      lines: job.main.length + job.invoice.length, notes: job.notes };
+  } catch (err) {
+    if (err.outOfCalls) {
+      await save();
+      const total = job.main.length + job.invoice.length;
+      return { ok: true, done: false, quoterId: job.quoterId || null, progress: { stage: job.stage, sent: job.sent.main + job.sent.invoice, of: total } };
+    }
+    if (job.quoterId) await save();
+    await env.DB.prepare('UPDATE contract_drafts SET quoter_error = ? WHERE id = ?').bind(String(err.message).slice(0, 500), d.id).run().catch(() => {});
+    throw bad(job.quoterId ? `The quote was started in Quoter but not finished: ${err.message}. Press Carry on to try again.` : `Quoter didn't take it: ${err.message}`);
+  }
+}
+
+// The number Quoter gave the quote when it was published, read straight from Quoter.
+export async function quoterNumber(env, viewer, { id }) {
+  mustBuild(viewer);
+  const d = await env.DB.prepare('SELECT * FROM contract_drafts WHERE id = ?').bind(Number(id)).first();
+  if (!d || !countriesOf(viewer).includes(d.country)) throw bad('That draft is no longer here.', 404);
+  if (!d.quoter_id) return { number: d.quote_number || null };
+  const Q = await import('./quoter.js');
+  if (!Q.viaScalePad(env)) return { number: d.quote_number || null };
+  const q = await Q.call(env, `/quotes/${encodeURIComponent(d.quoter_id)}`, { budget: { left: 2 } }).then((r) => r?.data || r).catch(() => null);
+  const number = q ? String(q.custom_number || q.quote_number || q.number || '').trim() || null : null;
+  const published = q && q.draft === false;
+  if (number && (published || q.quote_number || q.custom_number) && number !== d.quote_number) {
+    await env.DB.prepare("UPDATE contract_drafts SET quote_number = ?, status = CASE WHEN status = 'draft' THEN 'sent' ELSE status END, updated_at = ? WHERE id = ?").bind(number, now(), d.id).run();
+    return { number, changed: true };
+  }
+  return { number: d.quote_number || null, waiting: !number };
+}
+
+// When ScalePad's read brings a quote made from a draft, its number goes on the draft.
+export async function numberFromRead(env, quoterId, number) {
+  if (!quoterId || !number) return false;
+  const r = await env.DB.prepare("UPDATE contract_drafts SET quote_number = ?, updated_at = ? WHERE quoter_id = ? AND status != 'done' AND (quote_number IS NULL OR quote_number != ?)")
+    .bind(String(number), now(), String(quoterId), String(number)).run().catch(() => null);
+  return Boolean(r?.meta?.changes);
 }
