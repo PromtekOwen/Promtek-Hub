@@ -150,12 +150,20 @@ function quotesHtml() {
       <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
 }
 
+let checkTimer = null;
 // Where the last check of Quoter got to.
 function checkNote() {
   const q = S.data.quoter;
   if (!q?.connected) return '';
   const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  if (q.checking) return `<p class="qs-stale muted small">Checking every quote in Quoter: ${q.checking.read} read so far. It carries on in the background; reload to see it finish.</p>`;
+  if (q.checking) {
+    // Looks again every 20 seconds while it's going, while this tab is showing.
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(() => { if (location.hash.startsWith('#/quotes') && view.querySelector('[data-qs-root]')) reload(); }, 20000);
+    const pct = q.checking.total ? Math.min(100, Math.round((q.checking.read / q.checking.total) * 100)) : null;
+    return `<div class="qs-check"><p class="muted small"><strong>Checking every quote in Quoter:</strong> ${q.checking.read.toLocaleString('en-GB')}${q.checking.total ? ` of ${q.checking.total.toLocaleString('en-GB')}` : ''} read so far. It carries on every couple of minutes; the list updates as it goes.</p>
+      <div class="bar${pct == null ? ' bar-busy' : ''}" aria-hidden="true"><span style="width:${pct ?? 30}%"></span></div></div>`;
+  }
   return `<p class="qs-stale muted small">${q.lastFullCheck ? `Every quote last checked against Quoter ${esc(when(q.lastFullCheck))}` : 'Not yet checked against every quote in Quoter'}${q.at ? `; changes read ${esc(when(q.at))}` : ''}.${q.error ? ` <span class="bad">${esc(q.error)}</span>` : ''}</p>`;
 }
 

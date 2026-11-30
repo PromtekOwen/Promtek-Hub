@@ -907,6 +907,8 @@ export async function runScheduled(rawEnv) {
   }
   if (new Date().getUTCMinutes() < 2) await attempt('Tidy read counts', () => tidyReads(rawEnv));
   if (new Date().getUTCHours() === 3 && new Date().getUTCMinutes() < 2) await attempt('Tidy usage', async () => (await import('./usage.js')).tidy(env));
+  // Quotes from Quoter: every 10 minutes, or every run while a check of every quote is going through them.
+  if (env.SCALEPAD_API_KEY) await attempt('Quotes from Quoter', async () => (await import('./quotestatus.js')).pullFromQuoter(env, { calls: 10 }));
 
   // These make no outside calls, and the freeze must come before Monday's first time is counted.
   const Elo = await import('./elo.js');
@@ -1027,7 +1029,6 @@ export async function runScheduled(rawEnv) {
     contracts: async () => {
       await attempt('Contract set-ups', async () => (await import('./contractsetup.js')).processPending(env));
       await attempt('Quote month reminders', async () => (await import('./quotestatus.js')).remindLeads(env));
-      await attempt('Quotes from Quoter', async () => (await import('./quotestatus.js')).pullFromQuoter(env));
       const r = await attempt('Service contracts', async () => (await import('./contracts.js')).run(env));
       return r?.idle ? { idle: true } : r;
     },

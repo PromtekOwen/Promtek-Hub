@@ -29,7 +29,8 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
 export function page(data) {
   const rows = Array.isArray(data) ? data : data?.data || data?.items || data?.results || data?.quotes || [];
   const next = data?.next_cursor || data?.meta?.next_cursor || data?.pagination?.next_cursor || data?.links?.next_cursor || null;
-  return { rows, next };
+  const total = Number(data?.total ?? data?.total_count ?? data?.meta?.total ?? data?.meta?.total_count ?? data?.pagination?.total ?? data?.pagination?.total_count) || null;
+  return { rows, next, total };
 }
 
 // ---------- quotes ----------

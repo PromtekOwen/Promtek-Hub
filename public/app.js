@@ -2402,22 +2402,25 @@ function settingsQuotesHtml() {
   const c = settingsData.quoteConfig;
   const box = (id, label, value, hint) => `<label style="margin-top:1rem">${label}<small class="muted" style="display:block;font-weight:400">${hint}</small>
     <textarea rows="5" data-qcfg="${id}">${esc(value)}</textarea></label>`;
-  const sections = ['software', 'hardware', 'engineering', 'condor'].map((d) => `<div class="card" style="margin-top:1rem">
-      <h2 style="margin-top:0">${DISCIPLINE_NAMES[d]}</h2>
+  const sections = ['software', 'hardware', 'engineering', 'condor'].map((d) => `<details class="sub-fold">
+      <summary><h3>${DISCIPLINE_NAMES[d]}</h3></summary>
       ${d === 'engineering' ? box(`${d}.jobTypes`, 'Kinds of visit', (c[d].jobTypes || []).join('\n'), 'One per line.') : ''}
       ${box(`${d}.counts`, 'Counts', c[d].counts.map(([k, l]) => `${k}: ${l}`).join('\n'), 'One per line, as a short name, a colon, then the label. Keep the short name the same once quotes use it, or their history stops matching.')}
-      ${box(`${d}.chips`, 'Conditions', c[d].chips.join('\n'), 'One per line.')}</div>`).join('');
-  return `<div class="card"><p style="margin-top:0">These are what the quote builder asks about. The counts and conditions that best explain how long jobs take are the ones worth keeping; the learned estimate uses all of them.</p>
-      ${box('common', 'Conditions for every category', (c.common || []).join('\n'), 'One per line.')}</div>
-    ${sections}
-    <div class="row" style="margin-top:1rem"><button class="btn" data-qcfg-save="1">Save</button></div>
-    <div class="result" id="qcfg-result" role="status"></div>
+      ${box(`${d}.chips`, 'Conditions', c[d].chips.join('\n'), 'One per line.')}</details>`).join('');
+  return `<div class="card"><h2 style="margin-top:0">What the quote builder asks about</h2>
+      <p>The counts and conditions the quote builder asks about for each category. The ones that best explain how long jobs take are worth keeping; the learned estimate uses all of them.</p>
+      ${box('common', 'Conditions for every category', (c.common || []).join('\n'), 'One per line.')}
+      ${sections}
+      <div class="row" style="margin-top:1rem"><button class="btn" data-qcfg-save="1">Save</button></div>
+      <div class="result" id="qcfg-result" role="status"></div></div>
     ${quoteHookHtml()}
     ${quoterSettingsHtml()}`;
 }
 
 // Quoter: the item list, and how a hub quote is built there.
 // Quote status: where Quoter sends its quotes, whether it's arriving, and loading the old spreadsheet.
+// What ScalePad last sent for one quote, kept while settings are open (they're read afresh on each draw).
+let spSample = null;
 function quoteHookHtml() {
   const h = settingsData.quoteHook;
   if (!h) return '';
@@ -2432,12 +2435,14 @@ function quoteHookHtml() {
     ${(() => { const a = h.api; if (!a) return '';
       if (!a.connected) return '<p class="help">Not connected: add the ScalePad API key to the Worker as the secret <code>SCALEPAD_API_KEY</code> (a ScalePad Administrator makes it under their API keys). Every quote is then read from Quoter every 10 minutes, with its status (Draft, Published, Sent, Won, Lost, Expired), totals, dates and invoicing milestones.</p>';
       const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-      return `<p>${a.at ? `Last read ${esc(when(a.at))}${a.last ? `: ${n(a.last.saved)} ${a.last.saved === 1 ? 'quote' : 'quotes'} saved, lines read for ${n(a.last.details)}` : ''}.` : 'Not read yet.'} ${a.backfillDone ? '' : 'Still reading the earlier quotes, a few pages each run.'}</p>
+      const prog = a.checking ? `<p><strong>Checking every quote in Quoter:</strong> ${n(a.checking.read)}${a.checking.total ? ` of ${n(a.checking.total)}` : ''} read so far. It carries on every couple of minutes.</p>
+        <div class="bar${a.checking.total ? '' : ' bar-busy'}" aria-hidden="true"><span style="width:${a.checking.total ? Math.min(100, Math.round((a.checking.read / a.checking.total) * 100)) : 30}%"></span></div>` : '';
+      return `${prog}<p>${a.at ? `Last read ${esc(when(a.at))}${a.last ? `: ${n(a.last.saved)} ${a.last.saved === 1 ? 'quote' : 'quotes'} saved, lines read for ${n(a.last.details)}` : ''}.` : 'Not read yet.'} ${a.backfillDone || a.checking ? '' : 'Still reading the earlier quotes, a few pages each run.'}${a.lastFullCheck ? ` Every quote last checked ${esc(when(a.lastFullCheck))}.` : ''}</p>
         ${a.error ? `<p class="bad">${esc(a.error)}</p>` : ''}
         <p class="row"><button class="btn secondary" data-qh-pull>Read from Quoter now</button><button class="btn secondary" data-qh-sample>What ScalePad sends</button></p>
-        ${settingsData.spSample ? `<div class="qh-sample">${settingsData.spSample.error ? `<p class="bad">${esc(settingsData.spSample.error)}</p>` : `
+        ${spSample ? `<div class="qh-sample">${spSample.error ? `<p class="bad">${esc(spSample.error)}</p>` : `
           <p class="help">One quote as ScalePad lists it, then as it gives a single quote. Copy this to check the field names.</p>
-          <textarea rows="14" readonly data-qh-sample-text>${esc(JSON.stringify(settingsData.spSample, null, 2))}</textarea>`}</div>` : ''}`; })()}
+          <textarea rows="14" readonly data-qh-sample-text>${esc(JSON.stringify(spSample, null, 2))}</textarea>`}</div>` : ''}`; })()}
     <h3>Load the spreadsheet</h3>
     <p class="help">To start with the quotes already in the quote status sheets: in Google Sheets, open a sheet's first tab and choose File → Download → Comma-separated values, then choose which sheet it is and load that file here. The UK sheet's quotes go under the UK in pounds, and the South Africa sheet's under Africa in rand. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
     <div class="q-contact"><label>Which sheet<select data-qh-country><option value="GBP">UK (pounds)</option><option value="ZAR">South Africa (rand)</option></select></label>
@@ -2514,7 +2519,8 @@ function quoterSettingsHtml() {
 async function quoterSettingsClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (t('[data-qh-sample]')) {
-    try { settingsData.spSample = await api('/api/quote-status/sample', { method: 'POST', body: '{}' }); } catch (err) { settingsData.spSample = { error: err.message }; }
+    const btn = t('[data-qh-sample]'); btn.disabled = true; btn.textContent = 'Asking ScalePad…';
+    try { spSample = await api('/api/quote-status/sample', { method: 'POST', body: '{}' }); } catch (err) { spSample = { error: err.message }; }
     render();
     return true;
   }

@@ -3441,3 +3441,12 @@ details.set-fold[open] > summary::before { transform: rotate(90deg); }
 details.set-fold > summary h2 { margin: 0 !important; }
 details.set-fold[open] > summary { margin-bottom: .8rem; }
 .qh-sample textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .8rem; }
+.bar-busy span { animation: bar-busy 1.6s ease-in-out infinite; }
+@keyframes bar-busy { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+details.sub-fold { border-top: 1px solid var(--line); padding: .5rem 0; }
+details.sub-fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: .5rem; }
+details.sub-fold > summary::-webkit-details-marker { display: none; }
+details.sub-fold > summary::before { content: '▸'; color: var(--muted); transition: transform .15s; }
+details.sub-fold[open] > summary::before { transform: rotate(90deg); }
+details.sub-fold > summary h3 { margin: 0; }
+.qs-check { margin: -.3rem 0 .9rem; } .qs-check p { margin: 0; }

@@ -348,13 +348,13 @@ const DETAILS_PER_RUN = 12;
 // them read too, a few each run, for their invoicing milestones.
 // check: go through every quote in Quoter, past and present, correcting each in the hub and adding any
 // missing; it carries on over the next runs if there are more than one run can read.
-export async function pullFromQuoter(env, { force = false, check = false } = {}) {
+export async function pullFromQuoter(env, { force = false, check = false, calls = PULL_CALLS } = {}) {
   const SP = await import('./scalepad.js');
   if (!SP.connected(env)) return { skipped: 'not connected' };
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
   if (check && !st.full) st.full = { cursor: null, started: new Date().toISOString(), read: 0 };
   if (!force && !st.full && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
-  const budget = { left: PULL_CALLS };
+  const budget = { left: calls };
   const out = { read: 0, saved: 0, details: 0 };
   const full = st.full || null;
   let cursor = full ? full.cursor : st.backfillDone ? null : st.cursor || null;
@@ -363,7 +363,8 @@ export async function pullFromQuoter(env, { force = false, check = false } = {})
     for (;;) {
       const q = new URLSearchParams({ sort: '-updated_at', page_size: '100', ...(cursor ? { cursor } : {}) });
       const data = await SP.sp(env, `/quotes?${q}`, { budget });
-      const { rows, next } = SP.page(data);
+      const { rows, next, total } = SP.page(data);
+      if (full && total) full.total = total;
       if (!st.sample && rows[0]) st.sample = Object.keys(rows[0]).slice(0, 60);
       let older = false;
       for (const raw of rows) {
@@ -391,8 +392,9 @@ export async function pullFromQuoter(env, { force = false, check = false } = {})
   } catch (err) {
     if (!err.outOfCalls) st.error = String(err.message).slice(0, 300);
   }
-  // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first.
-  try {
+  // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first
+  // (once a check has finished, so it isn't slowed down).
+  if (!st.full) try {
     const { results } = await env.DB.prepare(`SELECT id, quoter_id FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft'
       AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(DETAILS_PER_RUN).all();
     for (const r of results) {
@@ -418,7 +420,7 @@ export async function pullStatus(env) {
   const SP = await import('./scalepad.js');
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
   return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null,
-    checking: st.full ? { started: st.full.started, read: st.full.read } : null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
+    checking: st.full ? { started: st.full.started, read: st.full.read, total: st.full.total || null } : null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
 }
 
 // Check Quoter, from the tab: anyone who can see it can start one, once every few minutes.
