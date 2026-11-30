@@ -7,14 +7,37 @@
 // the QUOTER_WEBHOOK_KEY secret here. Deliveries that don't match it are refused.
 
 
+import { typeOf } from '../public/quote-likelihood.js';
+import { stageOf } from './scalepad.js';
+import { getState, setState } from './sync.js';
+
 export const WON = ['accepted', 'ordered', 'won', 'fulfilled'];
+// The teams quotes are for. Condor quotes count as Projecting.
+export const TEAMS = { projecting: 'Projecting', service: 'Service' };
+const SERVICE_KINDS = ['Maintenance and calibration contracts', 'Service tokens', 'Spares and hardware', 'Site visits and service'];
+// A quote's team when nobody has set it: from the Quoter template it was made from, then from its name.
+export function guessTeam(r) {
+  const t = String(r.template || '').toLowerCase();
+  if (/service|maintenance|contract|calibration|token|spares|visit/.test(t)) return 'service';
+  if (/project|condor/.test(t)) return 'projecting';
+  return SERVICE_KINDS.includes(typeOf(r.name)) ? 'service' : 'projecting';
+}
+// The invoicing milestones on a quote: its "% …" lines, the quantity being the percentage.
+export function milestonesOf(lineItems, total) {
+  if (!Array.isArray(lineItems)) return null;
+  const ms = lineItems.filter((l) => /^\s*%/.test(l?.name || '') || /invoiced with/i.test(l?.name || ''))
+    .map((l) => ({ text: String(l.name).replace(/^\s*%\s*/, '').trim(), pct: Number(l.quantity) || 0 })).filter((m) => m.pct > 0);
+  const oa = ms.filter((m) => /order acknowledg/i.test(m.text));
+  const pct = oa.length ? oa.reduce((t, m) => t + m.pct, 0) : null;
+  return { milestones: ms, oaPct: pct, oaValue: pct != null && total != null ? Math.round(total * pct) / 100 : null };
+}
 const MAX_AGE = 15 * 60;      // seconds a delivery's timestamp can be behind
 const EDITABLE = {
   expected_month: 'Expected order acceptance month', milestones: 'Milestone allocation', milestone1: 'Milestone 1 expected date',
   milestone2: 'Milestone 2 expected date', milestone3: 'Milestone 3 expected date', confidence: 'Confidence of order acceptance',
-  lost_feedback: 'If lost, feedback from the customer', comments: 'Comments',
+  lost_feedback: 'If lost, feedback from the customer', comments: 'Comments', team: 'Team',
 };
-const TRACKED = { status: 'Quoter status', one_time: 'One-time total', monthly: 'Monthly total', name: 'Quote name', won_date: 'Won date', owner_name: 'Quoted by', customer: 'Customer', number: 'Quote number' };
+const TRACKED = { stage: 'Quoter stage', status: 'Quoter status', one_time: 'One-time total', monthly: 'Monthly total', name: 'Quote name', won_date: 'Won date', owner_name: 'Quoted by', customer: 'Customer', number: 'Quote number' };
 
 // ---------- MD5 (Quoter's hash) ----------
 export function md5(text) {
@@ -113,10 +136,16 @@ export async function saveFromQuoter(env, q) {
   const v = {
     quoter_id: String(q.id), number: clean(q.number), name: clean(q.name), customer: clean(person.organization) || clean(`${person.first_name || ''} ${person.last_name || ''}`),
     owner_name: clean(owner.full_name) || clean(`${owner.first_name || ''} ${owner.last_name || ''}`), owner_email: clean(owner.email),
-    status: clean(q.status)?.toLowerCase() || null, won_date: day(q.won_date), one_time: num(q.total?.upfront), monthly: num(q.total?.recurring),
+    status: stageOf(q.status).status || null, stage: q.stage !== undefined ? q.stage : stageOf(q.status).stage, won_date: day(q.won_date), one_time: num(q.total?.upfront), monthly: num(q.total?.recurring),
     currency: clean(q.currency?.code)?.toUpperCase() || null, revision: q.revision == null ? null : Number(q.revision) || null, parent_quoter_id: q.parent_quote_id == null ? null : String(q.parent_quote_id),
     expiry_date: day(q.expiry_date), contact_name: clean(`${person.first_name || ''} ${person.last_name || ''}`), contact_email: clean(person.email_address),
+    template: clean(q.form?.title),
   };
+  // From ScalePad's list, the dates Quoter has; from a webhook delivery, now.
+  const updatedAt = clean(q.updated_at) || now;
+  const createdAt = clean(q.created_at) || now;
+  const publishedAt = clean(q.published_at) || (v.status && v.status !== 'draft' ? updatedAt : null);
+  const ms = milestonesOf(q.line_items, v.one_time);
   let row = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE quoter_id = ?').bind(v.quoter_id).first();
   if (!row && v.number) {
     // One number (the Jira key) can cover several quotes, so the one with the same name and total is
@@ -129,8 +158,9 @@ export async function saveFromQuoter(env, q) {
     const r = await env.DB.prepare(`INSERT INTO quoter_quotes (quoter_id, number, name, customer, owner_name, owner_email, status, won_date, one_time, monthly, currency, revision, parent_quoter_id, expiry_date,
         contact_name, contact_email, created_at, published_at, quoter_updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quoter')`)
       .bind(v.quoter_id, v.number, v.name, v.customer, v.owner_name, v.owner_email, v.status, v.won_date, v.one_time, v.monthly, v.currency, v.revision, v.parent_quoter_id, v.expiry_date,
-        v.contact_name, v.contact_email, now, v.status && v.status !== 'draft' ? now : null, now).run();
+        v.contact_name, v.contact_email, createdAt, publishedAt, updatedAt).run();
     await addLog(env, r.meta.last_row_id, [{ field: 'Quote', before: null, after: `Created in Quoter${v.status ? ` (${v.status})` : ''}` }], { name: 'Quoter' });
+    await saveExtras(env, r.meta.last_row_id, v, ms);
     return { created: true, changed: [] };
   }
   const changes = [];
@@ -142,11 +172,24 @@ export async function saveFromQuoter(env, q) {
   const keep = (k) => (v[k] == null && !['won_date'].includes(k) ? row[k] : v[k]);
   await env.DB.prepare(`UPDATE quoter_quotes SET quoter_id = ?, number = ?, name = ?, customer = ?, owner_name = ?, owner_email = ?, status = ?, won_date = ?, one_time = ?, monthly = ?, currency = COALESCE(?, currency),
       revision = ?, parent_quoter_id = ?, expiry_date = ?, contact_name = COALESCE(?, contact_name), contact_email = COALESCE(?, contact_email),
-      published_at = COALESCE(published_at, ?), quoter_updated_at = ? WHERE id = ?`)
+      published_at = COALESCE(published_at, ?), quoter_updated_at = CASE WHEN ? THEN ? ELSE quoter_updated_at END WHERE id = ?`)
     .bind(v.quoter_id, keep('number'), keep('name'), keep('customer'), keep('owner_name'), keep('owner_email'), keep('status'), v.won_date, keep('one_time'), keep('monthly'), v.currency,
-      v.revision, v.parent_quoter_id, v.expiry_date, v.contact_name, v.contact_email, v.status && v.status !== 'draft' ? now : null, now, row.id).run();
+      v.revision, v.parent_quoter_id, v.expiry_date, v.contact_name, v.contact_email, publishedAt,
+      // Read again from ScalePad with nothing changed, it keeps its last update.
+      q.updated_at && !changes.length && String(row.quoter_updated_at || '') > '' ? 0 : 1, updatedAt, row.id).run();
+  await saveExtras(env, row.id, v, ms);
   if (changes.length) await addLog(env, row.id, changes, { name: 'Quoter' });
   return { created: false, changed: changes.map((c) => c.field) };
+}
+
+// The template it was made from, and its invoicing milestones, when Quoter sends them (kept if a delivery leaves them out).
+async function saveExtras(env, id, v, ms) {
+  // A webhook's plain "pending" says nothing about published or sent, so the stage read from ScalePad is kept.
+  if (v.stage !== undefined && (v.stage != null || v.status !== 'pending')) await env.DB.prepare('UPDATE quoter_quotes SET stage = ? WHERE id = ?').bind(v.stage, id).run().catch(() => {});
+  await env.DB.prepare(`UPDATE quoter_quotes SET template = COALESCE(?, template), milestones_quoted = COALESCE(?, milestones_quoted),
+      oa_pct = CASE WHEN ? THEN ? ELSE oa_pct END, oa_value = CASE WHEN ? THEN ? ELSE oa_value END WHERE id = ?`)
+    .bind(v.template || null, ms ? JSON.stringify(ms.milestones) : null, ms ? 1 : 0, ms?.oaPct ?? null, ms ? 1 : 0, ms?.oaValue ?? null, id).run()
+    .catch((err) => { if (!/no such column/i.test(err.message)) throw err; });    // schema-099.sql not run yet
 }
 
 async function addLog(env, rowId, changes, by, comment = null) {
@@ -169,13 +212,15 @@ const RANK = (st) => (WON.includes(st) ? 3 : st === 'pending' ? 2 : st === 'draf
 export const STALE_MONTHS = 2;
 const dayOf = (v) => String(v || '').slice(0, 10);
 
-// Adds to each quote: when it was last updated (by Quoter, or in the hub), whether a pending one has gone
+// Adds to each quote: when it was last updated (in Quoter, by its own date, or in the hub by someone), whether a pending one has gone
 // two months or more without one (stale), and, where quotes share the same number, which one counts.
 export async function annotate(env, rows, today = new Date().toISOString().slice(0, 10)) {
-  const { results: logs } = await env.DB.prepare("SELECT quote_row, MAX(at) AS at FROM quoter_quote_log WHERE field != 'Shown' GROUP BY quote_row").all().catch(() => ({ results: [] }));
+  const { results: logs } = await env.DB.prepare("SELECT quote_row, MAX(at) AS at FROM quoter_quote_log WHERE field != 'Shown' AND COALESCE(by_name, '') != 'Quoter' GROUP BY quote_row").all().catch(() => ({ results: [] }));
   const touched = new Map(logs.map((l) => [l.quote_row, dayOf(l.at)]));
   const cutoff = (() => { const [y, m, d] = today.split('-').map(Number); const t = y * 12 + (m - 1) - STALE_MONTHS; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; })();
   for (const r of rows) {
+    r.team_guess = guessTeam(r);
+    r.team_now = TEAMS[r.team] ? r.team : r.team_guess;
     r.last_update = [dayOf(r.quoter_updated_at), dayOf(r.published_at), dayOf(r.created_at), touched.get(r.id) || ''].filter(Boolean).sort().pop() || null;
     r.stale = r.status === 'pending' && Boolean(r.last_update) && r.last_update <= cutoff;
   }
@@ -216,7 +261,7 @@ export async function list(env, viewer) {
 
 export async function hookStatus(env) {
   const { results } = await env.DB.prepare('SELECT at, ok, detail FROM quoter_hooks ORDER BY id DESC LIMIT 8').all().catch(() => ({ results: [] }));
-  return { keySet: Boolean(env.QUOTER_WEBHOOK_KEY), recent: results };
+  return { keySet: Boolean(env.QUOTER_WEBHOOK_KEY), recent: results, api: await pullStatus(env).catch(() => null) };
 }
 
 export async function history(env, viewer, id) {
@@ -246,11 +291,12 @@ export async function edit(env, viewer, input) {
     if (/^milestone\d$/.test(field) && !DATE.test(String(value))) throw new Error('Choose a date.');
     if (field === 'confidence') { const x = Number(value); if (!Number.isFinite(x) || x < 0 || x > 100) throw new Error('Confidence is a percentage from 0 to 100.'); value = x / 100; }
     if (['milestones', 'lost_feedback', 'comments'].includes(field)) value = String(value).slice(0, field === 'milestones' ? 60 : 4000);
+    if (field === 'team' && !TEAMS[value]) throw new Error('Choose Projecting or Service.');
   }
   const before = row[field];
   if (String(before ?? '') === String(value ?? '')) return { ok: true, row: { ...row, country: countryOf(row) } };
   await env.DB.prepare(`UPDATE quoter_quotes SET ${field} = ? WHERE id = ?`).bind(value, row.id).run();
-  const show = (x) => (x == null ? null : field === 'confidence' ? `${Math.round(Number(x) * 1000) / 10}%` : String(x));
+  const show = (x) => (x == null ? null : field === 'confidence' ? `${Math.round(Number(x) * 1000) / 10}%` : field === 'team' ? TEAMS[x] || String(x) : String(x));
   await addLog(env, row.id, [{ field: EDITABLE[field], before: show(before), after: show(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email }, input.comment ? String(input.comment).slice(0, 500) : null);
   const now = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(row.id).first();
   return { ok: true, row: { ...now, country: countryOf(now) } };
@@ -284,6 +330,162 @@ export async function hide(env, viewer, input) {
   await env.DB.prepare('UPDATE quoter_quotes SET hidden = ? WHERE id = ?').bind(input.hidden === false ? 0 : 1, row.id).run();
   await addLog(env, row.id, [{ field: 'Shown', before: row.hidden ? 'Removed' : 'Shown', after: input.hidden === false ? 'Shown' : 'Removed' }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
   return { ok: true };
+}
+
+// ---------- reading every quote from ScalePad ----------
+
+const PULL_EVERY = 10 * 60 * 1000;
+const PULL_CALLS = 25;
+const DETAILS_PER_RUN = 12;
+
+// Reads quotes from ScalePad's Quoter API, newest changes first, and saves each as a webhook delivery
+// would: so statuses (Draft, Published, Sent, Won, Lost, Expired), totals and dates follow Quoter even
+// for quotes whose deliveries were missed. The first time it reads them all, over as many runs as it
+// takes; after that, only what's changed since. Quotes changed since their lines were last read have
+// them read too, a few each run, for their invoicing milestones.
+export async function pullFromQuoter(env, { force = false } = {}) {
+  const SP = await import('./scalepad.js');
+  if (!SP.connected(env)) return { skipped: 'not connected' };
+  const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
+  if (!force && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
+  const budget = { left: PULL_CALLS };
+  const out = { read: 0, saved: 0, details: 0 };
+  let cursor = st.backfillDone ? null : st.cursor || null;
+  let newest = st.newest || null;
+  try {
+    for (;;) {
+      const q = new URLSearchParams({ sort: '-updated_at', page_size: '100', ...(cursor ? { cursor } : {}) });
+      const data = await SP.sp(env, `/quotes?${q}`, { budget });
+      const { rows, next } = SP.page(data);
+      if (!st.sample && rows[0]) st.sample = Object.keys(rows[0]).slice(0, 60);
+      let older = false;
+      for (const raw of rows) {
+        const q2 = SP.toHookShape(raw);
+        out.read++;
+        if (!q2.id || q2.draftRevision) continue;
+        if (st.backfillDone && st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
+        if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
+        await saveFromQuoter(env, q2);
+        out.saved++;
+      }
+      cursor = next;
+      if (!st.backfillDone) st.cursor = next;
+      if (older || !next || !rows.length) { if (!next || !rows.length) st.backfillDone = true; break; }
+    }
+    st.newest = newest;
+    st.error = null;
+  } catch (err) {
+    if (!err.outOfCalls) st.error = String(err.message).slice(0, 300);
+  }
+  // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first.
+  try {
+    const { results } = await env.DB.prepare(`SELECT id, quoter_id FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft'
+      AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(DETAILS_PER_RUN).all();
+    for (const r of results) {
+      if (budget.left <= 0) break;
+      const full = await SP.sp(env, `/quotes/${encodeURIComponent(r.quoter_id)}`, { budget });
+      const shaped = SP.toHookShape(full?.data || full, { withLines: true });
+      if (!st.detailSample) st.detailSample = Object.keys(full?.data || full || {}).slice(0, 60);
+      const ms = milestonesOf(shaped.line_items, shaped.total.upfront);
+      await saveExtras(env, r.id, { template: clean(shaped.form?.title) }, ms);
+      await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
+      out.details++;
+    }
+  } catch (err) {
+    if (!err.outOfCalls && !/no such column/i.test(err.message)) st.error = String(err.message).slice(0, 300);
+  }
+  st.at = new Date().toISOString();
+  st.last = out;
+  await setState(env, 'quoter_pull', JSON.stringify(st));
+  return out;
+}
+
+export async function pullStatus(env) {
+  const SP = await import('./scalepad.js');
+  const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
+  return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null };
+}
+
+// ---------- adding a quote by hand ----------
+
+// For quotes Quoter's deliveries missed. When Quoter later sends a quote with the same number (and name or
+// total), it takes this one over, as it does the spreadsheet's.
+export async function add(env, viewer, input) {
+  mustSee(viewer);
+  const t = (v, n = 120) => (v == null ? null : String(v).trim().slice(0, n) || null);
+  const money = (v) => { if (v === '' || v == null) return null; const x = Number(String(v).replace(/[£R,\s]/g, '')); if (!Number.isFinite(x) || x < 0) throw new Error('Type the totals as amounts.'); return Math.round(x * 100) / 100; };
+  const status = String(input.status || 'pending').toLowerCase();
+  if (!STATUSES.includes(status)) throw new Error('Choose a status.');
+  const created = t(input.created, 10) || new Date().toISOString().slice(0, 10);
+  if (!DATE.test(created)) throw new Error('Choose the date it was created.');
+  const won = t(input.won_date, 10);
+  if (won && !DATE.test(won)) throw new Error('Choose the date it was won.');
+  const v = { number: t(input.number, 60), customer: t(input.customer), name: t(input.name, 300), owner_name: t(input.owner_name) || viewer.employee?.name || null,
+    one_time: money(input.one_time), monthly: money(input.monthly), currency: input.currency === 'ZAR' ? 'ZAR' : 'GBP', team: TEAMS[input.team] ? input.team : null };
+  if (!v.customer || !v.name) throw new Error('Give it at least a customer and a name.');
+  if (v.one_time == null) throw new Error('Type its one-time total.');
+  if (v.number) {
+    const same = await env.DB.prepare('SELECT id FROM quoter_quotes WHERE UPPER(number) = UPPER(?) AND LOWER(name) = LOWER(?) AND hidden = 0').bind(v.number, v.name).first();
+    if (same) throw new Error('A quote with that number and name is already in the list.');
+  }
+  const r = await env.DB.prepare(`INSERT INTO quoter_quotes (number, name, customer, owner_name, status, won_date, one_time, monthly, currency, created_at, published_at, source, team)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`)
+    .bind(v.number, v.name, v.customer, v.owner_name, status, won, v.one_time, v.monthly, v.currency, created, created, v.team).run();
+  await addLog(env, r.meta.last_row_id, [{ field: 'Quote', before: null, after: `Added by hand (${status})` }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
+  return { ok: true, id: r.meta.last_row_id };
+}
+
+// ---------- reminding team leads ----------
+
+// Each Monday, each team lead hears about their team's pending quotes with no expected acceptance month.
+export async function remindLeads(env, { today = new Date() } = {}) {
+  const london = new Date(today.toLocaleString('en-US', { timeZone: 'Europe/London' }));
+  if (london.getDay() !== 1 || london.getHours() < 8) return { skipped: 'not Monday morning' };
+  let rows;
+  try { ({ results: rows } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status != 'draft'").all()); }
+  catch (err) { if (/no such (table|column)/i.test(err.message)) return { skipped: 'tables' }; throw err; }
+  await annotate(env, rows, london.toISOString().slice(0, 10));
+  const missing = rows.filter((r) => r.status === 'pending' && !r.dup_of && !r.stale && !r.expected_month);
+  if (!missing.length) return { sent: 0 };
+  const P = await import('./permissions.js');
+  const { results: staff } = await env.DB.prepare("SELECT * FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%'").all();
+  const { toPerson } = await import('./notify.js');
+  const week = london.toISOString().slice(0, 10);
+  let sent = 0;
+  for (const [team, name] of Object.entries(TEAMS)) {
+    for (const country of ['uk', 'sa']) {
+      const theirs = missing.filter((r) => r.team_now === team && countryOf(r) === country);
+      if (!theirs.length) continue;
+      const leads = staff.filter((e) => P.countryOf(e) === country && P.groupsOf(e).includes('lead') && P.leadOf(e).some((t) => t === name || (team === 'projecting' && t === 'Condor')));
+      const value = theirs.reduce((t, r) => t + (r.one_time || 0), 0);
+      const sym = country === 'sa' ? 'R' : '£';
+      const list = [...theirs].sort((a, b) => (b.one_time || 0) - (a.one_time || 0)).slice(0, 15)
+        .map((r) => `• ${r.number || 'No number'}: ${r.customer || ''}, ${r.name || ''} (${sym}${Math.round(r.one_time || 0).toLocaleString('en-GB')})`).join('\n');
+      for (const e of leads) {
+        if (await toPerson(env, e.account_id, { tile: 'quotes', kind: 'quote-expected', dedupe: `quote-expected:${e.account_id}:${team}:${country}:${week}`,
+          subject: `${theirs.length} ${name} ${theirs.length === 1 ? 'quote needs' : 'quotes need'} an expected acceptance month`,
+          body: `These pending ${name} quotes (${sym}${Math.round(value).toLocaleString('en-GB')} in all) have no expected acceptance month yet:\n\n${list}${theirs.length > 15 ? `\n…and ${theirs.length - 15} more` : ''}\n\nAdd the month in Invoicing, under No expected month, or on the Sales tile's Quote status tab.`,
+          link: '#/invoicing' }).catch(() => false)) sent++;
+      }
+    }
+  }
+  return { sent };
+}
+
+// The pending quotes with no expected month that a viewer can fill in: a lead's own teams, or all of them
+// for management and admins. For the Invoicing tile, beside milestones with no Target End.
+export async function needingMonth(env, viewer) {
+  const P = await import('./permissions.js');
+  const all = viewer.isAdmin || (viewer.groups || []).includes('management');
+  const mine = Object.entries(TEAMS).filter(([, name]) => (viewer.leads || []).some((t) => t === name || (name === 'Projecting' && t === 'Condor'))).map(([k]) => k);
+  if (!all && !mine.length) return { quotes: [], teams: [] };
+  const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status = 'pending' AND (expected_month IS NULL OR expected_month = '')").all();
+  await annotate(env, results);
+  const only = P.onlyCountry ? P.onlyCountry(viewer, 'quotes') : null;
+  const quotes = results.filter((r) => !r.dup_of && !r.stale && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
+    .sort((a, b) => (b.one_time || 0) - (a.one_time || 0))
+    .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
+  return { quotes, teams: all ? Object.keys(TEAMS) : mine };
 }
 
 // ---------- loading the spreadsheet ----------

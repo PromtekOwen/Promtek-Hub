@@ -9,7 +9,8 @@ const WON = ['accepted', 'ordered', 'won', 'fulfilled'];
 const STATUS_NAMES = { draft: 'Draft', pending: 'Pending', accepted: 'Accepted', ordered: 'Ordered', won: 'Won', fulfilled: 'Fulfilled', lost: 'Lost', expired: 'Expired', declined: 'Declined' };
 const VIEWS = [['quotes', 'Quotes'], ['customers', 'Customers'], ['team', 'Sales team'], ['pipeline', 'Upcoming'], ['insights', 'Insights']];
 
-const S = { country: 'uk', year: String(new Date().getFullYear()), status: 'all', owner: '', search: '', show: 'quotes', open: null, log: null, data: null, sort: 'created', error: null };
+const TEAM_NAMES = { projecting: 'Projecting', service: 'Service' };
+const S = { team: '', adding: false, country: 'uk', year: String(new Date().getFullYear()), status: 'all', owner: '', search: '', show: 'quotes', open: null, log: null, data: null, sort: 'created', error: null };
 
 export function init(helpers) {
   if (H) { H = helpers; return; }
@@ -31,7 +32,14 @@ const dayText = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLo
 const monthText = (m) => (m ? new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '—');
 const created = (r) => (r.published_at || r.created_at || '').slice(0, 10);
 const isWon = (r) => WON.includes(r.status);
-const statusChip = (s) => `<span class="qs-status qs-${esc(s || 'none')}">${esc(STATUS_NAMES[s] || s || '—')}</span>`;
+// Quoter's own stage where it's known (Published, Sent: opened, Won: ordered…), else the status.
+const statusChip = (s, stage = null) => {
+  const label = stage || STATUS_NAMES[s] || s || '—';
+  const [head, detail] = String(label).split(': ');
+  const cls = s === 'pending' && /^sent/i.test(label) ? 'sent' : s;
+  return `<span class="qs-status qs-${esc(cls || 'none')}">${esc(head)}</span>${detail ? `<small class="muted">${esc(detail)}</small>` : ''}`;
+};
+const isSent = (r) => r.status === 'pending' && /^sent/i.test(r.stage || '');
 const number = (r) => `${r.number || '—'}${r.revision > 1 && !/\bv\d+$/i.test(r.number || '') ? ` V${r.revision}` : ''}`;
 
 // ---------- the figures ----------
@@ -43,13 +51,14 @@ const counted = (r) => !r.hidden && !r.dup_of && (S.showStale || !r.stale);
 const live = () => (S.data?.rows || []).filter(counted);
 function base() {
   return live().filter((r) => r.country === S.country && r.status !== 'draft'
-    && (S.year === 'all' || created(r).startsWith(S.year)) && (!S.owner || r.owner_name === S.owner));
+    && (S.year === 'all' || created(r).startsWith(S.year)) && (!S.owner || r.owner_name === S.owner) && (!S.team || r.team_now === S.team));
 }
 function shown() {
   const q = S.search.trim().toLowerCase();
   const rows = S.status === 'draft' ? live().filter((r) => r.country === S.country && r.status === 'draft' && (!S.owner || r.owner_name === S.owner))
     : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden) : base();
-  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed' || (S.status === 'won' ? isWon(r) : r.status === S.status))
+  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed'
+      || (S.status === 'won' ? isWon(r) : S.status === 'sent' ? isSent(r) : S.status === 'published' ? r.status === 'pending' && !isSent(r) : r.status === S.status))
     && (!q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q))))
     .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
       expected: () => String(a.expected_month || '9999').localeCompare(String(b.expected_month || '9999')) }[S.sort] || (() => 0))());
@@ -95,14 +104,17 @@ export async function html() {
   const countries = new Set((S.data.rows || []).map((r) => r.country));
   const cards = `<div class="qs-cards">
       ${card('Total pipeline value', money(sum(rows)), `${rows.length} ${rows.length === 1 ? 'quote' : 'quotes'}`)}
-      ${card('Pending pipeline', money(sum(pending)), `${pending.length} active`)}
+      ${card('Pending pipeline', money(sum(pending)), `${pending.length} active${pending.some((r) => r.stage) ? ` · ${pending.filter((r) => !isSent(r)).length} published, ${pending.filter(isSent).length} sent` : ''}`)}
       ${card('Lost quotes', String(lost.length), `Lost value ${money(sum(lost))}`)}
       ${card('Conversion rate', pct(rows.length ? won.length / rows.length : null), `Won ${won.length} | Lost ${lost.length} · ${pct(winRate(rows))} of decided quotes won`)}
       ${card('Expected from pending', money(sumExpected(pending)), 'Each pending quote\'s value times its likelihood')}
+      ${(() => { const w = won.filter((r) => r.oa_value != null); const p = pending.filter((r) => r.oa_value != null);
+        return w.length || p.length ? card('On order acknowledgement', money(sum(w, (r) => r.oa_value)), `Invoiced on acceptance of ${w.length} won ${w.length === 1 ? 'quote' : 'quotes'} · ${money(p.reduce((t, r) => t + r.oa_value * chance(r), 0))} expected from pending`) : ''; })()}
     </div>`;
   const bar = `<div class="qs-bar">
       ${countries.size > 1 || S.country !== 'uk' ? `<span class="segment" role="group" aria-label="Country">${[['uk', 'UK'], ['sa', 'Africa']].map(([k, l]) => `<button class="seg${S.country === k ? ' on' : ''}" data-qs-country="${k}">${l}</button>`).join('')}</span>` : ''}
       <label>Created in<select data-qs-year>${[...years.map((y) => [y, y]), ['all', 'Any year']].map(([k, l]) => `<option value="${k}"${S.year === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Team<select data-qs-team><option value="">Both</option>${Object.entries(TEAM_NAMES).map(([k, l]) => `<option value="${k}"${S.team === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Quoted by<select data-qs-owner><option value="">Everyone</option>${owners.map((o) => `<option${S.owner === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
       <span class="segment" role="group" aria-label="View">${VIEWS.map(([k, l]) => `<button class="seg${S.show === k ? ' on' : ''}" data-qs-show="${k}">${l}</button>`).join('')}</span>
     </div>`;
@@ -114,19 +126,20 @@ const card = (label, value, sub) => `<div class="qs-card"><span>${esc(label)}</s
 function quotesHtml() {
   const rows = shown();
   const filters = `<div class="qs-bar">
-      <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['pending', 'Pending'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts'], ...(S.data.canManage ? [['removed', 'Removed']] : [])].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
+      <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['published', 'Published'], ['sent', 'Sent'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts'], ...(S.data.canManage ? [['removed', 'Removed']] : [])].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
       <input type="search" data-qs-search placeholder="Search quote, customer or name" value="${esc(S.search)}" aria-label="Search">
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn secondary" data-qs-csv>Download CSV</button>
-    </div>${staleNote()}`;
+      <button class="btn secondary" data-qs-add>Add a quote</button>
+    </div>${staleNote()}${S.adding ? addHtml() : ''}`;
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>`;
   const body = rows.slice(0, 400).map((r) => {
     const open = S.open === r.id;
     return `<tr class="qs-row${open ? ' on' : ''}" data-qs-open="${r.id}" tabindex="0">
         <td><strong>${esc(number(r))}</strong><small class="muted">${esc(r.name || '')}</small></td>
         <td>${esc(r.customer || '—')}<small class="muted">${esc(r.owner_name || '')}</small></td>
-        <td>${dayText(created(r))}</td><td>${statusChip(r.status)}${r.won_date ? `<small class="muted">Won ${dayText(r.won_date)}</small>` : ''}</td>
-        <td class="num">${money2(r.one_time)}${r.monthly ? `<small class="muted">+ ${money2(r.monthly)} a month</small>` : ''}</td>
+        <td>${dayText(created(r))}</td><td>${statusChip(r.status, r.stage)}${r.won_date ? `<small class="muted">Won ${dayText(r.won_date)}</small>` : ''}</td>
+        <td class="num">${money2(r.one_time)}${r.monthly ? `<small class="muted">+ ${money2(r.monthly)} a month</small>` : ''}${r.oa_pct != null ? `<small class="muted">${num1(r.oa_pct)}% on order: ${money2(r.oa_value)}</small>` : ''}</td>
         <td class="num">${r.status === 'pending' ? `${pct(chance(r))}${r.confidence != null ? '<small class="muted">set by sales</small>' : ''}` : isWon(r) ? '<span class="muted">Won</span>' : '—'}</td><td>${monthText(r.expected_month)}</td></tr>
       ${open ? `<tr class="qs-detail"><td colspan="7">${detailHtml(r)}</td></tr>` : ''}`;
   }).join('');
@@ -134,6 +147,23 @@ function quotesHtml() {
       <thead><tr><th>Quote</th><th>Customer and who quoted</th><th>Created</th><th>Status</th><th class="num">Value</th><th class="num">Likelihood</th><th>Expected</th></tr></thead>
       <tbody>${body}</tbody></table></div>
       <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
+}
+
+// A quote Quoter's deliveries missed, added by hand.
+function addHtml() {
+  const f = (label, input) => `<label>${label}${input}</label>`;
+  const today = new Date().toISOString().slice(0, 10);
+  return `<div class="card qs-add" data-qs-addform><h2 style="margin-top:0">Add a quote</h2>
+    <div class="qs-fields">
+      ${f('Quote number', '<input name="number">')}${f('Customer', '<input name="customer" required>')}${f('Quote name', '<input name="name" required>')}
+      ${f('Quoted by', `<input name="owner_name" value="${esc(H.me?.()?.employee?.name || '')}">`)}
+      ${f('Status', `<select name="status">${['pending', 'accepted', 'ordered', 'lost'].map((x) => `<option value="${x}">${STATUS_NAMES[x]}</option>`).join('')}</select>`)}
+      ${f('Created', `<input type="date" name="created" value="${today}">`)}${f('Won date', '<input type="date" name="won_date">')}
+      ${f('One-time total', '<input type="number" step="0.01" min="0" name="one_time" required>')}${f('Monthly total', '<input type="number" step="0.01" min="0" name="monthly">')}
+      ${f('Team', `<select name="team">${Object.entries(TEAM_NAMES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`)}
+    </div>
+    <p class="help">For a quote Quoter's deliveries missed. When Quoter next sends a quote with the same number, it takes this one over.</p>
+    <p class="row"><button class="btn" data-qs-add-save>Add it</button><button class="btn secondary" data-qs-add-cancel>Cancel</button></p></div>`;
 }
 
 // Pending quotes left out for having gone two months without an update, with the choice to show them.
@@ -155,6 +185,10 @@ function detailHtml(r) {
         ${r.hubQuote ? `<button class="btn secondary" data-qs-hub="${r.hubQuote}">Open in the quote builder</button>` : ''}
         ${S.data.canManage ? (r.hidden ? `<button class="btn secondary" data-qs-unhide="${r.id}">Put it back</button>` : `<button class="linklike" data-qs-hide="${r.id}">Remove from the list</button>`) : ''}</div>
       <p class="muted small qs-updated">Last updated ${dayText(r.last_update)}${r.stale ? `: over ${S.data.staleMonths || 2} months ago, so it's left out of the list and figures until it's updated` : ''}${r.dups?.length ? `. Also quoted under this number: ${r.dups.map((d) => `${esc(d.name || 'a quote')} (${esc(d.status)}, ${money(d.one_time)})`).join('; ')}, which ${r.dups.length === 1 ? 'isn\'t' : 'aren\'t'} counted: only one quote a number is, the one furthest along or, of equals, the latest` : ''}.</p>
+      <div class="qs-fields qs-team-row">
+        <label>Team${r.team ? '' : ' <span class="muted">(guessed from the quote)</span>'}<select data-qs-edit="team" data-id="${r.id}">${Object.entries(TEAM_NAMES).map(([k, l]) => `<option value="${k}"${r.team_now === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <div class="qs-ms"><span>Invoicing milestones</span>${msHtml(r)}</div>
+      </div>
       ${S.data.canManage ? coreHtml(r) : ''}
       <div class="qs-fields">
         ${f('expected_month', 'Expected order acceptance month', `<input type="month" data-qs-edit="expected_month" data-id="${r.id}" value="${val('expected_month')}">`)}
@@ -171,6 +205,14 @@ function detailHtml(r) {
       ${log == null ? '<p class="muted">Loading…</p>' : log.length ? `<ul class="plain qs-log">${log.map((l) => `<li><span class="muted">${new Date(l.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
           <strong>${esc(l.field)}</strong>${l.before != null || l.after != null ? `: ${esc(l.before ?? '(blank)')} → ${esc(l.after ?? '(blank)')}` : ''} <span class="muted">by ${esc(l.by_name || 'someone')}</span>${l.comment ? ` <em>${esc(l.comment)}</em>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No changes yet.</p>'}
     </div>`;
+}
+
+// The quote's invoicing milestones as Quoter has them, with what each is worth.
+function msHtml(r) {
+  let ms = null;
+  try { ms = r.milestones_quoted ? JSON.parse(r.milestones_quoted) : null; } catch { ms = null; }
+  if (!ms?.length) return '<small class="muted">Not known yet: Quoter sends them the next time the quote changes.</small>';
+  return `<ul class="plain">${ms.map((m) => `<li><strong>${num1(m.pct)}%</strong> ${esc(m.text)} <span class="muted">${money2((r.one_time || 0) * m.pct / 100)}</span></li>`).join('')}</ul>`;
 }
 
 // A quote's own details, for admins of the Sales tile to correct.
@@ -383,6 +425,15 @@ async function onClick(e) {
     return;
   }
   if (t('[data-qs-stale]')) { S.showStale = !S.showStale; return redraw(); }
+  if (t('[data-qs-add]')) { S.adding = !S.adding; return redraw(); }
+  if (t('[data-qs-add-cancel]')) { S.adding = false; return redraw(); }
+  if (t('[data-qs-add-save]')) {
+    const form = view.querySelector('[data-qs-addform]');
+    const body = Object.fromEntries([...form.querySelectorAll('[name]')].map((el) => [el.name, el.value]));
+    body.currency = S.country === 'sa' ? 'ZAR' : 'GBP';
+    try { await post('add', body); S.adding = false; H.toast('Added'); await reload(); } catch (err) { H.toast(err.message); }
+    return;
+  }
   if (t('[data-qs-csv]')) return downloadCsv();
   if (t('.qs-detail')) return;
   const row = t('[data-qs-open]');
@@ -398,6 +449,7 @@ async function onChange(e) {
   const el = e.target;
   if (el.matches('[data-qs-year]')) { S.year = el.value; S.open = null; return redraw(); }
   if (el.matches('[data-qs-owner]')) { S.owner = el.value; S.open = null; return redraw(); }
+  if (el.matches('[data-qs-team]')) { S.team = el.value; S.open = null; return redraw(); }
   if (el.matches('[data-qs-sort]')) { S.sort = el.value; return redraw(); }
   if (el.matches('[data-qs-edit]')) {
     const id = Number(el.dataset.id);
@@ -405,7 +457,7 @@ async function onChange(e) {
       const r = await post('edit', { id, field: el.dataset.qsEdit, value: el.value });
       H.toast('Saved');
       // Its own details can change which quotes count, so those load afresh.
-      if (el.closest('.qs-core')) { await reload(); S.open = id; S.log = null; await redraw(); loadLog(id); return; }
+      if (el.closest('.qs-core') || el.dataset.qsEdit === 'team') { await reload(); S.open = id; S.log = null; await redraw(); loadLog(id); return; }
       const i = S.data.rows.findIndex((x) => x.id === id);
       if (i >= 0) S.data.rows[i] = { ...S.data.rows[i], ...r.row };
       S.log = null; await redraw(); loadLog(id);
@@ -427,9 +479,9 @@ function onInput(e) {
 }
 
 function downloadCsv() {
-  const head = ['Quote number', 'Quoted by', 'Customer', 'Created', 'Quote name', 'Status', 'Won date', 'One-time total', 'Monthly total', 'Likelihood', 'Expected month', 'Milestone allocation', 'Milestone 1', 'Milestone 2', 'Milestone 3', 'If lost, feedback', 'Comments'];
+  const head = ['Quote number', 'Quoted by', 'Customer', 'Created', 'Quote name', 'Status', 'Won date', 'One-time total', 'Monthly total', 'Team', 'On order acknowledgement (%)', 'On order acknowledgement (value)', 'Likelihood', 'Expected month', 'Milestone allocation', 'Milestone 1', 'Milestone 2', 'Milestone 3', 'If lost, feedback', 'Comments'];
   const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = shown().map((r) => [number(r), r.owner_name, r.customer, created(r), r.name, r.status, r.won_date, r.one_time, r.monthly, r.status === 'pending' ? Math.round(chance(r) * 100) / 100 : '',
+  const lines = shown().map((r) => [number(r), r.owner_name, r.customer, created(r), r.name, r.status, r.won_date, r.one_time, r.monthly, TEAM_NAMES[r.team_now] || '', r.oa_pct ?? '', r.oa_value ?? '', r.status === 'pending' ? Math.round(chance(r) * 100) / 100 : '',
     r.expected_month, r.milestones, r.milestone1, r.milestone2, r.milestone3, r.lost_feedback, r.comments].map(cell).join(','));
   H.saveFile(new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' }), `Quote status ${S.country === 'sa' ? 'Africa' : 'UK'} ${S.year === 'all' ? 'all years' : S.year}.csv`);
 }

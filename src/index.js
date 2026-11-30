@@ -901,6 +901,11 @@ async function route(request, env, url, user) {
         return json({ ok: true });
       }
       if (method === 'POST' && sub === '/retry') return json(await CS.retry(env, user, body.id));
+      if (method === 'POST' && sub === '/quoter') {
+        const r = await CS.sendToQuoter(env, user, body);
+        await Audit.record(env, user, { area: 'Service contracts', action: 'Contract sent to Quoter', subjectType: 'contract-draft', subjectId: String(body.id), label: r.number || r.quoterId, changes: [{ label: 'Quoter', before: '', after: r.number || r.quoterId }] });
+        return json(r);
+      }
       if (method === 'POST' && sub === '/miles') return json(await CS.milesFor(env, user, body));
       if (method === 'POST' && sub === '/project') {
         const r = await CS.chooseProject(env, user, body);
@@ -983,6 +988,12 @@ async function route(request, env, url, user) {
     if (method === 'GET' && sub === 'history') return json(await QS.history(env, user, url.searchParams.get('id')));
     if (method === 'POST' && sub === 'edit') return json(await QS.edit(env, user, body));
     if (method === 'POST' && sub === 'hide') return json(await QS.hide(env, user, body));
+    if (method === 'POST' && sub === 'add') return json(await QS.add(env, user, body));
+    if (method === 'POST' && sub === 'pull') {
+      if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);
+      return json({ ...(await QS.pullFromQuoter(env, { force: true })), status: await QS.pullStatus(env) });
+    }
+    if (method === 'GET' && sub === 'needing-month') return json(await QS.needingMonth(env, user));
     if (method === 'POST' && sub === 'import') return json(await QS.importCsv(env, user, body));
   }
   if (pathname.startsWith('/api/quotes')) {

@@ -488,7 +488,7 @@ export function businessCase(templateText, ours, { deliveryProcess = true, image
   return out;
 }
 
-const lineBody = (quoterId, l) => ({
+export const lineBody = (quoterId, l) => ({
   quote_id: quoterId, name: String(l.name).slice(0, 255), category: l.category || 'General', quantity: Number(l.quantity) || 0,
   ...(l.description ? { description: html(l.description) } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
   ...(l.part_number ? { part_number: l.part_number } : {}), ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { supplier_sku: l.supplier_sku } : {}),
@@ -496,7 +496,7 @@ const lineBody = (quoterId, l) => ({
   recurring: Boolean(l.recurring), taxable: l.taxable !== 0 && l.taxable !== false,
 });
 
-async function contactId(env, c, budget) {
+export async function contactId(env, c, budget) {
   const found = await call(env, `/contacts?filter[email]=${encodeURIComponent(c.email)}&limit=5`, { budget }).catch(() => null);
   const hit = (found?.data || []).find((x) => String(x.email || '').toLowerCase() === c.email.toLowerCase());
   if (hit) return String(hit.id);

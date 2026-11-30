@@ -3425,3 +3425,12 @@ p .cust-shield { width: 18px; height: 18px; }
 .qs-core { margin: 0 0 1rem; border: 1px solid var(--line); border-radius: 10px; padding: .55rem .8rem; }
 .qs-core summary { cursor: pointer; font-weight: 600; }
 .qs-core .qs-fields { margin-top: .7rem; }
+.qs-team-row { align-items: start; margin-bottom: .8rem; }
+.qs-ms > span { display: block; font-size: .85rem; font-weight: 600; margin-bottom: .3rem; }
+.qs-ms ul { margin: 0; padding: 0; list-style: none; display: grid; gap: .15rem; font-size: .88rem; }
+.qs-add { margin-bottom: 1rem; }
+.inv-nm td small { display: block; }
+.inv-nm td select, .inv-nm td input { min-width: 9rem; }
+.inv-nomonth .help { margin: .4rem 0 .7rem; }
+.qs-sent { background: color-mix(in srgb, var(--blue-deep) 18%, transparent); color: var(--ink); }
+.qs-status + small { display: block; }

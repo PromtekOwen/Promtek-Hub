@@ -43,6 +43,7 @@ export const EVENTS = {
   ],
   quotes: [
     { id: 'quote-request', label: 'Asked for an estimate', about: 'Someone wants your view on a quote', app: true, email: true },
+    { id: 'quote-expected', label: 'Quotes needing an expected month', about: 'Each Monday, for team leads: your team\'s pending quotes with no expected acceptance month', app: true, email: true },
   ],
   jobs: [
     { id: 'order-new', label: 'New order', about: 'A new order comes in for a team you lead', app: true, email: true },

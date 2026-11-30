@@ -2404,6 +2404,14 @@ function quoteHookHtml() {
     <p>${h.keySet ? '<span class="good">The hash key secret is set.</span>' : '<span class="bad">The hash key secret (QUOTER_WEBHOOK_KEY) isn\'t set yet, so deliveries are turned away.</span>'}</p>
     <h3>Latest deliveries</h3>
     ${h.recent.length ? `<ul class="plain qs-log">${h.recent.map((r) => `<li><span class="muted">${new Date(r.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span> <span class="${r.ok ? 'good' : 'bad'}">${r.ok ? 'Received' : 'Refused'}</span> ${esc(r.detail || '')}</li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}
+    <h3>Read from Quoter (ScalePad API)</h3>
+    ${(() => { const a = h.api; if (!a) return '';
+      if (!a.connected) return '<p class="help">Not connected: add the ScalePad API key to the Worker as the secret <code>SCALEPAD_API_KEY</code> (a ScalePad Administrator makes it under their API keys). Every quote is then read from Quoter every 10 minutes, with its status (Draft, Published, Sent, Won, Lost, Expired), totals, dates and invoicing milestones.</p>';
+      const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      return `<p>${a.at ? `Last read ${esc(when(a.at))}${a.last ? `: ${n(a.last.saved)} ${a.last.saved === 1 ? 'quote' : 'quotes'} saved, lines read for ${n(a.last.details)}` : ''}.` : 'Not read yet.'} ${a.backfillDone ? '' : 'Still reading the earlier quotes, a few pages each run.'}</p>
+        ${a.error ? `<p class="bad">${esc(a.error)}</p>` : ''}
+        <p><button class="btn secondary" data-qh-pull>Read from Quoter now</button></p>
+        ${a.sample ? `<details><summary>What ScalePad sends</summary><p class="help">Quote list fields: ${a.sample.map(esc).join(', ')}${a.detailSample ? `. A quote's own fields: ${a.detailSample.map(esc).join(', ')}` : ''}.</p></details>` : ''}`; })()}
     <h3>Load the spreadsheet</h3>
     <p class="help">To start with the quotes already in the quote status sheets: in Google Sheets, open a sheet's first tab and choose File → Download → Comma-separated values, then choose which sheet it is and load that file here. The UK sheet's quotes go under the UK in pounds, and the South Africa sheet's under Africa in rand. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
     <div class="q-contact"><label>Which sheet<select data-qh-country><option value="GBP">UK (pounds)</option><option value="ZAR">South Africa (rand)</option></select></label>
@@ -2479,6 +2487,17 @@ function quoterSettingsHtml() {
 
 async function quoterSettingsClick(event) {
   const t = (sel) => event.target.closest(sel);
+  const pull = t('[data-qh-pull]');
+  if (pull) {
+    pull.disabled = true; pull.textContent = 'Reading…';
+    try {
+      const r = await api('/api/quote-status/pull', { method: 'POST', body: '{}' });
+      toast(r.skipped ? 'Not connected yet' : `${r.saved || 0} quotes saved`);
+      if (settingsData.quoteHook) settingsData.quoteHook.api = r.status;
+    } catch (err) { toast(err.message); }
+    render();
+    return true;
+  }
   if (t('[data-qh-copy]')) {
     const url = view.querySelector('[data-qh-url]')?.value || '';
     try { await navigator.clipboard.writeText(url); toast('Copied'); } catch { view.querySelector('[data-qh-url]')?.select(); }
@@ -12644,6 +12663,33 @@ const INV_CONTRACT_GROUPS = [
   ['paid', 'Paid', 'Paid in full.'],
   ['cancelled', 'Cancelled', 'Cancelled in Jira: no share of the contract, and not expected.'],
 ];
+// Pending quotes for the viewer's teams with no expected acceptance month: the month, and the team if it's wrong.
+const QM_TEAMS = [['projecting', 'Projecting'], ['service', 'Service']];
+function invNoMonthHtml(nm) {
+  const list = (nm?.quotes || []).filter((x) => invRegion === 'all' || (invRegion === 'sa') === (x.currency === 'ZAR'));
+  if (!list.length) return '';
+  const money = (v, c) => `${c === 'ZAR' ? 'R' : '£'}${Math.round(v || 0).toLocaleString('en-GB')}`;
+  const total = list.reduce((t, x) => t + (x.value || 0), 0);
+  return `<details class="inv-part inv-nomonth"${invShut.has('quotes') ? '' : ' open'}><summary data-inv-fold="quotes"><h2 class="inv-part-head">Quotes with no expected month <span class="muted">${n(list.length)}, ${money(total, list[0].currency)}</span></h2></summary>
+    <p class="help">Pending quotes for your ${nm.teams.length > 1 ? 'teams' : 'team'} with no expected acceptance month: add the month the order's expected, so it shows in the pipeline. Change the team if a quote is for another team.</p>
+    <div class="table-wrap"><table class="inv-nm"><thead><tr><th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th></tr></thead><tbody>
+    ${list.map((x) => `<tr><td><strong>${esc(x.number || '—')}</strong><small class="muted">${esc(x.name || '')}</small></td><td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')} · ${esc(x.created || '')}</small></td>
+      <td class="num">${money(x.value, x.currency)}</td>
+      <td><select data-qm-team="${x.id}" aria-label="Team">${QM_TEAMS.map(([k, l]) => `<option value="${k}"${x.team === k ? ' selected' : ''}>${l}${x.team === k && !x.teamSet ? ' (guessed)' : ''}</option>`).join('')}</select></td>
+      <td><input type="month" data-qm-month="${x.id}" aria-label="Expected acceptance month"></td></tr>`).join('')}
+    </tbody></table></div></details>`;
+}
+view.addEventListener('change', async (e) => {
+  const el = e.target.closest('[data-qm-month], [data-qm-team]');
+  if (!el || !el.value) return;
+  const month = el.matches('[data-qm-month]');
+  try {
+    await api('/api/quote-status/edit', { method: 'POST', body: JSON.stringify({ id: Number(el.dataset.qmMonth || el.dataset.qmTeam), field: month ? 'expected_month' : 'team', value: el.value }) });
+    toast(month ? 'Expected month saved' : 'Team saved');
+    if (month || el.value) { invKeep = true; render(); }
+  } catch (err) { toast(err.message); }
+});
+
 // New with no Target End has its own group, so the dates can be filled in.
 const invStage = (i) => (i.stage === 'upcoming' && !i.targetEnd ? 'nodate' : i.stage);
 
@@ -12661,6 +12707,8 @@ async function invoicingHtml() {
   if (invTab === 'insights') return invInsightsHtml();
   const d = invData = invKeep && invData?.region === invRegion ? invData : await api(`/api/invoicing?region=${invRegion}`);
   invKeep = false;
+  // Team leads' pending quotes with no expected acceptance month, to fill in beside the milestones with no Target End.
+  const noMonth = await api('/api/quote-status/needing-month').catch(() => ({ quotes: [] }));
   const q = invQuery.trim().toLowerCase();
   const matches = (i) => !q || `${i.order} ${i.org || ''} ${i.account} ${i.key} ${i.terms || ''} ${d.orders[i.order]?.title || ''}`.toLowerCase().includes(q);
   const list = d.invoices.filter((i) => !i.token && matches(i));
@@ -12695,6 +12743,7 @@ async function invoicingHtml() {
     ${noDue.length ? `<div class="card notice" style="margin-bottom:1rem"><p style="margin:0"><strong>${count(noDue.length, 'invoice has', 'invoices have')} no Invoice Due Date:</strong>
       ${noDue.map((i) => jiraLink(i.key)).join(', ')}. Until it's set, payment is expected on the customer's terms from the day it was invoiced, where the hub knows it.</p></div>` : ''}
     ${invForecastHtml(d)}
+    ${invNoMonthHtml(noMonth)}
     ${[['order', 'Orders', INV_GROUPS], ['contract', 'Service contracts', INV_CONTRACT_GROUPS]].map(([kind, name, groups]) => {
       const all = ofKind(kind);
       return `<details class="inv-part"${invShut.has(kind) ? '' : ' open'}><summary data-inv-fold="${kind}"><h2 class="inv-part-head">${name} <span class="muted">${n(all.length)}, ${invMoney(sum(all.filter((i) => i.stage !== 'paid')))} not yet paid</span></h2></summary>

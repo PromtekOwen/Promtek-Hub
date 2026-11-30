@@ -1026,6 +1026,8 @@ export async function runScheduled(rawEnv) {
     },
     contracts: async () => {
       await attempt('Contract set-ups', async () => (await import('./contractsetup.js')).processPending(env));
+      await attempt('Quote month reminders', async () => (await import('./quotestatus.js')).remindLeads(env));
+      await attempt('Quotes from Quoter', async () => (await import('./quotestatus.js')).pullFromQuoter(env));
       const r = await attempt('Service contracts', async () => (await import('./contracts.js')).run(env));
       return r?.idle ? { idle: true } : r;
     },

@@ -96,7 +96,7 @@ export async function builder(env, viewer) {
   const people = canSet(viewer) ? (await env.DB.prepare("SELECT account_id, name, chart_sa FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%' ORDER BY name").all()).results
     .map((e) => ({ accountId: e.account_id, name: e.name, country: e.chart_sa ? 'sa' : 'uk' })) : [];
   return {
-    canSet: canSet(viewer), people, today: londonDate(), tiers: P.TIERS, invoicing: Object.entries(P.INVOICING).map(([k, v]) => [k, v.label]),
+    canSet: canSet(viewer), people, quoterOn: await (async () => { const Q = await import('./quoter.js'); return Q.configured(env) && Boolean((await Q.settings(env)).enabled); })().catch(() => false), today: londonDate(), tiers: P.TIERS, invoicing: Object.entries(P.INVOICING).map(([k, v]) => [k, v.label]),
     prices: Object.fromEntries(mine.map((c) => [c, settings[c].prices])),
     settings: canSet(viewer) ? Object.fromEntries(mine.map((c) => [c, settings[c]])) : null,
     projects: list,
@@ -105,7 +105,7 @@ export async function builder(env, viewer) {
   };
 }
 
-const draftOut = (d) => ({ id: d.id, country: d.country, projectKey: d.project_key, customer: d.customer, renewalOf: d.renewal_of, quoteNumber: d.quote_number,
+const draftOut = (d) => ({ quoterId: d.quoter_id || null, quoterError: d.quoter_error || null, id: d.id, country: d.country, projectKey: d.project_key, customer: d.customer, renewalOf: d.renewal_of, quoteNumber: d.quote_number,
   status: d.status, total: d.total, spec: json(d.spec, {}), updatedAt: d.updated_at, updatedBy: d.updated_by, setupId: d.setup_id });
 const setupOut = (s) => ({ id: s.id, quoteNumber: s.quote_number, country: s.country, projectKey: s.project_key, customer: s.customer, contractKey: s.contract_key,
   status: s.status, error: s.error, attempts: s.attempts, steps: json(s.steps, {}), acceptedOn: s.accepted_on, draftId: s.draft_id, updatedAt: s.updated_at,
@@ -223,6 +223,12 @@ async function projectFor(env, quote, draft) {
 }
 
 async function draftFor(env, quote, quoterId) {
+  // Made in Quoter from the builder: tied by Quoter's own id, whatever the number is changed to.
+  const byId = await env.DB.prepare("SELECT * FROM contract_drafts WHERE status != 'done' AND quoter_id = ?").bind(String(quoterId)).first().catch(() => null);
+  if (byId) {
+    if (quote.number && byId.quote_number !== quote.number) await env.DB.prepare('UPDATE contract_drafts SET quote_number = ? WHERE id = ?').bind(quote.number, byId.id).run();
+    return { ...byId, quote_number: quote.number || byId.quote_number };
+  }
   const byNumber = quote.number ? await env.DB.prepare("SELECT * FROM contract_drafts WHERE status != 'done' AND upper(quote_number) = upper(?) ORDER BY id DESC").bind(quote.number).first() : null;
   if (byNumber) return byNumber;
   // A draft for the same customer at the same price, not yet tied to a quote.
@@ -535,4 +541,57 @@ export async function milesFor(env, viewer, { address, country }) {
   const c = country === 'sa' ? 'sa' : 'uk';
   const r = await (await import('./miles.js')).milesTo(env, { from: st.origins?.[c], country: c, to });
   return { milesEachWay: Math.round(r.miles * 10) / 10, how: r.how };
+}
+
+// ---------- sending a draft to Quoter ----------
+
+// Makes the contract's quote in Quoter from the tier's template, with the customer contact and every line
+// priced as the builder prices it. Quoter numbers it; that number ties the draft to the quote, so its
+// acceptance sets the contract up. Bundles can't be made through Quoter's API, so the visit lines go on
+// one by one; group them in Quoter if wanted.
+export async function sendToQuoter(env, viewer, { id }) {
+  mustBuild(viewer);
+  const Q = await import('./quoter.js');
+  const st = await Q.settings(env);
+  if (!st.enabled || !Q.configured(env)) throw bad('Quoter isn\'t switched on yet: add the API key and switch it on in the Sales tile\'s Quoter settings.');
+  const d = await env.DB.prepare('SELECT * FROM contract_drafts WHERE id = ?').bind(Number(id)).first();
+  if (!d || !countriesOf(viewer).includes(d.country)) throw bad('That draft is no longer here.', 404);
+  if (d.quoter_id) throw bad(`It's already in Quoter${d.quote_number ? ` as ${d.quote_number}` : ''}.`);
+  const spec = json(d.spec, {});
+  const missing = P.problems(spec);
+  if (missing.length) throw bad(`First add: ${missing.join(', ').toLowerCase()}.`);
+  const c = spec.contact || {};
+  if (!c.email || !c.name) throw bad('Add the customer contact\'s name and email first.');
+  const prices = (await loadSettings(env))[d.country].prices;
+  const p = P.price(spec, prices);
+  const title = `${spec.tier} Maintenance Contract`;
+  const tpl = (await Q.templates(env)).find((t) => t.title.toLowerCase() === title.toLowerCase());
+  if (!tpl) throw bad(`There's no Quoter template called "${title}".`);
+  // Quoter's own items, for each line's category and code.
+  const names = [...new Set(p.lines.map((l) => l.item))];
+  const { results: items } = await env.DB.prepare(`SELECT id, name, category, code FROM quoter_items WHERE lower(name) IN (${names.map(() => '?').join(',')})`).bind(...names.map((n) => n.toLowerCase())).all();
+  const item = (n) => items.find((x) => x.name.toLowerCase() === n.toLowerCase()) || {};
+  const ukDate = (x) => `${x.slice(8, 10)}/${x.slice(5, 7)}/${x.slice(0, 4)}`;
+  const lines = [
+    ...p.lines.filter((l) => !l.bundle && l.qty > 0).map((l) => ({ name: l.item, category: item(l.item).category || 'Service', part_number: item(l.item).code || null, quantity: l.qty, unit_price: l.unit || 0, taxable: 1 })),
+    { name: `Service Contract Invoicing Schedule: ${P.invoicingText(spec.invoicing, spec.start, spec.end)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
+    { name: `Contract Start Date:${ukDate(spec.start)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
+    { name: `Contract End Date:${ukDate(spec.end)}`, category: 'Invoicing', quantity: 1, unit_price: 0, taxable: 1 },
+  ];
+  const budget = { left: 40 };
+  const [first, ...rest] = c.name.trim().split(/\s+/);
+  const addr = String(spec.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  let quoterId = null;
+  try {
+    const cid = await Q.contactId(env, { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0], city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' }, budget);
+    const made = await Q.call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: tpl.id, name: `${spec.customer} ${title}`, currency_abbr: d.country === 'sa' ? 'ZAR' : 'GBP' } });
+    quoterId = String(made.id);
+    await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
+      .bind(quoterId, made.number || null, 'sent', now(), d.id).run();
+    for (const l of lines) await Q.call(env, '/line_items', { method: 'POST', budget, body: Q.lineBody(quoterId, l) });
+    return { ok: true, quoterId, number: made.number || null, lines: lines.length };
+  } catch (err) {
+    await env.DB.prepare('UPDATE contract_drafts SET quoter_error = ? WHERE id = ?').bind(String(err.message).slice(0, 500), d.id).run().catch(() => {});
+    throw bad(quoterId ? `The quote was started in Quoter but not every line went on: ${err.message}. Finish it in Quoter.` : `Quoter didn't take it: ${err.message}`);
+  }
 }

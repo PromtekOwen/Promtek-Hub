@@ -1,0 +1,9 @@
+ALTER TABLE quoter_quotes ADD COLUMN team TEXT;
+ALTER TABLE quoter_quotes ADD COLUMN template TEXT;
+ALTER TABLE quoter_quotes ADD COLUMN oa_pct REAL;
+ALTER TABLE quoter_quotes ADD COLUMN oa_value REAL;
+ALTER TABLE quoter_quotes ADD COLUMN milestones_quoted TEXT;
+ALTER TABLE contract_drafts ADD COLUMN quoter_id TEXT;
+ALTER TABLE contract_drafts ADD COLUMN quoter_error TEXT;
+ALTER TABLE quoter_quotes ADD COLUMN stage TEXT;
+ALTER TABLE quoter_quotes ADD COLUMN lines_read_at TEXT;

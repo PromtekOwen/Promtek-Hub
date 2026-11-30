@@ -25,6 +25,7 @@ const money = (v, c) => `${sym(c)}${Number(v || 0).toLocaleString('en-GB', { min
 const dayText = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
 const ukDate = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
 const whenText = (iso) => (iso ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+const draftOf = () => S.data?.drafts?.find((x) => x.id === S.draftId) || null;
 const prices = () => S.data?.prices?.[S.spec?.country || 'uk'] || P.defaultPrices(S.spec?.country);
 
 // Called by the contract page's Renew button.
@@ -140,7 +141,9 @@ function editorHtml() {
       <section class="card"><h2 style="margin-top:0">In Quoter</h2>
         ${field('Quoter quote number', `<input type="text" data-cb-qn value="${esc(S.quoteNumber || '')}" placeholder="Once it's made in Quoter">`, 'So the hub knows this is the contract when it\'s accepted')}
         <div data-cb-quoter>${quoterHtml()}</div>
-        <p class="row"><button class="btn secondary" data-cb-copy="1">Copy for Quoter</button></p></section>
+        <p class="row"><button class="btn secondary" data-cb-copy="1">Copy for Quoter</button>${S.data.quoterOn && S.draftId && !draftOf()?.quoterId ? '<button class="btn" data-cb-quoter-send="1">Make it in Quoter</button>' : ''}</p>
+        ${draftOf()?.quoterId ? `<p class="muted small">In Quoter${draftOf().quoteNumber ? ` as ${esc(draftOf().quoteNumber)}` : ''}: group the visit lines into their bundles there if wanted, then send it.</p>` : ''}
+        ${draftOf()?.quoterError ? `<div class="notice error small"><p>${esc(draftOf().quoterError)}</p></div>` : ''}</section>
       <div class="row cb-actions"><button class="btn" data-cb-save="1">Save</button>${S.draftId ? `<a class="btn secondary" href="/api/contracts/builder/oa?draft=${S.draftId}" target="_blank" rel="noopener">Order Acknowledgement</a><button class="btn secondary danger" data-cb-delete="1">Delete</button>` : ''}</div>
     </aside></div>`;
 }
@@ -279,6 +282,13 @@ async function onClick(e) {
     return;
   }
   if (t('[data-cb-save]')) return save();
+  if (t('[data-cb-quoter-send]')) {
+    if (S.dirty) await save();
+    const btn = t('[data-cb-quoter-send]'); btn.disabled = true;
+    try { const r = await post('quoter', { id: S.draftId }); H.toast(`Made in Quoter${r.number ? ` as ${r.number}` : ''}`); if (r.number) S.quoteNumber = r.number; }
+    catch (err) { H.toast(err.message); }
+    S.data = await H.api('/api/contracts/builder'); return H.render();
+  }
   if (t('[data-cb-delete]')) {
     if (!window.confirm('Delete this contract draft?')) return;
     try { await post('delete', { id: S.draftId }); S.open = null; S.data = null; S.dirty = false; H.toast('Deleted'); return H.render(); } catch (err) { return H.toast(err.message); }
