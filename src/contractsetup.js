@@ -556,6 +556,8 @@ export async function milesFor(env, viewer, { address, country }) {
 const JOBS = 'contract_quoter_jobs';
 const ITEM_HTML = 'quoter_item_html';
 const TIERS_IMAGE_PATH = '/quote/promtek-contract-tiers.jpg';
+// The UK tier comparison as uploaded to Quoter (in the Maintenance Contract Configuration blocks), used unless the settings give another.
+const UK_TIERS_IMAGE = 'https://api.quoter.com/v1/public/files/images/ecb96ad3-f749-4ad4-ab4e-5828c58c7567';
 // Fields a line can go without if Quoter won't take them (the name, category, quantity and price it must have).
 const DROPPABLE = ['description', 'code'];
 
@@ -642,14 +644,12 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
     // The tier comparison (uploaded to ScalePad, so Quoter shows it from its own address), the configuration,
     // equipment, weighers and schedule, as a content block before the line items.
     if (job.stage === 'letter') {
-      // A picture address set in the settings (one uploaded to Quoter) is used as it is; otherwise the hub's copy is
-      // uploaded to ScalePad if the key allows it, or else shown from the hub.
-      let imageUrl = settings.tiersImage || '';
-      if (!imageUrl && d.country === 'uk') {
-        imageUrl = await Q.uploadedImage(env, { source: TIERS_IMAGE_PATH, name: 'promtek-contract-tiers.jpg',
-          bytes: async () => (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${TIERS_IMAGE_PATH}`))).arrayBuffer() }, budget)
-          .catch((err) => { if (err.outOfCalls) throw err; return origin ? `${origin}${TIERS_IMAGE_PATH}` : ''; });
-      }
+      // The block is Quoter's library block of that name ("Gold Maintenance Contract Configuration"), which the
+      // hub's text replaces each time. Quoter can't hand the hub the block as it is, so the tier picture comes
+      // from the settings: the address of the picture as uploaded to Quoter, which Quoter's PDFs can show.
+      // Without one the block goes without a picture, rather than with one the PDF can't show.
+      const imageUrl = settings.tiersImage || (d.country === 'uk' ? UK_TIERS_IMAGE : '');
+      if (!imageUrl) job.notes.push('No tier comparison picture is set in the Contract builder settings, so the configuration went without one.');
       const r = await Q.putContentBlock(env, qid, { name: `${spec.tier} Maintenance Contract Configuration`, html: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
       if (r.note) job.notes.push(r.note);
       job.stage = 'descriptions';

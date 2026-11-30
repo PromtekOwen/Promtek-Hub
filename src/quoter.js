@@ -689,7 +689,9 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
         if (refusedOutright(err) && letter && opts.letterLevel < 4) { opts.letterLevel += 1; continue; }
         if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
         if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
-        if (!found && /contact|client/i.test(m)) { found = await spMakeContact(env, c, country, budget); found = found?.data || found; continue; }
+        // The contact has to be in Quoter already: a refusal for that (or a bare "Record not found") makes it, then tries again.
+        if (!found && !opts.madeContact && (/contact|client/i.test(m) || err.upstream === 404)) { opts.madeContact = true; found = await spMakeContact(env, c, country, budget); found = found?.data || found; continue; }
+        if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; continue; }
         throw err;
       }
     }

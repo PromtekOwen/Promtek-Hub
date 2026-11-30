@@ -367,8 +367,8 @@ function settingsHtml() {
     <section class="card"><h2 style="margin-top:0">Who items are assigned to</h2>
       <div class="cb-grid3">${Object.entries(ROLE_NAMES).map(([k, l]) => field(l, `<select data-cb-assign="${k}"><option value="">Nobody</option>${people.map((p) => `<option value="${esc(p.accountId)}"${st.assignees[k] === p.accountId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`)).join('')}</div>
       ${field('Signed on the Order Acknowledgement by', `<input type="text" data-cb-price-f="signature" value="${esc(st.signature || '')}">`)}
-      ${field('Tier comparison picture on the quote (address)', `<input type="url" data-cb-price-f="tiersImage" value="${esc(st.tiersImage || '')}" placeholder="${S.setCountry === 'sa' ? 'https://… (none until one is set)' : 'Blank: the hub\'s copy'}">`,
-    S.setCountry === 'sa' ? 'Quoter fetches it for the top of the quote. The UK picture shows pound prices, so South Africa has none until one is set.' : 'Quoter fetches it for the top of the quote. If the hub can\'t be reached from outside Promtek, upload the picture to Quoter and paste its address here.')}
+      ${field('Tier comparison picture (its address in Quoter)', `<input type="url" data-cb-price-f="tiersImage" value="${esc(st.tiersImage || '')}" placeholder="${S.setCountry === 'sa' ? 'https://… (none until one is set)' : 'Blank: the UK picture already in Quoter'}">`,
+    'Goes at the top of each tier\'s Maintenance Contract Configuration block, above the configuration. In Quoter, open one of those content blocks, right-click the picture, choose Copy image address and paste it here.')}
     </section>
     <p class="row"><button class="btn" data-cb-settings-save="1">Save</button></p>`;
 }
