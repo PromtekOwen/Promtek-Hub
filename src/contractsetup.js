@@ -97,7 +97,7 @@ export async function builder(env, viewer) {
   const people = canSet(viewer) ? (await env.DB.prepare("SELECT account_id, name, chart_sa FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%' ORDER BY name").all()).results
     .map((e) => ({ accountId: e.account_id, name: e.name, country: e.chart_sa ? 'sa' : 'uk' })) : [];
   return {
-    canSet: canSet(viewer), people, quoterOn: await (async () => { const Q = await import('./quoter.js'); return Q.configured(env) && Boolean((await Q.settings(env)).enabled); })().catch(() => false), today: londonDate(), tiers: P.TIERS, invoicing: Object.entries(P.INVOICING).map(([k, v]) => [k, v.label]),
+    canSet: canSet(viewer), canRemake: Boolean(viewer.can?.developer), people, quoterOn: await (async () => { const Q = await import('./quoter.js'); return Q.configured(env) && Boolean((await Q.settings(env)).enabled); })().catch(() => false), today: londonDate(), tiers: P.TIERS, invoicing: Object.entries(P.INVOICING).map(([k, v]) => [k, v.label]),
     prices: Object.fromEntries(mine.map((c) => [c, settings[c].prices])),
     settings: canSet(viewer) ? Object.fromEntries(mine.map((c) => [c, settings[c]])) : null,
     projects: list,
@@ -779,6 +779,18 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
     await env.DB.prepare('UPDATE contract_drafts SET quoter_error = ? WHERE id = ?').bind(String(err.message).slice(0, 500), d.id).run().catch(() => {});
     throw bad(job.quoterId ? `The quote was started in Quoter but not finished: ${err.message}. Press Carry on to try again.` : `Quoter didn't take it: ${err.message}`);
   }
+}
+
+// For developers testing or fixing the send: the hub forgets the quote it made in Quoter (which stays there, to be
+// deleted by hand), so Make it in Quoter makes it again from scratch.
+export async function remakeInQuoter(env, viewer, { id }) {
+  if (!viewer.can?.developer) throw bad('Only developers can make a contract quote again in Quoter.', 403);
+  const d = await env.DB.prepare('SELECT * FROM contract_drafts WHERE id = ?').bind(Number(id)).first();
+  if (!d || !countriesOf(viewer).includes(d.country)) throw bad('That draft is no longer here.', 404);
+  if (d.status === 'done') throw bad('This contract has been set up already.');
+  await saveJob(env, d.id, null);
+  await env.DB.prepare("UPDATE contract_drafts SET quoter_id = NULL, quote_number = NULL, quoter_error = NULL, updated_at = ? WHERE id = ?").bind(now(), d.id).run();
+  return { ok: true, was: d.quote_number || d.quoter_id || null };
 }
 
 // The number Quoter gave the quote when it was published, read straight from Quoter.

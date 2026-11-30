@@ -7411,7 +7411,7 @@ async function quoteHtml() {
       ${q.jira_error && !q.quote_key ? `<p class="help">${esc(q.jira_error)}. Everything here is saved; it goes to Jira when it can.</p>` : ''}
       ${q.handoff_error ? `<p class="help">The order's figures are waiting to go into Jira: ${esc(q.handoff_error)}</p>` : ''}
       <div id="q-totals">${qTotalsHtml()}</div>
-      ${quoteData.locked ? `<div class="q-locked"><strong>${esc(quoteData.lockedMessage)}</strong>${quoteData.quoter?.built ? ` Built in Quoter${quoteData.quoter.number ? ` as quote ${esc(quoteData.quoter.number)}` : ''}. Set its quote number to <strong>${esc(q.quote_key || '')}</strong> in Quoter if it isn't already.` : quoteData.quoter?.pending ? ' Still going into Quoter. <button class="linklike" data-ql-build>Carry on</button>' : ''}</div>` : ''}
+      ${quoteData.locked ? `<div class="q-locked"><strong>${esc(quoteData.lockedMessage)}</strong>${quoteData.quoter?.built ? ` Built in Quoter${quoteData.quoter.number ? ` as quote ${esc(quoteData.quoter.number)}` : ''}. Set its quote number to <strong>${esc(q.quote_key || '')}</strong> in Quoter if it isn't already.` : quoteData.quoter?.pending ? ' Still going into Quoter. <button class="linklike" data-ql-build>Carry on</button>' : ''}${quoteData.quoter?.canRemake && (quoteData.quoter?.built || quoteData.quoter?.pending) && quoteData.quoter?.enabled ? ' <button class="linklike" data-ql-remake>Make it again in Quoter (developers)</button>' : ''}</div>` : ''}
       ${quoteData.quoter?.error ? `<p class="help bad">Quoter: ${esc(quoteData.quoter.error)}</p>` : ''}
       ${actions}<div id="q-build-host">${qBuildHtml()}</div><div class="result" id="q-status-result" role="status"></div></div>
     ${quoteDescriptionHtml(q)}
@@ -7916,6 +7916,14 @@ async function qlClick(event, t) {
     try { const r = await api('/api/quotes/contact', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id, contact }) }); quoteData.quote.contact = r.contact; out.textContent = 'Saved.'; }
     catch (err) { out.textContent = err.message; }
     return true;
+  }
+  if (t('[data-ql-remake]')) {
+    if (!confirm('Make this quote again in Quoter? The hub forgets the one already there, which stays in Quoter until it\'s deleted there.')) return true;
+    try {
+      await api('/api/quotes/remake-in-quoter', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id }) });
+      toast('Ready to build again');
+    } catch (err) { toast(err.message); }
+    return render();
   }
   const build = t('[data-ql-build]');
   if (build) {

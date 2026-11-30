@@ -907,6 +907,7 @@ async function route(request, env, url, user) {
         return json(r);
       }
       if (method === 'POST' && sub === '/quoter-number') return json(await CS.quoterNumber(env, user, body));
+      if (method === 'POST' && sub === '/quoter-remake') return json(await CS.remakeInQuoter(env, user, body));
       if (method === 'POST' && sub === '/miles') return json(await CS.milesFor(env, user, body));
       if (method === 'POST' && sub === '/project') {
         const r = await CS.chooseProject(env, user, body);
@@ -1073,6 +1074,11 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/quotes/build') {
       const r = await Quotes.buildInQuoter(env, user, { ...body, origin: url.origin });
       if (r.done) await Audit.record(env, user, { area: 'Quotes', action: 'Quote built in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: '', after: r.number || r.quoterId }] });
+      return json(r);
+    }
+    if (method === 'POST' && pathname === '/api/quotes/remake-in-quoter') {
+      const r = await Quotes.remakeInQuoter(env, user, body);
+      await Audit.record(env, user, { area: 'Quotes', action: 'Quote set to be made again in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: r.was || '', after: '' }] });
       return json(r);
     }
     if (pathname.startsWith('/api/quotes/quoter/')) {

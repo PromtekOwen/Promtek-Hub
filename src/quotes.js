@@ -342,7 +342,7 @@ export async function get(env, viewer, id) {
     products: QP.PRODUCTS,
     contacts: canCreate(viewer) ? await knownContacts(env, q) : [],
     itemCategories: await Qr.categories(env), itemCount: await Qr.itemCount(env),
-    quoter: { enabled: qs.enabled && Qr.configured(env), built: Boolean(q.quoter_built_at), pending: Boolean(q.quoter_pending), error: q.quoter_error || null,
+    quoter: { enabled: qs.enabled && Qr.configured(env), built: Boolean(q.quoter_built_at), pending: Boolean(q.quoter_pending), error: q.quoter_error || null, canRemake: Boolean(viewer.can?.developer),
       number: q.quoter_number || null, id: q.quoter_id || null, template: qs.templates[`${country}:${q.team || 'Projecting'}`] || null },
     locked, lockedMessage: locked ? LOCKED : null,
     requests: requests.map((r) => ({ ...r, answer: parse(r.answer, null) })),
@@ -1071,6 +1071,18 @@ export async function buildInQuoter(env, viewer, input) {
   if (!q.quoter_pending && planned.problems.length) throw Object.assign(new Error(planned.problems.join(' ')), { status: 400 });
   const r = await Qr.build(env, viewer, { quote: q, all: planned.sendable, lines, country, templateTitle: qs.templates[`${country}:${q.team || 'Projecting'}`], origin: input.origin || '' });
   return { ...r, quoteKey: q.quote_key };
+}
+
+// For developers testing or fixing the build: the hub forgets the quote it made in Quoter (which stays there,
+// to be deleted by hand), so Build Quote makes it again from scratch.
+export async function remakeInQuoter(env, viewer, input) {
+  if (!viewer.can?.developer) throw Object.assign(new Error('Only developers can make a quote again in Quoter.'), { status: 403 });
+  const q = await env.DB.prepare('SELECT id, quote_key, epic_key, quoter_id, quoter_number FROM quotes WHERE id = ?').bind(Number(input.id)).first();
+  if (!q) throw new Error('That quote has gone.');
+  if (q.epic_key) throw new Error('This quote has become an order.');
+  await env.DB.prepare('UPDATE quotes SET quoter_id = NULL, quoter_number = NULL, quoter_pending = NULL, quoter_built_at = NULL, quoter_built_by = NULL, quoter_error = NULL, updated_at = ? WHERE id = ?')
+    .bind(new Date().toISOString(), q.id).run();
+  return { ok: true, quoteKey: q.quote_key, was: q.quoter_number || q.quoter_id || null };
 }
 
 // ---------- The quote line by line ----------

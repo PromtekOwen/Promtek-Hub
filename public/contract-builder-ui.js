@@ -145,6 +145,7 @@ function editorHtml() {
         <div data-cb-quoter>${quoterHtml()}</div>
         <p class="row"><button class="btn secondary" data-cb-copy="1">Copy for Quoter</button>${S.data.quoterOn && S.draftId && (!draftOf()?.quoterId || draftOf()?.quoterBusy) ? `<button class="btn" data-cb-quoter-send="1"${S.sending ? ' disabled' : ''}>${S.sending ? esc(S.sending) : draftOf()?.quoterBusy ? 'Carry on in Quoter' : 'Make it in Quoter'}</button>` : ''}</p>
         ${draftOf()?.quoterId && !draftOf()?.quoterBusy ? `<p class="muted small">In Quoter${draftOf().quoteNumber ? ` as ${esc(draftOf().quoteNumber)}` : ' as a draft'}: group the visit lines into their bundles there if wanted, then publish it.</p>` : ''}
+        ${S.data.canRemake && S.data.quoterOn && draftOf()?.quoterId ? `<p class="row"><button class="btn secondary" data-cb-quoter-remake="1">Make it again in Quoter (developers)</button></p>` : ''}
         ${draftOf()?.quoterError ? `<div class="notice error small"><p>${esc(draftOf().quoterError)}</p></div>` : ''}</section>
       <div class="row cb-actions"><button class="btn" data-cb-save="1">Save</button>${S.draftId ? `<a class="btn secondary" href="/api/contracts/builder/oa?draft=${S.draftId}" target="_blank" rel="noopener">Order Acknowledgement</a><button class="btn secondary danger" data-cb-delete="1">Delete</button>` : ''}</div>
     </aside></div>`;
@@ -303,6 +304,11 @@ async function onClick(e) {
       else H.toast('Still going: press Carry on in Quoter to finish it');
     } catch (err) { H.toast(err.message); }
     S.sending = null;
+    S.data = await H.api('/api/contracts/builder'); return H.render();
+  }
+  if (t('[data-cb-quoter-remake]')) {
+    if (!window.confirm('Make this quote again in Quoter? The hub forgets the one already there, which stays in Quoter until it\'s deleted there.')) return;
+    try { await post('quoter-remake', { id: S.draftId }); H.toast('Ready to make again: press Make it in Quoter'); } catch (err) { return H.toast(err.message); }
     S.data = await H.api('/api/contracts/builder'); return H.render();
   }
   if (t('[data-cb-delete]')) {

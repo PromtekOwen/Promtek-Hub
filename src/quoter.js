@@ -159,6 +159,8 @@ export const DEFAULT_SETTINGS = {
   deliveryProcess: true,
 };
 export const DELIVERY_IMAGE_PATH = '/quote/promtek-delivery-process.jpg';
+// The Promtek Delivery Process diagram as uploaded to Quoter, used unless the quote settings give another.
+export const DELIVERY_IMAGE_QUOTER = 'https://promtek.quoter.com/images/6ac65c34-0030-4744-87b9-42a80a1e06b0';
 export const DELIVERY_TEXT = 'We like to be open and honest about how we conduct our work on your behalf, so we have provided a diagram below to illustrate how we will deliver your project. '
   + 'We measure quality at Promtek according to how well we deliver the work detailed by our quotation, so it is very important that the quotation matches your requirements. '
   + 'Please note that during the project if our engineers identify a requirement that in our opinion is a variation from the quoted scope of work, the project team will pause '
@@ -526,7 +528,7 @@ export function businessCase(templateText, ours, { deliveryProcess = true, image
     : templateText.includes(MARKER) ? templateText.replace(MARKER, () => body) : `${templateText}${body}`;
   if (deliveryProcess && imageUrl && !out.includes(imageUrl) && !/promtek-delivery-process/i.test(out)) {
     const heading = /Promtek Delivery Process/i.test(out) ? '' : `<h2>Promtek Delivery Process</h2><p>${DELIVERY_TEXT}</p>`;
-    out += `${heading}<p><img src="${imageUrl}" alt="Promtek Delivery Process" width="560" style="width:560px;max-width:80%;height:auto;" /></p>`;
+    out += `${heading}<p><img src="${imageUrl}" alt="Promtek Delivery Process" style="width:916px;height:820px;" class="fr-fic fr-dib fr-fil"></p>`;
   }
   return out;
 }
@@ -722,6 +724,91 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
   return { id: String(made.id), number: made.number || null };
 }
 
+// ---------- lines in sections (ScalePad) ----------
+
+const GROUP_NAMES = { invoicing: 'Invoicing Terms', software: 'Software', hardware: 'Hardware', engineering: 'Site Visit', condor: 'Condor', general: 'Other Items' };
+// The quote's lines by its parts, in order, each line as ScalePad takes it.
+export function sectionGroups(all) {
+  const out = [];
+  for (const l of all) {
+    const key = l.grp || 'general';
+    let g = out.find((x) => x.key === key);
+    if (!g) { g = { key, name: GROUP_NAMES[key] || key, lines: [] }; out.push(g); }
+    g.lines.push({ name: String(l.name).slice(0, 255), description: l.description ? html(l.description) : null, category: l.category || 'General',
+      code: l.part_number ? String(l.part_number).slice(0, 50) : null, sku: l.supplier_sku ? String(l.supplier_sku).slice(0, 50) : null,
+      quantity: Number(l.quantity) || 0, unit_price: Number(l.unit_price) || 0, unit_cost: l.unit_cost != null ? Number(l.unit_cost) : null, recurring: Boolean(l.recurring) });
+  }
+  return out.filter((g) => g.lines.some((l) => l.quantity > 0)).map((g) => ({ ...g, lines: g.lines.filter((l) => l.quantity > 0) }));
+}
+
+// Puts the sections on the quote, then each section's lines (a list at a time), then checks every price and
+// quantity on Quoter's copy and puts right any it didn't take. Where it got to is kept on pending, so it
+// carries on over several calls. A field Quoter won't take is left off and the lines sent again; a
+// description ScalePad turns away outright goes plainer.
+const LINE_DROPPABLE = ['description', 'code', 'sku', 'unit_cost_decimal', 'recurring_interval', 'taxable'];
+export async function sendSections(env, pending, budget, save) {
+  const qid = encodeURIComponent(pending.quoterId);
+  pending.notes ||= [];
+  if (!pending.cats) {
+    const cats = await categoryIds(env, budget);
+    pending.cats = Object.fromEntries(cats);
+    await save();
+  }
+  const catId = (name) => pending.cats[String(name || '').toLowerCase()] || pending.cats.general || pending.cats.maintenance || Object.values(pending.cats)[0] || null;
+  if (!pending.sectionIds) {
+    const names = pending.groups.map((g) => g.name);
+    const r = await call(env, `/quotes/${qid}/sections`, { method: 'POST', budget, body: names.map((name) => ({ name })) });
+    const secs = (r?.data || r)?.sections || [];
+    pending.sectionIds = names.map((n, i) => String((secs.find((x) => String(x.name ?? '').toLowerCase() === n.toLowerCase()) || secs[secs.length - names.length + i] || {}).id || ''));
+    if (pending.sectionIds.some((x) => !x)) throw Object.assign(new Error('Quoter made the sections but didn\'t say which is which.'), { status: 502 });
+    pending.sent = pending.groups.map(() => 0);
+    pending.drop ||= [];
+    pending.descLevel ||= 0;
+    await save();
+  }
+  for (let gi = 0; gi < pending.groups.length; gi++) {
+    const g = pending.groups[gi];
+    while (pending.sent[gi] < g.lines.length) {
+      const batch = g.lines.slice(pending.sent[gi], pending.sent[gi] + 25);
+      const body = batch.map((l) => Object.fromEntries(Object.entries({
+        name: l.name, description: l.description ? (pending.descLevel ? plainer(l.description, pending.descLevel) || undefined : l.description) : undefined,
+        category: catId(l.category) ? { id: catId(l.category) } : undefined, code: l.code || undefined, sku: l.sku || undefined,
+        quantity_decimal: String(l.quantity), unit_price_decimal: l.unit_price.toFixed(2), unit_cost_decimal: l.unit_cost != null ? l.unit_cost.toFixed(2) : undefined,
+        recurring_interval: l.recurring ? 'monthly' : undefined, taxable: true,
+      }).filter(([k, v]) => v !== undefined && !pending.drop.includes(k))));
+      try {
+        await call(env, `/quotes/${qid}/sections/${encodeURIComponent(pending.sectionIds[gi])}/line-items`, { method: 'POST', budget, body });
+        pending.sent[gi] += batch.length;
+      } catch (err) {
+        if (err.outOfCalls) throw err;
+        const m = String(err.message);
+        const fields = [...m.matchAll(/line_items[\[/.]\d+[\]/.]+([a-z_]+)/gi)].map((x) => x[1]).concat(LINE_DROPPABLE.filter((f) => new RegExp(`\\b${f}\\b`).test(m)));
+        const drop = [...new Set(fields)].filter((f) => LINE_DROPPABLE.includes(f) && !pending.drop.includes(f));
+        if (drop.length) { pending.drop.push(...drop); pending.notes.push(`Quoter wouldn't take ${drop.join(', ').replace(/_decimal|_/g, ' ').trim()} on the lines, so they went without (${m.slice(0, 140)}).`); }
+        else if (err.upstream === 403 && batch.some((l) => l.description) && pending.descLevel < 4) { pending.descLevel += 1; if (pending.descLevel === 1) pending.notes.push('ScalePad turned the line descriptions away as they were, so they went plainer.'); }
+        else throw err;
+      }
+      await save();
+    }
+  }
+  // Each price and quantity checked on Quoter's copy, and put right where it differs.
+  if (!pending.patches) {
+    const intended = pending.groups.flatMap((g) => g.lines.map((l) => ({ name: l.name, quantity: l.quantity, unit_price: l.unit_price, description: !pending.descLevel && !pending.drop.includes('description') ? l.description : null })));
+    const found = await pricePatches(env, pending.quoterId, intended, budget);
+    pending.patches = [...found];
+    if (!found.found) pending.notes.push(`Quoter's copy of the quote showed no lines to check the prices against (it held: ${found.keys || 'nothing'}).`);
+    await save();
+  }
+  while (pending.patches.length) {
+    const pt = pending.patches[0];
+    await call(env, `/quotes/${qid}/sections/${encodeURIComponent(pt.section)}/line-items/${encodeURIComponent(pt.line)}`, { method: 'PATCH', budget, body: pt.body })
+      .catch((err) => { if (err.outOfCalls) throw err; pending.notes.push(`A price didn't go on (${pt.body.unit_price_decimal || ''}): ${String(err.message).slice(0, 140)}`); });
+    pending.patches.shift();
+    await save();
+  }
+  pending.done = pending.lines.length;
+}
+
 // What needs putting right on a quote made through ScalePad: each line found by name, in order, and its
 // price or quantity where it isn't what was sent.
 export async function pricePatches(env, quoterId, intended, budget) {
@@ -797,19 +884,29 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const made = await createQuote(env, { contact: c, templateId: tpl.id, templateName: tpl.title, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [],
         caseToDo: viaScalePad(env) && Boolean(letter), template: templateTitle };
+      // Through ScalePad the lines go in a section for each part of the quote (Software, Hardware, Site visit and so on).
+      if (viaScalePad(env)) pending.groups = sectionGroups(all);
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
     }
+    // The Business Case goes where the template's own is, in the cover letter, with the Delivery Process picture as
+    // Quoter has it. If Quoter won't take the cover letter, it goes on as a content block instead.
     if (pending.caseToDo) {
       const s2 = await settings(env);
-      let imageUrl = '';
-      if (s2.deliveryProcess) {
-        imageUrl = s2.deliveryImage || await uploadedImage(env, { source: DELIVERY_IMAGE_PATH, name: 'promtek-delivery-process.jpg',
-          bytes: async () => (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${DELIVERY_IMAGE_PATH}`))).arrayBuffer() }, budget)
-          .catch((err) => { if (err.outOfCalls) throw err; return origin ? `${origin}${DELIVERY_IMAGE_PATH}` : ''; });
-      }
+      const imageUrl = s2.deliveryProcess ? (s2.deliveryImage || DELIVERY_IMAGE_QUOTER) : '';
       const letter2 = businessCase(s2.businessCase[pending.template], quote.business_case || quote.description, { deliveryProcess: s2.deliveryProcess && Boolean(imageUrl), imageUrl });
-      const r = await putContentBlock(env, pending.quoterId, { name: 'Business Case', html: letter2, match: /business case/i }, budget);
-      if (r.note) pending.notes.push(r.note);
+      let placed = false;
+      const reasons = [];
+      for (let level = 0; level <= 2 && !placed; level++) {
+        try {
+          await call(env, `/quotes/${encodeURIComponent(pending.quoterId)}`, { method: 'PATCH', budget, body: { cover_page: { content: level ? plainer(letter2, level) : letter2 } } });
+          placed = true;
+          if (level) pending.notes.push(`The Business Case went in ${level === 1 ? 'without its picture' : 'without its formatting'}, as ScalePad turned it away as it was.`);
+        } catch (err) { if (err.outOfCalls) throw err; reasons.push(String(err.message).slice(0, 140)); if (err.upstream !== 403) break; }
+      }
+      if (!placed) {
+        const r = await putContentBlock(env, pending.quoterId, { name: 'Business Case', html: letter2, match: /business case/i }, budget);
+        pending.notes.push(r.ok ? `Quoter wouldn't take the Business Case in the template's cover letter (${reasons.slice(-1)[0] || 'refused'}), so it's in a content block after it: clear the template's cover letter in Quoter so it isn't there twice.` : r.note);
+      }
       pending.caseToDo = false;
       await save({ quoter_pending: JSON.stringify(pending) });
     }
@@ -827,39 +924,42 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
           ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { sku: l.supplier_sku } : {}), ...(l.description ? { description: html(l.description) } : {}),
           ...(l.unit_price != null ? { price_decimal: Number(l.unit_price) } : {}), ...(l.unit_cost != null ? { cost_decimal: Number(l.unit_cost) } : {}),
           taxable: l.taxable !== 0,
-        } });
-        await env.DB.prepare('UPDATE quote_lines SET item_id = ?, add_to_catalogue = 0 WHERE id = ?').bind(String((item?.data || item).id), id).run();
+        } }).catch((err) => { if (err.outOfCalls) throw err; (pending.notes ||= []).push(`${l.name} didn't go into Quoter's item list (${String(err.message).slice(0, 120)}); it's on the quote all the same.`); return null; });
+        if (item) await env.DB.prepare('UPDATE quote_lines SET item_id = ?, add_to_catalogue = 0 WHERE id = ?').bind(String((item?.data || item).id), id).run();
       }
       pending.newItems.shift();
       await save({ quoter_pending: JSON.stringify(pending) });
     }
-    while (pending.done < pending.lines.length) {
-      const body = pending.lines[pending.done];
-      try { await call(env, '/line_items', { method: 'POST', budget, body }); }
-      catch (err) {
-        // Turned away outright: the description is sent plainer, and the line goes on without it at worst.
-        if (!refusedOutright(err) || !body.description) throw err;
-        let sent = false;
-        for (let level = 1; level <= 4 && !sent; level++) {
-          const d = plainer(body.description, level);
-          try { await call(env, '/line_items', { method: 'POST', budget, body: { ...body, ...(d ? { description: d } : { description: undefined }) } }); sent = true; }
-          catch (e2) { if (!refusedOutright(e2)) throw e2; }
+    if (viaScalePad(env) && pending.groups) await sendSections(env, pending, budget, () => save({ quoter_pending: JSON.stringify(pending) }));
+    else {
+      while (pending.done < pending.lines.length) {
+        const body = pending.lines[pending.done];
+        try { await call(env, '/line_items', { method: 'POST', budget, body }); }
+        catch (err) {
+          // Turned away outright: the description is sent plainer, and the line goes on without it at worst.
+          if (!refusedOutright(err) || !body.description) throw err;
+          let sent = false;
+          for (let level = 1; level <= 4 && !sent; level++) {
+            const d = plainer(body.description, level);
+            try { await call(env, '/line_items', { method: 'POST', budget, body: { ...body, ...(d ? { description: d } : { description: undefined }) } }); sent = true; }
+            catch (e2) { if (!refusedOutright(e2)) throw e2; }
+          }
+          if (!sent) throw err;
+          (pending.notes ||= []).push(`${body.name}: its description was made plainer, as ScalePad turned it away.`);
         }
-        if (!sent) throw err;
-        (pending.notes ||= []).push(`${body.name}: its description was made plainer, as ScalePad turned it away.`);
+        pending.done += 1;
+        if (pending.done % 5 === 0) await save({ quoter_pending: JSON.stringify(pending) });
       }
-      pending.done += 1;
-      if (pending.done % 5 === 0) await save({ quoter_pending: JSON.stringify(pending) });
-    }
-    // Through ScalePad, each line's price and quantity is checked on the quote and put right where Quoter didn't take it.
-    if (viaScalePad(env)) {
-      if (!pending.patches) { pending.patches = await pricePatches(env, pending.quoterId, pending.lines.map((l) => ({ name: l.name, quantity: l.quantity, unit_price: l.unit_price })), budget); await save({ quoter_pending: JSON.stringify(pending) }); }
-      while (pending.patches.length) {
-        const pt = pending.patches[0];
-        await call(env, `/quotes/${encodeURIComponent(pending.quoterId)}/sections/${encodeURIComponent(pt.section)}/line-items/${encodeURIComponent(pt.line)}`, { method: 'PATCH', budget, body: pt.body })
-          .catch((err) => { if (err.outOfCalls) throw err; console.warn('Price not put right in Quoter:', err.message); });
-        pending.patches.shift();
-        await save({ quoter_pending: JSON.stringify(pending) });
+      // Through ScalePad, each line's price and quantity is checked on the quote and put right where Quoter didn't take it.
+      if (viaScalePad(env)) {
+        if (!pending.patches) { pending.patches = await pricePatches(env, pending.quoterId, pending.lines.map((l) => ({ name: l.name, quantity: l.quantity, unit_price: l.unit_price })), budget); await save({ quoter_pending: JSON.stringify(pending) }); }
+        while (pending.patches.length) {
+          const pt = pending.patches[0];
+          await call(env, `/quotes/${encodeURIComponent(pending.quoterId)}/sections/${encodeURIComponent(pt.section)}/line-items/${encodeURIComponent(pt.line)}`, { method: 'PATCH', budget, body: pt.body })
+            .catch((err) => { if (err.outOfCalls) throw err; console.warn('Price not put right in Quoter:', err.message); });
+          pending.patches.shift();
+          await save({ quoter_pending: JSON.stringify(pending) });
+        }
       }
     }
     await save({ quoter_pending: null, quoter_built_at: new Date().toISOString(), quoter_built_by: viewer.email || null, quoter_error: pending.notes?.length ? pending.notes.join(' ').slice(0, 500) : null });
@@ -867,7 +967,9 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
   } catch (err) {
     if (err.outOfCalls && pending) {
       await save({ quoter_pending: JSON.stringify(pending) });
-      return { done: false, quoterId: pending.quoterId, progress: { done: pending.done, of: pending.lines.length } };
+      const sent = pending.sent ? pending.sent.reduce((a, b) => a + b, 0) : pending.done;
+      const of = pending.groups ? pending.groups.reduce((t, g) => t + g.lines.length, 0) : pending.lines.length;
+      return { done: false, quoterId: pending.quoterId, progress: { done: sent, of } };
     }
     if (pending) await save({ quoter_pending: JSON.stringify(pending), quoter_error: err.message.slice(0, 500) });
     else await save({ quoter_error: err.message.slice(0, 500) });
