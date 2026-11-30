@@ -25,19 +25,49 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
       body: body ? JSON.stringify(body) : undefined,
     });
     if (r.status === 429) { await sleep(1500); continue; }
-    const data = await r.json().catch(() => ({}));
+    const raw = await r.text().catch(() => '');
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     if (!r.ok) {
       // A refusal says what was refused, so a key without the right permissions is plain to see.
       const what = `${method} ${path.split('?')[0]}`;
-      const said = errorText(data);
+      const codes = Array.isArray(data?.errors) ? [...new Set(data.errors.map((e) => e.code || e.error_code).filter(Boolean))] : [];
+      const reqId = ['x-request-id', 'x-amzn-requestid', 'x-correlation-id', 'cf-ray', 'request-id'].map((h) => r.headers.get(h)).find(Boolean) || '';
+      // The whole exchange is kept (the key left out), so the Quoter card can show exactly what was sent and what came back.
+      await recordRefusal(env, { at: new Date().toISOString(), method, path: /^https:\/\//.test(path) ? path : `${BASE}${path}`, status: r.status, request: body, response: raw.slice(0, 4000), requestId: reqId,
+        headers: Object.fromEntries([...r.headers].filter(([k]) => /request|ray|trace|correlation|server|content-type|www-authenticate/i.test(k)).slice(0, 12)) });
+      const said = [errorText(data), codes.length ? `[${codes.join(', ')}]` : '', !errorText(data) && raw && !/^\s*</.test(raw) ? raw.slice(0, 200) : ''].filter(Boolean).join(' ');
       const msg = r.status === 401 ? `ScalePad didn't accept the API key (${what}). Check SCALEPAD_API_KEY is the current key.`
         : r.status === 403 ? `ScalePad refused ${what}: the API key isn't allowed to do that${said ? ` (${said})` : ''}. Its permissions need write access to Quoter quotes, contacts, line items and items.`
-        : `ScalePad said: ${said || `error ${r.status}`} (${what})`;
+        : `ScalePad said: ${said || `error ${r.status}`} (${what}, ${r.status}${reqId ? `, request ${reqId}` : ''}). The full exchange is under Last refusals from ScalePad on the Sales tile's Quoter card.`;
       throw Object.assign(new Error(msg), { status: r.status >= 500 ? 502 : 400, upstream: r.status });
+    }
+    // The last quote ScalePad accepted, kept to set beside a refusal.
+    if (method === 'POST' && path.split('?')[0] === '/quotes') {
+      try { const { setState } = await import('./sync.js'); await setState(env, 'scalepad_last_quote_accepted', JSON.stringify({ at: new Date().toISOString(), request: JSON.stringify(body).slice(0, 6000), id: data?.id || data?.data?.id || null })); } catch { /* best effort */ }
     }
     return data;
   }
   throw Object.assign(new Error('ScalePad is busy. Try again in a minute.'), { status: 503 });
+}
+
+// The last request ScalePad refused, and its reply in full, for the Quoter card.
+async function recordRefusal(env, x) {
+  try {
+    const { getState, setState } = await import('./sync.js');
+    let list = [];
+    try { list = JSON.parse((await getState(env, 'scalepad_last_refusal')) || '[]'); } catch { list = []; }
+    if (!Array.isArray(list)) list = [list];
+    list.unshift({ ...x, request: x.request == null ? null : JSON.stringify(x.request).slice(0, 6000) });
+    await setState(env, 'scalepad_last_refusal', JSON.stringify(list.slice(0, 6)));
+  } catch { /* best effort */ }
+}
+export async function lastAccepted(env) {
+  try { const { getState } = await import('./sync.js'); return JSON.parse((await getState(env, 'scalepad_last_quote_accepted')) || 'null'); } catch { return null; }
+}
+// The last few refusals, newest first.
+export async function lastRefusal(env) {
+  try { const { getState } = await import('./sync.js'); const v = JSON.parse((await getState(env, 'scalepad_last_refusal')) || '[]'); return Array.isArray(v) ? v : [v]; } catch { return []; }
 }
 
 // A page of a list: its records and the cursor for the next page, whichever names they come under.

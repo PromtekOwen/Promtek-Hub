@@ -2531,6 +2531,13 @@ function quoterSettingsHtml() {
   const titles = [...new Set(Object.values(st.templates).filter(Boolean))];
   return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2>
     <p class="help" style="margin-top:0">${d.configured ? `Connected to Quoter${d.via === 'scalepad' ? ' through the ScalePad API' : ''}.` : 'Not connected yet: the Worker needs the secret SCALEPAD_API_KEY, made by a ScalePad Administrator under their API keys.'}
+    ${d.lastRefusal?.length ? `<details class="sub-fold"><summary>Last refusals from ScalePad (${d.lastRefusal.length})</summary>
+      <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
+      <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(d.lastRefusal.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() },
+        received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() } })), null, 2))}</textarea></details>` : ''}
+    ${d.lastAccepted ? `<details class="sub-fold"><summary>Last quote ScalePad accepted (${esc(new Date(d.lastAccepted.at).toLocaleString('en-GB'))})</summary>
+      <p class="help">What the hub sent for the last quote ScalePad did make, to set beside a refusal.</p>
+      <textarea rows="16" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify((() => { try { return JSON.parse(d.lastAccepted.request); } catch { return d.lastAccepted.request; } })(), null, 2))}</textarea></details>` : ''}
       ${d.templates?.error ? ` Couldn't read the templates: ${esc(d.templates.error)}` : ''}</p>
     <h3>Item list</h3>
     <p class="help">${d.items ? `${n(d.items)} items${d.itemsAt ? `, last loaded ${esc(new Date(d.itemsAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : ''}.` : 'Not loaded yet.'} The CSV export (Products, Export) also brings the rand prices.</p>

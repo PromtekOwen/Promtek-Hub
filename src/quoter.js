@@ -702,7 +702,7 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
         if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; tried.push('then without the owner'); continue; }
         if (err.upstream === 404 && opts.withNumber && number) { opts.withNumber = false; tried.push(`then without the quote number ${number}`); continue; }
         if (err.upstream === 404 && opts.fullAddress) { opts.fullAddress = false; tried.push('then with the country only for the address'); continue; }
-        if (err.upstream === 404) throw Object.assign(new Error(`Quoter still says "Record not found" with the contact made afresh, no owner, no quote number and no address, so it's most likely the template (${templateName || 'id'} ${String(templateId)}): check it's live in Quoter, not archived. Tried: ${[...new Set(tried)].join(' | ')}`.slice(0, 700)), { status: 400 });
+        if (err.upstream === 404) throw Object.assign(new Error(`ScalePad said "Record not found" to every version of the quote the hub tried (${[...new Set(tried)].join(' | ')}). What was sent and ScalePad's full replies are under Last refusals from ScalePad on the Sales tile's Quoter card.`.slice(0, 700)), { status: 400 });
         throw err;
       }
     }

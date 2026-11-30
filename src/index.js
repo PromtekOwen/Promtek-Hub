@@ -1081,7 +1081,9 @@ async function route(request, env, url, user) {
       if (method === 'GET' && sub === 'settings') {
         if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
         const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;
-        return json({ settings: await Qr.settings(env), configured: Qr.configured(env), via: Qr.viaScalePad(env) ? 'scalepad' : 'quoter', templates, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
+        return json({ settings: await Qr.settings(env), configured: Qr.configured(env), via: Qr.viaScalePad(env) ? 'scalepad' : 'quoter', templates,
+          lastRefusal: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastRefusal(env) : null,
+          lastAccepted: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastAccepted(env) : null, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
           items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
           labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
           itemLinks: await Quotes.itemLinks(env) });
