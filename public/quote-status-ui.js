@@ -37,14 +37,19 @@ const number = (r) => `${r.number || '—'}${r.revision > 1 && !/\bv\d+$/i.test(
 // ---------- the figures ----------
 
 // Quotes for the country, year and person chosen (drafts aside), before the status and search filters.
+// The quotes that count: not removed, only the furthest-along of quotes sharing a number, and not pending
+// quotes that have gone two months without an update (unless asked for).
+const counted = (r) => !r.hidden && !r.dup_of && (S.showStale || !r.stale);
+const live = () => (S.data?.rows || []).filter(counted);
 function base() {
-  return (S.data?.rows || []).filter((r) => r.country === S.country && r.status !== 'draft'
+  return live().filter((r) => r.country === S.country && r.status !== 'draft'
     && (S.year === 'all' || created(r).startsWith(S.year)) && (!S.owner || r.owner_name === S.owner));
 }
 function shown() {
   const q = S.search.trim().toLowerCase();
-  const rows = S.status === 'draft' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.status === 'draft' && (!S.owner || r.owner_name === S.owner)) : base();
-  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || (S.status === 'won' ? isWon(r) : r.status === S.status))
+  const rows = S.status === 'draft' ? live().filter((r) => r.country === S.country && r.status === 'draft' && (!S.owner || r.owner_name === S.owner))
+    : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden) : base();
+  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed' || (S.status === 'won' ? isWon(r) : r.status === S.status))
     && (!q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q))))
     .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
       expected: () => String(a.expected_month || '9999').localeCompare(String(b.expected_month || '9999')) }[S.sort] || (() => 0))());
@@ -52,8 +57,8 @@ function shown() {
 // The likelihood model for the country, from every quote there (built once per load).
 let modelFor = null;
 function model() {
-  const key = `${S.country}|${S.data?.loadedAt}`;
-  if (modelFor?.key !== key) modelFor = { key, m: buildModel((S.data?.rows || []).filter((r) => r.country === S.country && r.status !== 'draft')) };
+  const key = `${S.country}|${S.data?.loadedAt}|${S.showStale}`;
+  if (modelFor?.key !== key) modelFor = { key, m: buildModel(live().filter((r) => r.country === S.country && r.status !== 'draft')) };
   return modelFor.m;
 }
 // A quote's chance of being won: sales' own figure if set, otherwise the model's. Decided quotes are 1 or 0.
@@ -109,11 +114,11 @@ const card = (label, value, sub) => `<div class="qs-card"><span>${esc(label)}</s
 function quotesHtml() {
   const rows = shown();
   const filters = `<div class="qs-bar">
-      <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['pending', 'Pending'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts']].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
+      <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['pending', 'Pending'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts'], ...(S.data.canManage ? [['removed', 'Removed']] : [])].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
       <input type="search" data-qs-search placeholder="Search quote, customer or name" value="${esc(S.search)}" aria-label="Search">
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn secondary" data-qs-csv>Download CSV</button>
-    </div>`;
+    </div>${staleNote()}`;
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>`;
   const body = rows.slice(0, 400).map((r) => {
     const open = S.open === r.id;
@@ -131,6 +136,15 @@ function quotesHtml() {
       <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
 }
 
+// Pending quotes left out for having gone two months without an update, with the choice to show them.
+function staleNote() {
+  const stale = (S.data?.rows || []).filter((r) => r.country === S.country && r.stale && !r.hidden && !r.dup_of);
+  if (!stale.length) return '';
+  const value = stale.reduce((t, r) => t + (r.one_time || 0), 0);
+  return `<p class="qs-stale muted small">${S.showStale ? 'Including' : 'Leaving out'} ${stale.length} pending ${stale.length === 1 ? 'quote' : 'quotes'} (${money(value)}) with no update for ${S.data.staleMonths || 2} months or more${S.showStale ? '' : ', from the list and the figures'}.
+    <button class="linklike" data-qs-stale>${S.showStale ? 'Leave them out' : 'Show them'}</button></p>`;
+}
+
 function detailHtml(r) {
   const f = (field, label, input) => `<label>${label}${input}</label>`;
   const val = (k) => esc(r[k] ?? '');
@@ -139,7 +153,9 @@ function detailHtml(r) {
       <div class="qs-detail-head"><span class="muted">${[r.contact_name && `Contact ${esc(r.contact_name)}${r.contact_email ? ` (${esc(r.contact_email)})` : ''}`, r.expiry_date && `Expires ${dayText(r.expiry_date)}`,
         r.source === 'sheet' && !r.quoter_id ? 'From the spreadsheet, until Quoter sends it' : null].filter(Boolean).join(' · ')}</span>
         ${r.hubQuote ? `<button class="btn secondary" data-qs-hub="${r.hubQuote}">Open in the quote builder</button>` : ''}
-        ${S.data.canImport ? `<button class="linklike" data-qs-hide="${r.id}">Hide this quote</button>` : ''}</div>
+        ${S.data.canManage ? (r.hidden ? `<button class="btn secondary" data-qs-unhide="${r.id}">Put it back</button>` : `<button class="linklike" data-qs-hide="${r.id}">Remove from the list</button>`) : ''}</div>
+      <p class="muted small qs-updated">Last updated ${dayText(r.last_update)}${r.stale ? `: over ${S.data.staleMonths || 2} months ago, so it's left out of the list and figures until it's updated` : ''}${r.dups?.length ? `. Also quoted under this number: ${r.dups.map((d) => `${esc(d.name || 'a quote')} (${esc(d.status)}, ${money(d.one_time)})`).join('; ')}, which ${r.dups.length === 1 ? 'isn\'t' : 'aren\'t'} counted: only one quote a number is, the one furthest along or, of equals, the latest` : ''}.</p>
+      ${S.data.canManage ? coreHtml(r) : ''}
       <div class="qs-fields">
         ${f('expected_month', 'Expected order acceptance month', `<input type="month" data-qs-edit="expected_month" data-id="${r.id}" value="${val('expected_month')}">`)}
         ${f('confidence', 'Confidence of order acceptance (%), if you know better', `<input type="number" min="0" max="100" step="1" data-qs-edit="confidence" data-id="${r.id}" value="${r.confidence != null ? Math.round(r.confidence * 1000) / 10 : ''}" placeholder="${Math.round(model().likelihood(r).p * 100)}">`)}
@@ -155,6 +171,25 @@ function detailHtml(r) {
       ${log == null ? '<p class="muted">Loading…</p>' : log.length ? `<ul class="plain qs-log">${log.map((l) => `<li><span class="muted">${new Date(l.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
           <strong>${esc(l.field)}</strong>${l.before != null || l.after != null ? `: ${esc(l.before ?? '(blank)')} → ${esc(l.after ?? '(blank)')}` : ''} <span class="muted">by ${esc(l.by_name || 'someone')}</span>${l.comment ? ` <em>${esc(l.comment)}</em>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No changes yet.</p>'}
     </div>`;
+}
+
+// A quote's own details, for admins of the Sales tile to correct.
+function coreHtml(r) {
+  const f = (k, label, input) => `<label>${label}${input}</label>`;
+  const v = (k) => esc(r[k] ?? '');
+  return `<details class="qs-core"><summary>Correct this quote's details</summary>
+    <div class="qs-fields">
+      ${f('number', 'Quote number', `<input data-qs-edit="number" data-id="${r.id}" value="${v('number')}">`)}
+      ${f('customer', 'Customer', `<input data-qs-edit="customer" data-id="${r.id}" value="${v('customer')}">`)}
+      ${f('name', 'Quote name', `<input data-qs-edit="name" data-id="${r.id}" value="${v('name')}">`)}
+      ${f('owner_name', 'Quoted by', `<input data-qs-edit="owner_name" data-id="${r.id}" value="${v('owner_name')}">`)}
+      ${f('status', 'Status', `<select data-qs-edit="status" data-id="${r.id}">${['pending', 'accepted', 'ordered', 'fulfilled', 'lost', 'expired', 'declined', 'draft'].map((x) => `<option value="${x}"${r.status === x ? ' selected' : ''}>${x[0].toUpperCase()}${x.slice(1)}</option>`).join('')}</select>`)}
+      ${f('one_time', 'One-time total', `<input type="number" step="0.01" min="0" data-qs-edit="one_time" data-id="${r.id}" value="${r.one_time ?? ''}">`)}
+      ${f('monthly', 'Monthly total', `<input type="number" step="0.01" min="0" data-qs-edit="monthly" data-id="${r.id}" value="${r.monthly ?? ''}">`)}
+      ${f('published_at', 'Created', `<input type="date" data-qs-edit="published_at" data-id="${r.id}" value="${esc(String(r.published_at || r.created_at || '').slice(0, 10))}">`)}
+      ${f('won_date', 'Won date', `<input type="date" data-qs-edit="won_date" data-id="${r.id}" value="${esc(String(r.won_date || '').slice(0, 10))}">`)}
+    </div>
+    <p class="help">For quotes carried over from the spreadsheet. If Quoter later sends an update to a quote it knows, Quoter's details win.</p></details>`;
 }
 
 // What makes up a pending quote's likelihood.
@@ -201,7 +236,7 @@ function teamHtml() {
 function pipelineHtml() {
   const now = new Date();
   const months = [0, 1, 2].map((i) => { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 15)); return d.toISOString().slice(0, 7); });
-  const all = (S.data.rows || []).filter((r) => r.country === S.country && r.status !== 'draft' && (!S.owner || r.owner_name === S.owner));
+  const all = live().filter((r) => r.country === S.country && r.status !== 'draft' && (!S.owner || r.owner_name === S.owner));
   const upcoming = all.filter((r) => r.status === 'pending' && months.includes(r.expected_month)).sort((a, b) => a.expected_month.localeCompare(b.expected_month) || (b.one_time || 0) - (a.one_time || 0));
   const weighted = upcoming.reduce((t, r) => t + (r.one_time || 0) * chance(r), 0);
   const won = base().filter(isWon);
@@ -255,7 +290,7 @@ function insightsHtml() {
   const groupHead = (first) => `<thead><tr><th>${first}</th><th>Quotes</th><th>Quoted</th><th>Win rate</th><th>Won value</th><th>Pending</th><th>Expected from pending</th></tr></thead>`;
 
   // New against existing customers: was this the customer's first quote for the country?
-  const all = (S.data.rows || []).filter((r) => r.country === S.country && r.status !== 'draft');
+  const all = live().filter((r) => r.country === S.country && r.status !== 'draft');
   const first = new Map();
   for (const r of [...all].sort((a, b) => created(a).localeCompare(created(b)))) if (!first.has(r.customer || '')) first.set(r.customer || '', r.id);
   const isNew = (r) => first.get(r.customer || '') === r.id;
@@ -319,6 +354,10 @@ const bandName = (i) => { const [lo, hi] = BANDS[i] || []; return lo == null ? '
 // ---------- events ----------
 
 async function redraw() { await H.render(); }
+async function reload() {
+  try { S.data = await H.api('/api/quote-status'); S.data.loadedAt = Date.now(); S.error = null; } catch (err) { S.error = err.message; }
+  await H.render();
+}
 async function loadLog(id) {
   try { const r = await H.api(`/api/quote-status/history?id=${id}`); if (S.open === id) { S.log = { id, rows: r.log }; await redraw(); } } catch (err) { H.toast(err.message); }
 }
@@ -336,12 +375,14 @@ async function onClick(e) {
   if (go) { S.show = 'quotes'; S.status = 'all'; S.search = ''; S.open = Number(go.dataset.qsGoto); S.log = null; await redraw(); loadLog(S.open); return; }
   const hub = t('[data-qs-hub]');
   if (hub) { e.preventDefault(); return H.openQuote(Number(hub.dataset.qsHub)); }
-  const hide = t('[data-qs-hide]');
+  const hide = t('[data-qs-hide]') || t('[data-qs-unhide]');
   if (hide) {
-    if (!confirm('Hide this quote from the lists and figures? It can be brought back from the database.')) return;
-    try { await post('hide', { id: Number(hide.dataset.qsHide) }); S.data.rows = S.data.rows.filter((r) => r.id !== Number(hide.dataset.qsHide)); S.open = null; await redraw(); } catch (err) { H.toast(err.message); }
+    const back = hide.matches('[data-qs-unhide]');
+    if (!back && !confirm('Remove this quote from the list and figures? It stays under Removed, where it can be put back.')) return;
+    try { await post('hide', { id: Number(hide.dataset.qsHide || hide.dataset.qsUnhide), hidden: !back }); S.open = null; await reload(); H.toast(back ? 'Put back' : 'Removed'); } catch (err) { H.toast(err.message); }
     return;
   }
+  if (t('[data-qs-stale]')) { S.showStale = !S.showStale; return redraw(); }
   if (t('[data-qs-csv]')) return downloadCsv();
   if (t('.qs-detail')) return;
   const row = t('[data-qs-open]');
@@ -362,9 +403,11 @@ async function onChange(e) {
     const id = Number(el.dataset.id);
     try {
       const r = await post('edit', { id, field: el.dataset.qsEdit, value: el.value });
+      H.toast('Saved');
+      // Its own details can change which quotes count, so those load afresh.
+      if (el.closest('.qs-core')) { await reload(); S.open = id; S.log = null; await redraw(); loadLog(id); return; }
       const i = S.data.rows.findIndex((x) => x.id === id);
       if (i >= 0) S.data.rows[i] = { ...S.data.rows[i], ...r.row };
-      H.toast('Saved');
       S.log = null; await redraw(); loadLog(id);
     } catch (err) { H.toast(err.message); }
   }

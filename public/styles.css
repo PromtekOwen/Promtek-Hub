@@ -3420,3 +3420,8 @@ p .cust-shield { width: 18px; height: 18px; }
 .cb-prices input[type="number"], .cb-prices input[type="text"] { width: 100%; min-width: 5.5rem; }
 .cb-prices th[scope="row"] { text-align: left; white-space: nowrap; font-size: .85rem; }
 .con-renew { margin-left: .6rem; }
+.qs-stale { margin: -.4rem 0 .9rem; }
+.qs-updated { margin: .2rem 0 .8rem; }
+.qs-core { margin: 0 0 1rem; border: 1px solid var(--line); border-radius: 10px; padding: .55rem .8rem; }
+.qs-core summary { cursor: pointer; font-weight: 600; }
+.qs-core .qs-fields { margin-top: .7rem; }

@@ -224,6 +224,9 @@ export async function forecast(env, viewer, { country } = {}) {
   // People from the other country still did the work; their department comes from their own country's figures.
   const other = await perfModel(env, country === 'uk' ? 'sa' : 'uk').catch(() => null);
   for (const p of other?.people || []) if (!dept.has(p.account_id)) dept.set(p.account_id, p.department);
+  // Quotes sharing a number count once, and pending quotes no one has touched for two months are left out, as on the Quote status tab.
+  await (await import('./quotestatus.js')).annotate(env, all, today);
+  const live = all.filter((q) => !q.dup_of && !q.stale);
   const seen = new Set(orders.map((o) => o.issue_id));
-  return { country, today, ...plan({ quotes: all.filter((q) => countryOf(q) === country), orders: [...orders, ...older.filter((o) => !seen.has(o.issue_id))], hours, deptOf: (id) => dept.get(id) || 'other', departments: m.departments, today }) };
+  return { country, today, ...plan({ quotes: live.filter((q) => countryOf(q) === country), orders: [...orders, ...older.filter((o) => !seen.has(o.issue_id))], hours, deptOf: (id) => dept.get(id) || 'other', departments: m.departments, today }) };
 }

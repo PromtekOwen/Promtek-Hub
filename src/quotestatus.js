@@ -161,9 +161,46 @@ async function addLog(env, rowId, changes, by, comment = null) {
 const mustSee = (viewer) => { if (!viewer.can?.quotes && !viewer.isAdmin) throw Object.assign(new Error('Quote status is for the sales team, team leads and management.'), { status: 403 }); };
 const countryOf = (r) => (r.currency === 'ZAR' ? 'sa' : 'uk');
 
+// Who can correct a quote's own details and remove quotes: admins, and admins of the Sales tile.
+export const canManage = (viewer) => Boolean(viewer?.isAdmin || viewer?.tileAdmin?.includes('sales'));
+
+// How far a status is along: of quotes sharing a number, the furthest along is the one that counts.
+const RANK = (st) => (WON.includes(st) ? 3 : st === 'pending' ? 2 : st === 'draft' ? 0 : 1);
+export const STALE_MONTHS = 2;
+const dayOf = (v) => String(v || '').slice(0, 10);
+
+// Adds to each quote: when it was last updated (by Quoter, or in the hub), whether a pending one has gone
+// two months or more without one (stale), and, where quotes share the same number, which one counts.
+export async function annotate(env, rows, today = new Date().toISOString().slice(0, 10)) {
+  const { results: logs } = await env.DB.prepare("SELECT quote_row, MAX(at) AS at FROM quoter_quote_log WHERE field != 'Shown' GROUP BY quote_row").all().catch(() => ({ results: [] }));
+  const touched = new Map(logs.map((l) => [l.quote_row, dayOf(l.at)]));
+  const cutoff = (() => { const [y, m, d] = today.split('-').map(Number); const t = y * 12 + (m - 1) - STALE_MONTHS; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; })();
+  for (const r of rows) {
+    r.last_update = [dayOf(r.quoter_updated_at), dayOf(r.published_at), dayOf(r.created_at), touched.get(r.id) || ''].filter(Boolean).sort().pop() || null;
+    r.stale = r.status === 'pending' && Boolean(r.last_update) && r.last_update <= cutoff;
+  }
+  const groups = new Map();
+  for (const r of rows) {
+    if (r.hidden) continue;
+    const n = String(r.number || '').trim().toUpperCase();
+    if (!n) continue;
+    if (!groups.has(n)) groups.set(n, []);
+    groups.get(n).push(r);
+  }
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    g.sort((a, b) => RANK(b.status) - RANK(a.status) || String(b.last_update || '').localeCompare(String(a.last_update || '')) || b.id - a.id);
+    for (const r of g.slice(1)) r.dup_of = g[0].id;
+    g[0].dups = g.slice(1).map((r) => ({ id: r.id, status: r.status, name: r.name, one_time: r.one_time, created: dayOf(r.published_at || r.created_at) }));
+  }
+  return rows;
+}
+
 export async function list(env, viewer) {
   mustSee(viewer);
-  const { results } = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE hidden = 0 ORDER BY COALESCE(published_at, created_at) DESC, id DESC').all();
+  const manage = canManage(viewer);
+  const { results } = await env.DB.prepare(`SELECT * FROM quoter_quotes ${manage ? '' : 'WHERE hidden = 0'} ORDER BY COALESCE(published_at, created_at) DESC, id DESC`).all();
+  await annotate(env, results);
   // Quotes built or started in the hub, to link through to.
   const { results: hub } = await env.DB.prepare('SELECT id, quote_key, quoter_id FROM quotes WHERE quote_key IS NOT NULL OR quoter_id IS NOT NULL').all().catch(() => ({ results: [] }));
   const byQuoter = new Map(hub.filter((h) => h.quoter_id).map((h) => [String(h.quoter_id), h.id]));
@@ -172,7 +209,7 @@ export async function list(env, viewer) {
     ...r, country: countryOf(r),
     hubQuote: byQuoter.get(String(r.quoter_id)) || byKey.get(String(r.number || '').toUpperCase().replace(/\s*V\d+$/i, '')) || null,
   }));
-  const out = { rows, canImport: Boolean(viewer.isAdmin) };
+  const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS };
   if (viewer.isAdmin) out.hook = await hookStatus(env);
   return out;
 }
@@ -190,11 +227,18 @@ export async function history(env, viewer, id) {
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+// A quote's own details, for correcting quotes carried over from the spreadsheet. Quoter's next update
+// to a quote it knows about still wins.
+const CORE = { number: 'Quote number', customer: 'Customer', name: 'Quote name', owner_name: 'Quoted by', status: 'Quoter status', one_time: 'One-time total',
+  monthly: 'Monthly total', published_at: 'Created', won_date: 'Won date' };
+export const STATUSES = ['pending', 'accepted', 'ordered', 'fulfilled', 'lost', 'expired', 'declined', 'draft'];
+
 export async function edit(env, viewer, input) {
   mustSee(viewer);
   const row = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(Number(input.id)).first();
   if (!row) throw new Error('That quote isn\'t here any more.');
   const field = String(input.field || '');
+  if (CORE[field]) return editCore(env, viewer, row, field, input);
   if (!EDITABLE[field]) throw new Error('That can\'t be changed here.');
   let value = input.value === '' || input.value == null ? null : input.value;
   if (value != null) {
@@ -212,14 +256,33 @@ export async function edit(env, viewer, input) {
   return { ok: true, row: { ...now, country: countryOf(now) } };
 }
 
-// Hidden quotes (tests, duplicates) leave the lists and figures; they can be brought back.
+async function editCore(env, viewer, row, field, input) {
+  if (!canManage(viewer)) throw Object.assign(new Error('Only admins of the Sales tile can change a quote\'s own details.'), { status: 403 });
+  let value = input.value === '' || input.value == null ? null : String(input.value).trim();
+  if (value != null) {
+    if (['one_time', 'monthly'].includes(field)) { const x = Number(value.replace(/[£R,\s]/g, '')); if (!Number.isFinite(x) || x < 0) throw new Error('Type an amount.'); value = Math.round(x * 100) / 100; }
+    if (['published_at', 'won_date'].includes(field) && !DATE.test(value)) throw new Error('Choose a date.');
+    if (field === 'status') { value = value.toLowerCase(); if (!STATUSES.includes(value)) throw new Error('Choose a status.'); }
+    if (['number', 'customer', 'name', 'owner_name'].includes(field)) value = value.slice(0, field === 'name' ? 300 : 120);
+  }
+  if (['status', 'published_at', 'customer'].includes(field) && value == null) throw new Error(`${CORE[field]} can't be blank.`);
+  const before = row[field];
+  if (String(before ?? '') === String(value ?? '')) return { ok: true, row: { ...row, country: countryOf(row) } };
+  const extra = field === 'published_at' ? ', created_at = ?' : '';
+  await env.DB.prepare(`UPDATE quoter_quotes SET ${field} = ?${extra} WHERE id = ?`).bind(...(extra ? [value, value] : [value]), row.id).run();
+  await addLog(env, row.id, [{ field: CORE[field], before: before == null ? null : String(before), after: value == null ? null : String(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
+  const now = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(row.id).first();
+  return { ok: true, row: { ...now, country: countryOf(now) } };
+}
+
+// Removed quotes (tests, carry-overs from the spreadsheet) leave the lists and figures; they can be brought back.
 export async function hide(env, viewer, input) {
   mustSee(viewer);
-  if (!viewer.isAdmin) throw Object.assign(new Error('Only admins can hide quotes.'), { status: 403 });
+  if (!canManage(viewer)) throw Object.assign(new Error('Only admins of the Sales tile can remove quotes.'), { status: 403 });
   const row = await env.DB.prepare('SELECT id, hidden FROM quoter_quotes WHERE id = ?').bind(Number(input.id)).first();
   if (!row) throw new Error('That quote isn\'t here any more.');
   await env.DB.prepare('UPDATE quoter_quotes SET hidden = ? WHERE id = ?').bind(input.hidden === false ? 0 : 1, row.id).run();
-  await addLog(env, row.id, [{ field: 'Shown', before: row.hidden ? 'Hidden' : 'Shown', after: input.hidden === false ? 'Shown' : 'Hidden' }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
+  await addLog(env, row.id, [{ field: 'Shown', before: row.hidden ? 'Removed' : 'Shown', after: input.hidden === false ? 'Shown' : 'Removed' }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
   return { ok: true };
 }
 
