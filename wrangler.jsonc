@@ -8,8 +8,7 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
-    "run_worker_first": ["/hooks/*"]
+    "run_worker_first": ["/api/*", "/hooks/*"]
   },
 
   "d1_databases": [
@@ -32,7 +31,6 @@
 
     "ACCESS_TEAM_DOMAIN": "https://promtek-hub.cloudflareaccess.com",
     "ACCESS_AUD": "96dedb5ede8c5c733e3d66d48b7340a39b5d7b3bbb603ca3fa63a57f6a5af3ea",
-
 
     "DRIVE_FOLDER_ID": "14T2Tk1YjLt0yEiO9m_Q-zWkP__n3X578",
     "EIGHT8_PBX_ID": "promteklimited",
