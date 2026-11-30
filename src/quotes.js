@@ -951,6 +951,8 @@ const CONTACT_FIELDS = ['firstName', 'lastName', 'email', 'phone', 'mobile', 'ti
 export async function saveContact(env, viewer, input) {
   const q = await editableQuote(env, viewer, input.id);
   const c = Object.fromEntries(CONTACT_FIELDS.map((k) => [k, String(input.contact?.[k] ?? '').trim().slice(0, k === 'address' ? 300 : 160)]));
+  // The country is kept as the code Quoter knows ("UK" is GB), or left blank to follow the quote's country.
+  if (c.country) c.country = (await import('./quoter.js')).countryCode(c.country, /^(sa|za|rsa|south africa)$/i.test(c.country) ? 'sa' : 'uk');
   if (c.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) throw new Error('That email address doesn\'t look right.');
   if (c.country) c.country = c.country.toUpperCase().slice(0, 2);
   await env.DB.prepare('UPDATE quotes SET contact = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(c), new Date().toISOString(), q.id).run();

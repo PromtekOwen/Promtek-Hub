@@ -644,7 +644,17 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
 }
 
 // ScalePad's address shape, from the contact's lines.
-const spAddress = (c, country) => ({ country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
+// A country as the two-letter ISO code Quoter looks up: "UK" and "United Kingdom" are GB, "SA" and "RSA" are ZA.
+// Anything Quoter wouldn't know falls back to the quote's own country, as an unknown code is refused with "Record not found".
+const COUNTRY_NAMES = { uk: 'GB', 'united kingdom': 'GB', 'great britain': 'GB', britain: 'GB', england: 'GB', scotland: 'GB', wales: 'GB', 'northern ireland': 'GB', gb: 'GB',
+  sa: 'ZA', rsa: 'ZA', 'south africa': 'ZA', za: 'ZA', ireland: 'IE', 'republic of ireland': 'IE', usa: 'US', 'united states': 'US' };
+export function countryCode(value, country = 'uk') {
+  const v = String(value || '').trim().toLowerCase().replace(/\./g, '');
+  if (COUNTRY_NAMES[v]) return COUNTRY_NAMES[v];
+  if (/^[a-z]{2}$/.test(v)) return v.toUpperCase();
+  return country === 'sa' ? 'ZA' : 'GB';
+}
+const spAddress = (c, country) => ({ country_code: countryCode(c.country, country), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
   ...(c.address2 ? { address_line_2: String(c.address2).slice(0, 200) } : {}), ...(c.city ? { city: String(c.city).slice(0, 100) } : {}), ...(c.postcode ? { postal_code: String(c.postcode).slice(0, 20) } : {}) });
 
 async function spMakeContact(env, c, country, budget) {
@@ -689,20 +699,14 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
         if (refusedOutright(err) && letter && opts.letterLevel < 4) { opts.letterLevel += 1; continue; }
         if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
         if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
-        // "Record not found" doesn't say which record, so each likely one is tried in turn: the contact's client by
-        // name rather than id, the contact made afresh (it has to be in Quoter already), then the quote without an owner.
-        tried.push(m.replace(/^ScalePad said: /, '').slice(0, 80));
-        if (!opts.madeContact && (/contact|client/i.test(m) || err.upstream === 404)) {
+        tried.push(m.replace(/^ScalePad said: /, '').slice(0, 120));
+        // Quoter's own refusal that the contact isn't there: it's made, and the quote tried once more.
+        if (!opts.madeContact && /ERR_CONTACT_NOT_FOUND|contact.*not found/i.test(m)) {
           opts.madeContact = true;
-          const made2 = await spMakeContact(env, c, country, budget).catch((e2) => { if (e2.outOfCalls) throw e2; tried.push(`making the contact: ${String(e2.message).slice(0, 80)}`); return null; });
+          const made2 = await spMakeContact(env, c, country, budget).catch((e2) => { if (e2.outOfCalls) throw e2; tried.push(`making the contact: ${String(e2.message).slice(0, 120)}`); return null; });
           if (made2) found = made2?.data || made2;
           continue;
         }
-        // Then each other thing the quote carries that Quoter might look up: the owner, the quote number, the address.
-        if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; tried.push('then without the owner'); continue; }
-        if (err.upstream === 404 && opts.withNumber && number) { opts.withNumber = false; tried.push(`then without the quote number ${number}`); continue; }
-        if (err.upstream === 404 && opts.fullAddress) { opts.fullAddress = false; tried.push('then with the country only for the address'); continue; }
-        if (err.upstream === 404) throw Object.assign(new Error(`ScalePad said "Record not found" to every version of the quote the hub tried (${[...new Set(tried)].join(' | ')}). What was sent and ScalePad's full replies are under Last refusals from ScalePad on the Sales tile's Quoter card.`.slice(0, 700)), { status: 400 });
         throw err;
       }
     }
@@ -710,7 +714,7 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
     const leftOff = [!opts.withOwner && owner ? 'without you as its owner' : '', !opts.withNumber && number ? `without the quote number ${number}` : '', !opts.fullAddress ? 'with only the country for the address' : ''].filter(Boolean);
     const letterNote0 = opts.letterLevel ? ['', 'The cover letter went without its pictures, as ScalePad turned them away.', 'The cover letter went without its pictures or formatting, as ScalePad turned them away.',
       'The cover letter went as plain text, as ScalePad turned the formatting away.', 'The cover letter didn\'t go, as ScalePad turned it away: add it in Quoter.'][opts.letterLevel] : null;
-    const letterNote = [letterNote0, leftOff.length ? `Quoter only took the quote ${leftOff.join(', ')} (it said "Record not found" otherwise): add ${leftOff.length > 1 ? 'those' : 'that'} in Quoter.` : ''].filter(Boolean).join(' ') || null;
+    const letterNote = [letterNote0, leftOff.length ? `Quoter only took the quote ${leftOff.join(', ')} (it refused the rest): add ${leftOff.length > 1 ? 'those' : 'that'} in Quoter.` : ''].filter(Boolean).join(' ') || null;
     return { id: String(q.id ?? q.public_id), number: (opts.withNumber ? q.custom_number : null) || q.quote_number || (opts.withNumber ? number : null) || null, letterNote };
   }
   const cid = await contactId(env, c, budget);
