@@ -110,17 +110,32 @@ export function toHookShape(q, { withLines = false } = {}) {
 }
 
 // One quote as the list gives it and as fetched on its own, values shortened, for checking field names.
+// Each step is shown even if a later one fails; the single-quote fetch is tried with each likely ID.
 export async function sample(env) {
   const short = (v, d = 0) => {
     if (v == null || typeof v !== 'object') return typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v;
     if (Array.isArray(v)) return d > 1 ? `[${v.length} items]` : v.slice(0, 2).map((x) => short(x, d + 1));
     return d > 2 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, 40).map(([k, x]) => [k, short(x, d + 1)]));
   };
-  const list = await sp(env, '/quotes?page_size=1&sort=-updated_at');
-  const { rows, next } = page(list);
-  const out = { listTop: Object.keys(list || {}), nextCursor: next ? 'yes' : 'no', listQuote: short(rows[0] || null) };
-  const id = rows[0] && (rows[0].id ?? rows[0].public_id ?? rows[0].quote_id);
-  if (id) { const one = await sp(env, `/quotes/${encodeURIComponent(id)}`); out.quote = short(one?.data || one); }
-  out.readAs = rows[0] ? toHookShape(rows[0]) : null;
+  const out = {};
+  let row = null;
+  try {
+    const list = await sp(env, '/quotes?page_size=1&sort=-updated_at');
+    const { rows, next, total } = page(list);
+    row = rows[0] || null;
+    out.list = { topLevelKeys: Object.keys(list || {}), nextPage: next ? 'yes' : 'no', total, quote: short(row) };
+    out.readAs = row ? toHookShape(row) : null;
+  } catch (err) { out.listError = err.message; return out; }
+  if (!row) return out;
+  out.singleQuote = [];
+  for (const k of ['id', 'public_id', 'quote_id', 'uuid', 'revision_id', 'primary_revision_id', 'quote_number']) {
+    const id = row[k];
+    if (id == null || typeof id === 'object') continue;
+    try {
+      const one = await sp(env, `/quotes/${encodeURIComponent(id)}`);
+      out.singleQuote.push({ by: k, id, ok: true, quote: short(one?.data || one) });
+      break;
+    } catch (err) { out.singleQuote.push({ by: k, id, ok: false, error: err.message }); }
+  }
   return out;
 }
