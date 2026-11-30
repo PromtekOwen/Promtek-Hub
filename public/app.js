@@ -2342,6 +2342,30 @@ async function orgDownload() {
 
 // ---------- settings panels ----------
 
+// Each settings card with a heading folds away under it; which are open is kept for next time on this browser.
+function foldSettings(route) {
+  let open = {};
+  try { open = JSON.parse(localStorage.getItem('settings-open') || '{}'); } catch { open = {}; }
+  for (const card of view.querySelectorAll('.card')) {
+    const h = card.firstElementChild;
+    if (!h || h.tagName !== 'H2' || card.closest('details.set-fold') || card.tagName === 'DETAILS') continue;
+    const title = h.textContent.trim();
+    const key = `${route}|${title}`;
+    const d = document.createElement('details');
+    d.className = `${card.className} set-fold`;
+    for (const a of card.attributes) if (a.name !== 'class') d.setAttribute(a.name, a.value);
+    d.open = Boolean(open[key]);
+    const sum = document.createElement('summary');
+    sum.appendChild(h);
+    d.appendChild(sum);
+    while (card.firstChild) d.appendChild(card.firstChild);
+    card.replaceWith(d);
+    d.addEventListener('toggle', () => {
+      try { const o = JSON.parse(localStorage.getItem('settings-open') || '{}'); if (d.open) o[key] = 1; else delete o[key]; localStorage.setItem('settings-open', JSON.stringify(o)); } catch { /* kept for this visit only */ }
+    });
+  }
+}
+
 async function renderSettings(route) {
   settingsData = {
     overview: await api('/api/admin/overview').catch(() => ({ employees: [], alerts: [], state: {}, jobs: {} })),
@@ -2410,8 +2434,10 @@ function quoteHookHtml() {
       const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       return `<p>${a.at ? `Last read ${esc(when(a.at))}${a.last ? `: ${n(a.last.saved)} ${a.last.saved === 1 ? 'quote' : 'quotes'} saved, lines read for ${n(a.last.details)}` : ''}.` : 'Not read yet.'} ${a.backfillDone ? '' : 'Still reading the earlier quotes, a few pages each run.'}</p>
         ${a.error ? `<p class="bad">${esc(a.error)}</p>` : ''}
-        <p><button class="btn secondary" data-qh-pull>Read from Quoter now</button></p>
-        ${a.sample ? `<details><summary>What ScalePad sends</summary><p class="help">Quote list fields: ${a.sample.map(esc).join(', ')}${a.detailSample ? `. A quote's own fields: ${a.detailSample.map(esc).join(', ')}` : ''}.</p></details>` : ''}`; })()}
+        <p class="row"><button class="btn secondary" data-qh-pull>Read from Quoter now</button><button class="btn secondary" data-qh-sample>What ScalePad sends</button></p>
+        ${settingsData.spSample ? `<div class="qh-sample">${settingsData.spSample.error ? `<p class="bad">${esc(settingsData.spSample.error)}</p>` : `
+          <p class="help">One quote as ScalePad lists it, then as it gives a single quote. Copy this to check the field names.</p>
+          <textarea rows="14" readonly data-qh-sample-text>${esc(JSON.stringify(settingsData.spSample, null, 2))}</textarea>`}</div>` : ''}`; })()}
     <h3>Load the spreadsheet</h3>
     <p class="help">To start with the quotes already in the quote status sheets: in Google Sheets, open a sheet's first tab and choose File → Download → Comma-separated values, then choose which sheet it is and load that file here. The UK sheet's quotes go under the UK in pounds, and the South Africa sheet's under Africa in rand. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
     <div class="q-contact"><label>Which sheet<select data-qh-country><option value="GBP">UK (pounds)</option><option value="ZAR">South Africa (rand)</option></select></label>
@@ -2429,7 +2455,7 @@ function quoterSettingsHtml() {
     : `<input data-qr-template="${k}" value="${esc(st.templates[k] || '')}">`;
   const titles = [...new Set(Object.values(st.templates).filter(Boolean))];
   return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2>
-    <p class="help" style="margin-top:0">${d.configured ? 'Connected to Quoter.' : 'Not connected yet: the Worker needs the secrets QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET, made by Quoter\'s Account Owner under Account &gt; API Keys.'}
+    <p class="help" style="margin-top:0">${d.configured ? `Connected to Quoter${d.via === 'scalepad' ? ' through the ScalePad API' : ''}.` : 'Not connected yet: the Worker needs the secret SCALEPAD_API_KEY, made by a ScalePad Administrator under their API keys.'}
       ${d.templates?.error ? ` Couldn't read the templates: ${esc(d.templates.error)}` : ''}</p>
     <h3>Item list</h3>
     <p class="help">${d.items ? `${n(d.items)} items${d.itemsAt ? `, last loaded ${esc(new Date(d.itemsAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}` : ''}.` : 'Not loaded yet.'} The CSV export (Products, Export) also brings the rand prices.</p>
@@ -2487,6 +2513,11 @@ function quoterSettingsHtml() {
 
 async function quoterSettingsClick(event) {
   const t = (sel) => event.target.closest(sel);
+  if (t('[data-qh-sample]')) {
+    try { settingsData.spSample = await api('/api/quote-status/sample', { method: 'POST', body: '{}' }); } catch (err) { settingsData.spSample = { error: err.message }; }
+    render();
+    return true;
+  }
   const pull = t('[data-qh-pull]');
   if (pull) {
     pull.disabled = true; pull.textContent = 'Reading…';
@@ -18086,6 +18117,7 @@ async function render() {
     if (route === '#/admin' && settingsOpen !== route && me.user.isAdmin) html = adminSections(html);
     if (token === renderToken && currentRoute() === route) {
       view.innerHTML = html;
+      if (settingsOpen === route) foldSettings(route);
       lastView = viewKey;
       noteSubView(route);
       scrollTo(0, samePage ? keepY : 0);

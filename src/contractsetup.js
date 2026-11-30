@@ -583,8 +583,9 @@ export async function sendToQuoter(env, viewer, { id }) {
   const addr = String(spec.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
   let quoterId = null;
   try {
-    const cid = await Q.contactId(env, { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0], city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' }, budget);
-    const made = await Q.call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: tpl.id, name: `${spec.customer} ${title}`, currency_abbr: d.country === 'sa' ? 'ZAR' : 'GBP' } });
+    const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
+      city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
+      templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country }, budget);
     quoterId = String(made.id);
     await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
       .bind(quoterId, made.number || null, 'sent', now(), d.id).run();

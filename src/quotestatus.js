@@ -172,11 +172,11 @@ export async function saveFromQuoter(env, q) {
   const keep = (k) => (v[k] == null && !['won_date'].includes(k) ? row[k] : v[k]);
   await env.DB.prepare(`UPDATE quoter_quotes SET quoter_id = ?, number = ?, name = ?, customer = ?, owner_name = ?, owner_email = ?, status = ?, won_date = ?, one_time = ?, monthly = ?, currency = COALESCE(?, currency),
       revision = ?, parent_quoter_id = ?, expiry_date = ?, contact_name = COALESCE(?, contact_name), contact_email = COALESCE(?, contact_email),
-      published_at = COALESCE(published_at, ?), quoter_updated_at = CASE WHEN ? THEN ? ELSE quoter_updated_at END WHERE id = ?`)
+      created_at = COALESCE(?, created_at), published_at = COALESCE(?, published_at, ?), quoter_updated_at = ? WHERE id = ?`)
     .bind(v.quoter_id, keep('number'), keep('name'), keep('customer'), keep('owner_name'), keep('owner_email'), keep('status'), v.won_date, keep('one_time'), keep('monthly'), v.currency,
-      v.revision, v.parent_quoter_id, v.expiry_date, v.contact_name, v.contact_email, publishedAt,
-      // Read again from ScalePad with nothing changed, it keeps its last update.
-      q.updated_at && !changes.length && String(row.quoter_updated_at || '') > '' ? 0 : 1, updatedAt, row.id).run();
+      v.revision, v.parent_quoter_id, v.expiry_date, v.contact_name, v.contact_email,
+      // Quoter's own dates, when ScalePad gives them, put right whatever was there; a webhook delivery is an update now.
+      clean(q.created_at) || null, clean(q.published_at) || null, publishedAt, updatedAt, row.id).run();
   await saveExtras(env, row.id, v, ms);
   if (changes.length) await addLog(env, row.id, changes, { name: 'Quoter' });
   return { created: false, changed: changes.map((c) => c.field) };

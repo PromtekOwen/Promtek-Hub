@@ -3434,3 +3434,10 @@ p .cust-shield { width: 18px; height: 18px; }
 .inv-nomonth .help { margin: .4rem 0 .7rem; }
 .qs-sent { background: color-mix(in srgb, var(--blue-deep) 18%, transparent); color: var(--ink); }
 .qs-status + small { display: block; }
+details.set-fold > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: .6rem; }
+details.set-fold > summary::-webkit-details-marker { display: none; }
+details.set-fold > summary::before { content: '▸'; font-size: 1rem; color: var(--muted); transition: transform .15s; }
+details.set-fold[open] > summary::before { transform: rotate(90deg); }
+details.set-fold > summary h2 { margin: 0 !important; }
+details.set-fold[open] > summary { margin-bottom: .8rem; }
+.qh-sample textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .8rem; }

@@ -16,7 +16,9 @@ const CALLS_PER_RUN = 40;
 const refuse = (message, status = 400) => Object.assign(new Error(message), { status });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const configured = (env) => Boolean(env.QUOTER_CLIENT_ID && env.QUOTER_CLIENT_SECRET);
+// Connected through ScalePad (SCALEPAD_API_KEY, which covers Quoter) or, as before, Quoter's own API key.
+export const viaScalePad = (env) => Boolean(env.SCALEPAD_API_KEY);
+export const configured = (env) => viaScalePad(env) || Boolean(env.QUOTER_CLIENT_ID && env.QUOTER_CLIENT_SECRET);
 export const MARKER = '.NOTE TO SALES, PLEASE PUT INFORMATION HERE!!';
 export const TEMPLATE_KEYS = [['uk:Projecting', 'UK, Projecting'], ['uk:Service', 'UK, Service'], ['uk:Condor', 'UK, Condor'],
   ['sa:Projecting', 'Africa, Projecting'], ['sa:Service', 'Africa, Service'], ['sa:Condor', 'Africa, Condor']];
@@ -246,6 +248,12 @@ const errorText = (data) => (Array.isArray(data?.errors) ? data.errors.map((e) =
 
 // One call, counted against the run's allowance; a 429 waits a second and tries once more.
 export async function call(env, path, { method = 'GET', body = null, budget = null } = {}) {
+  // ScalePad's hosted Quoter API has the same resources, with hyphens in its paths and pages by cursor.
+  if (viaScalePad(env)) {
+    const SP = await import('./scalepad.js');
+    const p = path.replace('/quote_templates', '/quote-templates').replace('/line_items', '/line-items').replace(/([?&])limit=/, '$1page_size=').replace(/[?&]page=\d+/, (m) => (m.startsWith('?') ? '?' : ''));
+    return SP.sp(env, p.replace('?&', '?'), { method, body, budget });
+  }
   if (budget) { if (budget.left <= 0) throw Object.assign(new Error('out of calls'), { outOfCalls: true }); budget.left -= 1; }
   for (let attempt = 0; attempt < 3; attempt++) {
     const auth = await token(env, { fresh: attempt === 2 });
@@ -265,6 +273,17 @@ export async function call(env, path, { method = 'GET', body = null, budget = nu
 
 export async function templates(env) {
   const out = [];
+  if (viaScalePad(env)) {
+    const SP = await import('./scalepad.js');
+    let cursor = null;
+    for (let i = 0; i < 10; i++) {
+      const { rows, next } = SP.page(await call(env, `/quote_templates?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`));
+      out.push(...rows.map((t) => ({ id: String(t.id ?? t.public_id), title: t.title ?? t.name })));
+      if (!next) break;
+      cursor = next;
+    }
+    return out;
+  }
   for (let page = 1; page <= 5; page++) {
     const r = await call(env, `/quote_templates?page=${page}&limit=100`);
     out.push(...(r.data || []).map((t) => ({ id: String(t.id), title: t.title })));
@@ -287,8 +306,11 @@ export async function syncItems(env, viewer) {
   const now = new Date().toISOString();
   let n = 0;
   const budget = { left: CALLS_PER_RUN };
+  const SP = viaScalePad(env) ? await import('./scalepad.js') : null;
+  let cursor = null;
   for (let page = 1; page <= 30; page++) {
-    const r = await call(env, `/items?page=${page}&limit=100`, { budget });
+    let r = await call(env, `/items?page=${page}&limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { budget });
+    if (SP) { const pg = SP.page(r); cursor = pg.next; r = { data: pg.rows, has_more: Boolean(pg.next) }; }
     const stmts = (r.data || []).map((i) => env.DB.prepare(
       `INSERT INTO quoter_items (id, name, category, subcategory, description, manufacturer, code, supplier, supplier_sku, pricing_type, price_gbp, cost_gbp, recurring, allow_decimal, taxable, source, synced_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'api', ?)
@@ -509,6 +531,26 @@ export async function contactId(env, c, budget) {
   return String(made.id);
 }
 
+// Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found or
+// made from its email and organisation, and the quote can carry its own number (the Jira key).
+export async function createQuote(env, { contact: c, templateId, name, currency, letter = null, number = null, country = 'uk' }, budget) {
+  if (viaScalePad(env)) {
+    const made = await call(env, '/quotes', { method: 'POST', budget, body: {
+      template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number ? { custom_number: number } : {}),
+      contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '', client_name: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(),
+        ...(c.phone ? { work_phone: c.phone } : {}), ...(c.title ? { title: c.title } : {}) },
+      billing_address: { country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { line1: c.address } : {}), ...(c.address2 ? { line2: c.address2 } : {}),
+        ...(c.city ? { city: c.city } : {}), ...(c.postcode ? { postal_code: c.postcode } : {}) },
+      ...(letter ? { cover_page: { content: letter } } : {}),
+    } });
+    const q = made?.data || made;
+    return { id: String(q.id ?? q.public_id), number: q.quote_number || q.custom_number || number || null };
+  }
+  const cid = await contactId(env, c, budget);
+  const made = await call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: templateId, name, currency_abbr: currency, ...(letter ? { cover_letter: letter } : {}) } });
+  return { id: String(made.id), number: made.number || null };
+}
+
 // Starts the quote in Quoter, or carries on one already started, until every line is on it.
 // all: the quote's lines in order, from quoteplan.js; lines: its stored lines, for new items.
 export async function build(env, viewer, { quote, all, lines, country, templateTitle, origin = '' }) {
@@ -527,12 +569,9 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       if (!tpl) throw refuse(`There's no Quoter template called "${templateTitle}". Check the templates in the quote settings.`);
       // New items for Quoter's item list go there first (pound prices only: the API takes one price).
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
-      const cid = await contactId(env, c, budget);
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
-      const made = await call(env, '/quotes', { method: 'POST', budget, body: {
-        contact_id: cid, template_id: tpl.id, name: quote.title, currency_abbr: country === 'sa' ? 'ZAR' : 'GBP', ...(letter ? { cover_letter: letter } : {}),
-      } });
+      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter, number: quote.quote_key || null, country }, budget);
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0 };
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
     }

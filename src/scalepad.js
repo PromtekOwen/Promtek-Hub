@@ -66,9 +66,20 @@ export function linesOf(q) {
   return out;
 }
 
+// A field by any of its likely names, then by the first key matching a pattern. Objects give their name or value.
+const plainOf = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v.name ?? v.value ?? v.key ?? v.label ?? v.code ?? null : v);
+function pickField(q, names, re, test = () => true) {
+  for (const k of names) { const v = plainOf(q?.[k]); if (v != null && String(v).trim() !== '' && test(v)) return v; }
+  if (re) for (const [k, raw] of Object.entries(q || {})) { const v = plainOf(raw); if (re.test(k) && v != null && String(v).trim() !== '' && test(v)) return v; }
+  return null;
+}
+const looksDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) || (typeof v === 'number' && v > 1e9);
+const asIso = (v) => (v == null ? null : typeof v === 'number' ? new Date(v > 1e12 ? v : v * 1000).toISOString() : String(v));
+export const dateOf = (q, names, re) => asIso(pickField(q, names, re, looksDate));
+
 // A quote from ScalePad, in the shape Quoter's webhook sends, so one path saves both.
 export function toHookShape(q, { withLines = false } = {}) {
-  const st = stageOf(q.status ?? q.state);
+  const st = stageOf(pickField(q, ['status', 'quote_status', 'state', 'status_name', 'stage', 'quoteStatus'], /status|state/i, (v) => typeof v === 'string'));
   const contact = q.contact || q.person || q.primary_contact || {};
   const owner = q.owner || q.quote_owner || q.user || {};
   const totals = q.totals || q.total || {};
@@ -78,8 +89,8 @@ export function toHookShape(q, { withLines = false } = {}) {
     name: s(q.name, q.title),
     status: st.status,
     stage: st.stage,
-    won_date: s(q.won_at, q.won_date, q.accepted_at, q.ordered_at),
-    expiry_date: s(q.expired_at, q.expiry_date, q.expires_at),
+    won_date: dateOf(q, ['won_at', 'won_date', 'accepted_at', 'ordered_at', 'wonAt'], /^won|accepted_?(at|date|on)$/i),
+    expiry_date: dateOf(q, ['expired_at', 'expiry_date', 'expires_at', 'expiredAt'], /expir/i),
     total: { upfront: n(totals.upfront ?? totals.one_time ?? totals.total_upfront ?? q.total_upfront ?? totals.grand_total), recurring: n(totals.recurring ?? totals.monthly ?? q.total_recurring) },
     currency: { code: s(q.currency_iso, q.currency?.code, q.currency_code, typeof q.currency === 'string' ? q.currency : null) },
     person: { first_name: s(contact.first_name), last_name: s(contact.last_name), email_address: s(contact.email, contact.email_address),
@@ -88,9 +99,27 @@ export function toHookShape(q, { withLines = false } = {}) {
     form: { title: s(q.template?.name, q.template?.title, q.template_name, q.form?.title) },
     revision: q.revision ?? q.revision_number ?? null,
     parent_quote_id: s(q.parent_quote_id, q.parent_id),
-    created_at: s(q.created_at), published_at: s(q.published_at), updated_at: s(q.updated_at, q.modified_at),
-    draftRevision: q.draft === true && q.primary === false,
+    created_at: dateOf(q, ['created_at', 'createdAt', 'date_created', 'created_date', 'created_on', 'created'], /creat/i),
+    published_at: dateOf(q, ['published_at', 'publishedAt', 'published_date', 'first_published_at', 'sent_at'], /publish/i),
+    updated_at: dateOf(q, ['updated_at', 'updatedAt', 'modified_at', 'date_modified', 'last_modified_at', 'updated'], /updat|modif/i),
+    draftRevision: (q.draft === true || q.is_draft === true) && (q.primary === false || q.is_primary === false),
   };
   if (withLines) shaped.line_items = linesOf(q);
   return shaped;
+}
+
+// One quote as the list gives it and as fetched on its own, values shortened, for checking field names.
+export async function sample(env) {
+  const short = (v, d = 0) => {
+    if (v == null || typeof v !== 'object') return typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v;
+    if (Array.isArray(v)) return d > 1 ? `[${v.length} items]` : v.slice(0, 2).map((x) => short(x, d + 1));
+    return d > 2 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, 40).map(([k, x]) => [k, short(x, d + 1)]));
+  };
+  const list = await sp(env, '/quotes?page_size=1&sort=-updated_at');
+  const { rows, next } = page(list);
+  const out = { listTop: Object.keys(list || {}), nextCursor: next ? 'yes' : 'no', listQuote: short(rows[0] || null) };
+  const id = rows[0] && (rows[0].id ?? rows[0].public_id ?? rows[0].quote_id);
+  if (id) { const one = await sp(env, `/quotes/${encodeURIComponent(id)}`); out.quote = short(one?.data || one); }
+  out.readAs = rows[0] ? toHookShape(rows[0]) : null;
+  return out;
 }

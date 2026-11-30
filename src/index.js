@@ -990,6 +990,10 @@ async function route(request, env, url, user) {
     if (method === 'POST' && sub === 'hide') return json(await QS.hide(env, user, body));
     if (method === 'POST' && sub === 'add') return json(await QS.add(env, user, body));
     if (method === 'POST' && sub === 'check') return json(await QS.checkQuoter(env, user));
+    if (method === 'POST' && sub === 'sample') {
+      if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);
+      return json(await (await import('./scalepad.js')).sample(env));
+    }
     if (method === 'POST' && sub === 'pull') {
       if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);
       return json({ ...(await QS.pullFromQuoter(env, { force: true })), status: await QS.pullStatus(env) });
@@ -1075,7 +1079,7 @@ async function route(request, env, url, user) {
       if (method === 'GET' && sub === 'settings') {
         if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
         const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;
-        return json({ settings: await Qr.settings(env), configured: Qr.configured(env), templates, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
+        return json({ settings: await Qr.settings(env), configured: Qr.configured(env), via: Qr.viaScalePad(env) ? 'scalepad' : 'quoter', templates, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
           items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
           labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
           itemLinks: await Quotes.itemLinks(env) });
