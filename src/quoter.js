@@ -651,14 +651,20 @@ async function spMakeContact(env, c, country, budget) {
   const body = (address) => ({ billing_email: c.email, billing_first_name: c.firstName, billing_last_name: c.lastName || '-', billing_organization: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(),
     ...(c.phone ? { billing_work_phone: c.phone } : {}), ...(c.mobile ? { billing_mobile_phone: c.mobile } : {}), ...(c.title ? { title: c.title } : {}), billing_address: address });
   try { return await call(env, '/contacts', { method: 'POST', budget, body: body(spAddress(c, country)) }); }
-  // If Quoter won't take the address as given, the contact is made with its country only, and the address added in Quoter.
-  catch (err) { if (/address/i.test(err.message)) return call(env, '/contacts', { method: 'POST', budget, body: body({ country_code: spAddress(c, country).country_code }) }); throw err; }
+  catch (err) {
+    if (err.upstream !== 404 && !/address/i.test(err.message)) throw err;
+    // "Record not found" making a contact: tried again with only what Quoter requires (no job title or phones, the country only).
+    const lean = { billing_email: c.email, billing_first_name: c.firstName, billing_last_name: c.lastName || '-', billing_organization: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(), billing_address: { country_code: spAddress(c, country).country_code } };
+    if (err.upstream === 404) return call(env, '/contacts', { method: 'POST', budget, body: lean });
+    // If Quoter won't take the address as given, the contact is made with its country only, and the address added in Quoter.
+    return call(env, '/contacts', { method: 'POST', budget, body: body({ country_code: spAddress(c, country).country_code }) });
+  }
 }
 
 // Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found (or
 // made) from its email and organisation, the quote can carry its own number (the Jira key), and it's
 // put in the name of whoever made it, if they're a Quoter user.
-export async function createQuote(env, { contact: c, templateId, name, currency, letter = null, number = null, country = 'uk', owner = null }, budget) {
+export async function createQuote(env, { contact: c, templateId, templateName = '', name, currency, letter = null, number = null, country = 'uk', owner = null }, budget) {
   if (viaScalePad(env)) {
     // The contact goes by email and organisation name, as the Contract builder's always have: Quoter matches it to
     // the contact it has, or makes it. Nothing is looked up first.
@@ -666,7 +672,7 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
     const make = async ({ withOwner = true, fullAddress = true } = {}) => {
       const client = { client_name: c.organization || `${c.firstName} ${c.lastName || ''}`.trim() };
       return call(env, '/quotes', { method: 'POST', budget, body: {
-        template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number ? { custom_number: String(number).slice(0, 250) } : {}),
+        template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number && opts.withNumber ? { custom_number: String(number).slice(0, 250) } : {}),
         contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '-', ...client },
         billing_address: fullAddress ? spAddress(c, country) : { country_code: spAddress(c, country).country_code },
         ...(withOwner && owner ? { owner: { email: owner } } : {}),
@@ -674,7 +680,7 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
       } });
     };
     let made = null;
-    const opts = { withOwner: true, fullAddress: true, letterLevel: 0, useClientId: true };
+    const opts = { withOwner: true, fullAddress: true, letterLevel: 0, withNumber: true };
     const tried = [];
     for (let attempt = 0; attempt < 10 && !made; attempt++) {
       try { made = await make(opts); } catch (err) {
@@ -692,15 +698,20 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
           if (made2) found = made2?.data || made2;
           continue;
         }
-        if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; continue; }
-        if (err.upstream === 404) throw Object.assign(new Error(`Quoter couldn't find something the quote needs (tried with the contact made afresh, and with no owner). Check the template "${String(templateId)}" still exists and the contact ${c.email} is right. ScalePad said: ${[...new Set(tried)].join(' | ')}`.slice(0, 600)), { status: 400 });
+        // Then each other thing the quote carries that Quoter might look up: the owner, the quote number, the address.
+        if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; tried.push('then without the owner'); continue; }
+        if (err.upstream === 404 && opts.withNumber && number) { opts.withNumber = false; tried.push(`then without the quote number ${number}`); continue; }
+        if (err.upstream === 404 && opts.fullAddress) { opts.fullAddress = false; tried.push('then with the country only for the address'); continue; }
+        if (err.upstream === 404) throw Object.assign(new Error(`Quoter still says "Record not found" with the contact made afresh, no owner, no quote number and no address, so it's most likely the template (${templateName || 'id'} ${String(templateId)}): check it's live in Quoter, not archived. Tried: ${[...new Set(tried)].join(' | ')}`.slice(0, 700)), { status: 400 });
         throw err;
       }
     }
     const q = made?.data || made;
-    const letterNote = opts.letterLevel ? ['', 'The cover letter went without its pictures, as ScalePad turned them away.', 'The cover letter went without its pictures or formatting, as ScalePad turned them away.',
+    const leftOff = [!opts.withOwner && owner ? 'without you as its owner' : '', !opts.withNumber && number ? `without the quote number ${number}` : '', !opts.fullAddress ? 'with only the country for the address' : ''].filter(Boolean);
+    const letterNote0 = opts.letterLevel ? ['', 'The cover letter went without its pictures, as ScalePad turned them away.', 'The cover letter went without its pictures or formatting, as ScalePad turned them away.',
       'The cover letter went as plain text, as ScalePad turned the formatting away.', 'The cover letter didn\'t go, as ScalePad turned it away: add it in Quoter.'][opts.letterLevel] : null;
-    return { id: String(q.id ?? q.public_id), number: q.custom_number || q.quote_number || number || null, letterNote };
+    const letterNote = [letterNote0, leftOff.length ? `Quoter only took the quote ${leftOff.join(', ')} (it said "Record not found" otherwise): add ${leftOff.length > 1 ? 'those' : 'that'} in Quoter.` : ''].filter(Boolean).join(' ') || null;
+    return { id: String(q.id ?? q.public_id), number: (opts.withNumber ? q.custom_number : null) || q.quote_number || (opts.withNumber ? number : null) || null, letterNote };
   }
   const cid = await contactId(env, c, budget);
   const made = await call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: templateId, name, currency_abbr: currency, ...(letter ? { cover_letter: letter } : {}) } });
@@ -779,7 +790,7 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
       // Through ScalePad the Business Case is the quote's content block, not its cover page, so it goes on once the quote's made.
-      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
+      const made = await createQuote(env, { contact: c, templateId: tpl.id, templateName: tpl.title, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [],
         caseToDo: viaScalePad(env) && Boolean(letter), template: templateTitle };
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });

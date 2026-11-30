@@ -629,7 +629,7 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
       const imageUrl = settings.tiersImage || (d.country === 'uk' && origin ? `${origin}${TIERS_IMAGE_PATH}` : '');
       const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
         city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
-        templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
+        templateId: tpl.id, templateName: tpl.title, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
         // Through ScalePad the template's cover page is kept, and the configuration goes on as a content block next.
         letter: Q.viaScalePad(env) ? null : P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
       job.quoterId = String(made.id);
