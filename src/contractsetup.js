@@ -565,8 +565,8 @@ export async function sendToQuoter(env, viewer, { id }) {
   const prices = (await loadSettings(env))[d.country].prices;
   const p = P.price(spec, prices);
   const title = `${spec.tier} Maintenance Contract`;
-  const tpl = (await Q.templates(env)).find((t) => t.title.toLowerCase() === title.toLowerCase());
-  if (!tpl) throw bad(`There's no Quoter template called "${title}".`);
+  const tpl = Q.findTemplate(await Q.templates(env), title, d.country);
+  if (!tpl) throw bad(`There's no Quoter template called "${d.country === 'sa' ? 'Africa' : 'UK'} ${title}" (or "${title}").`);
   // Quoter's own items, for each line's category and code.
   const names = [...new Set(p.lines.map((l) => l.item))];
   const { results: items } = await env.DB.prepare(`SELECT id, name, category, code FROM quoter_items WHERE lower(name) IN (${names.map(() => '?').join(',')})`).bind(...names.map((n) => n.toLowerCase())).all();

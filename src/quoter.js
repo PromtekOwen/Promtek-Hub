@@ -296,6 +296,21 @@ export async function templates(env) {
   return out;
 }
 
+// A template by name, allowing for the country Quoter's template names start with ("UK Gold Maintenance
+// Contract", "Africa Gold Maintenance Contract").
+const PREFIX = { uk: ['uk', 'united kingdom', 'gb'], sa: ['africa', 'sa', 'south africa', 'za', 'rsa'] };
+export function findTemplate(list, title, country = 'uk') {
+  const norm = (x) => String(x || '').toLowerCase().replace(/[\s\-–:|]+/g, ' ').trim();
+  const want = norm(title);
+  const exact = list.find((t) => norm(t.title) === want);
+  if (exact) return exact;
+  const mine = PREFIX[country === 'sa' ? 'sa' : 'uk'], other = PREFIX[country === 'sa' ? 'uk' : 'sa'];
+  const ending = list.filter((t) => norm(t.title).endsWith(` ${want}`));
+  return ending.find((t) => mine.some((p) => norm(t.title) === `${p} ${want}`))
+    || ending.find((t) => !other.some((p) => norm(t.title).startsWith(`${p} `)))
+    || null;
+}
+
 // ---------- the item list ----------
 
 const num = (v) => { const n = Number(String(v ?? '').replace(/[£R,\s]/g, '')); return Number.isFinite(n) && String(v ?? '').trim() !== '' ? n : null; };
@@ -607,7 +622,7 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
     if (!pending) {
       const c = quote.contact ? JSON.parse(quote.contact) : null;
       if (!c?.email || !c?.firstName) throw refuse('Add the customer contact\'s first name and email first.');
-      const tpl = (await templates(env)).find((t) => t.title.toLowerCase() === String(templateTitle || '').toLowerCase());
+      const tpl = findTemplate(await templates(env), templateTitle, country);
       if (!tpl) throw refuse(`There's no Quoter template called "${templateTitle}". Check the templates in the quote settings.`);
       // New items for Quoter's item list go there first (pound prices only: the API takes one price).
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
