@@ -96,6 +96,45 @@ export function mustSee(viewer) {
   if (!canTile(viewer, 'performance')) throw refuse('Performance isn\'t open to you.', 403);
 }
 
+// ---------- who can see each team's people (pay included) ----------
+// Each department can name who sees its People: names, pay, Velocity and each person's own page.
+// Nobody named means everyone with Performance can, as before. Hub admins always can. Everyone with
+// Performance still sees every department's figures.
+const PEOPLE_ACCESS = 'perf_people_access';
+export async function peopleAccess(env) {
+  let saved = {};
+  try { saved = JSON.parse((await getState(env, PEOPLE_ACCESS)) || '{}'); } catch { saved = {}; }
+  return Object.fromEntries(DEPT_IDS.map((id) => [id, Array.isArray(saved[id]) ? saved[id].map(String) : []]));
+}
+export const canSeePeople = (viewer, access, dept) => Boolean(viewer.isAdmin) || !(access[dept] || []).length || (access[dept] || []).includes(viewer.accountId);
+const hiddenFor = (viewer, access) => DEPT_IDS.filter((d) => !canSeePeople(viewer, access, d));
+function mustSeePeople(viewer, access, ...depts) {
+  if (depts.filter(Boolean).some((d) => !canSeePeople(viewer, access, d))) throw refuse('You can\'t see the people in that team.', 403);
+}
+
+// Hub admins can set it, and so can anyone who already sees every team's people.
+export async function savePeopleAccess(env, viewer, body) {
+  mustSee(viewer);
+  const before = await peopleAccess(env);
+  if (!viewer.isAdmin && hiddenFor(viewer, before).length) throw refuse('Only hub admins, or someone who can see every team\'s people, can change this.', 403);
+  const config = await loadAccessConfig(env);
+  const allowed = new Set(Array.isArray(config.tileAdmins?.performance) ? config.tileAdmins.performance : []);
+  const { results } = await env.DB.prepare("SELECT account_id, name FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%'").all();
+  const names = new Map(results.map((e) => [e.account_id, e.name]));
+  const next = { ...before };
+  for (const d of DEPT_IDS) {
+    if (!body.departments || !(d in body.departments)) continue;
+    next[d] = [...new Set((Array.isArray(body.departments[d]) ? body.departments[d] : []).map(String))].filter((id) => names.has(id) && (allowed.has(id) || id === viewer.accountId));
+  }
+  // Nobody shuts themselves out of a team by accident.
+  if (!viewer.isAdmin) for (const d of DEPT_IDS) if (next[d].length && !next[d].includes(viewer.accountId)) next[d].push(viewer.accountId);
+  await setState(env, PEOPLE_ACCESS, JSON.stringify(next));
+  const say = (ids) => (ids.length ? ids.map((id) => names.get(id) || id).join(', ') : 'Everyone with Performance');
+  const changes = DEPT_IDS.filter((d) => before[d].join() !== next[d].join()).map((d) => ({ label: `${DEPARTMENTS.find((x) => x.id === d).name} people`, before: say(before[d]), after: say(next[d]) }));
+  if (changes.length) await Audit.record(env, viewer, { area: 'Performance', action: 'Who can see people changed', subjectType: 'access', subjectId: 'performance-people', label: TILES.performance.name, changes });
+  return { ok: true, departments: next };
+}
+
 // ---------- settings ----------
 
 function merge(base, over) {
@@ -321,7 +360,8 @@ function price(m, fundCash) {
     d.pricePerUnit = d.costPerUnit == null ? null : d.costPerUnit / (1 - ds.margin);
     d.costPerSiteDay = d.costPerHour == null ? null : d.costPerHour * s.siteDayHours;
     d.pricePerSiteDay = d.costPerSiteDay == null ? null : d.costPerSiteDay / (1 - ds.siteMargin);
-    d.costPerToken = d.costPerUnit == null ? null : (d.costPerUnit * s.tokenHours) / s.unitHours;
+    // Tokens are never sold on Projecting jobs, so Projecting has no token price.
+    d.costPerToken = d.costPerUnit == null || d.id === 'projecting' ? null : (d.costPerUnit * s.tokenHours) / s.unitHours;
     d.pricePerToken = d.costPerToken == null ? null : d.costPerToken / (1 - ds.margin);
     d.plannedUnits = d.capacity.units * ds.plannedUtilisation;
     d.requiredPrice = ds.revenueTarget ? div(ds.revenueTarget, d.plannedUnits) : null;
@@ -506,9 +546,11 @@ async function accuracy(env, country, regions, since) {
 }
 
 async function orderSizes(env, country, since) {
-  const { results } = await env.DB.prepare('SELECT upfront, division_jira FROM wip_orders WHERE region = ? AND created >= ? AND upfront > 0 AND gone = 0').bind(country, since).all().catch(() => ({ results: [] }));
+  const { results } = await env.DB.prepare('SELECT upfront, division_jira, token_qty FROM wip_orders WHERE region = ? AND created >= ? AND upfront > 0 AND gone = 0').bind(country, since).all().catch(() => ({ results: [] }));
   const avg = (list) => (list.length ? sum(list.map((r) => r.upfront)) / list.length : null);
-  return { all: avg(results), service: avg(results.filter((r) => r.division_jira === 'ServiceTeam')), projecting: avg(results.filter((r) => r.division_jira !== 'ServiceTeam')), count: results.length };
+  // An order with tokens on it is Service's, never Projecting's.
+  const isService = (r) => r.division_jira === 'ServiceTeam' || Number(r.token_qty) > 0;
+  return { all: avg(results), service: avg(results.filter(isService)), projecting: avg(results.filter((r) => !isService(r))), count: results.length };
 }
 
 // ---------- quoted against logged ----------
@@ -796,18 +838,21 @@ export async function overview(env, viewer, { country, months, live = false } = 
     profitPerHead: revenueKnown && m.people.some((p) => p.counted) ? ((revenueAll - (labourAll + sum(m.departments.map((d) => d.overheads + d.directCosts))) * share) / span * 12) / m.people.filter((p) => p.counted).length : null,
     revenuePerHead: revenueKnown && m.people.some((p) => p.counted) ? (revenueAll / span * 12) / m.people.filter((p) => p.counted).length : null };
 
+  const access = await peopleAccess(env);
+  const hidden = new Set(hiddenFor(viewer, access));
+  const deptOfP = new Map(m.people.map((p) => [p.account_id, p.department]));
   return {
     country, countryName: COUNTRIES[country].name, symbol: COUNTRIES[country].symbol, months: span, periodMonths, live: Boolean(live), today: m.today,
-    settings: s, kpiInfo: KPIS, overall,
-    departments: m.departments.map((d) => ({ ...d })),
-    fund: { ...f, people: f.people.slice(0, 200) },
+    settings: s, kpiInfo: KPIS, overall, hiddenPeople: [...hidden],
+    departments: m.departments.map((d) => ({ ...d, ...(hidden.has(d.id) ? { avgCost: null } : {}) })),
+    fund: { ...f, people: f.people.filter((r) => !hidden.has(r.department)).slice(0, 200) },
     revenueSource: rev.manual.length ? 'invoices+manual' : 'invoices',
     missing: m.people.filter((p) => p.included && !p.counted).length,
-    personMonths: Object.fromEntries(personMonths),
+    personMonths: Object.fromEntries([...personMonths].filter(([id]) => !hidden.has(deptOfP.get(id)))),
     overtime: ot.forDept(null),
-    personOvertime: Object.fromEntries(ot.people),
+    personOvertime: Object.fromEntries([...ot.people].filter(([id]) => !hidden.has(deptOfP.get(id)))),
     // Enough about each person to break the figures down by who they come from. No pay.
-    peopleBrief: Object.fromEntries(m.people.filter((p) => p.included).map((p) => [p.account_id, { name: p.name, department: p.department, counted: p.counted,
+    peopleBrief: Object.fromEntries(m.people.filter((p) => p.included && !hidden.has(p.department)).map((p) => [p.account_id, { name: p.name, department: p.department, counted: p.counted,
       billableHours: p.billableHours, units: p.capacity.units, velocity: p.velocity, devPlanned: p.prof_dev_h || 0, devUsed: p.devUsedH || 0 }])),
   };
 }
@@ -887,10 +932,14 @@ export async function people(env, viewer, { country } = {}) {
   const f = await fund(env, m);
   price(m, f.cashForPrice);
   const { results: others } = await env.DB.prepare('SELECT account_id, country FROM perf_people').all();
+  const access = await peopleAccess(env);
+  const hidden = new Set(hiddenFor(viewer, access));
   return {
     country, symbol: COUNTRIES[country].symbol, settings: m.settings, departments: DEPARTMENTS, expenseCategories: EXPENSE_CATEGORIES,
-    people: m.people.map((p) => ({ ...p, emp: undefined, velocityHistory: p.velocityHistory.slice(-12) })),
-    deptPrices: Object.fromEntries(m.departments.map((d) => [d.id, { costPerUnit: d.costPerUnit ?? null, pricePerUnit: d.pricePerUnit ?? null, avgCost: d.avgCost }])),
+    // The people of a team the viewer can't see aren't sent at all.
+    people: m.people.filter((p) => !hidden.has(p.department)).map((p) => ({ ...p, emp: undefined, velocityHistory: p.velocityHistory.slice(-12) })),
+    hidden: [...hidden],
+    deptPrices: Object.fromEntries(m.departments.map((d) => [d.id, { costPerUnit: d.costPerUnit ?? null, pricePerUnit: d.pricePerUnit ?? null, avgCost: hidden.has(d.id) ? null : d.avgCost }])),
     elsewhere: others.filter((o) => o.country && o.country !== country).length,
   };
 }
@@ -900,6 +949,7 @@ export async function personDetail(env, viewer, { id, country } = {}) {
   const m = await model(env, countryArg(country));
   const p = m.people.find((x) => x.account_id === id);
   if (!p) throw refuse('That person isn\'t in this country\'s figures.', 404);
+  mustSeePeople(viewer, await peopleAccess(env), p.department);
   const from = `${shiftMonth(thisMonth(), -11)}-01`;
   const regions = await projectRegionsMap(env);
   const logs = (await loggedTime(env, from, m.today)).filter((r) => r.account_id === id);
@@ -929,6 +979,8 @@ export async function savePerson(env, viewer, body) {
   const before = await env.DB.prepare('SELECT * FROM perf_people WHERE account_id = ?').bind(id).first();
   const emp = id.startsWith('ext-') ? (before ? { account_id: id, name: before.name } : null) : await env.DB.prepare('SELECT * FROM employees WHERE account_id = ?').bind(id).first();
   if (!emp) throw refuse('That person isn\'t in the hub.', 404);
+  // Their team now and the one they're moving to must both be open to whoever changes them.
+  mustSeePeople(viewer, await peopleAccess(env), before?.department || guessDepartment(emp), DEPT_IDS.includes(body.department) ? body.department : null);
   const row = {
     country: body.country in COUNTRIES ? body.country : before?.country || countryOf(emp),
     department: DEPT_IDS.includes(body.department) ? body.department : before?.department || guessDepartment(emp),
@@ -968,6 +1020,7 @@ export async function addPerson(env, viewer, body) {
   if (!name) throw refuse('Give them a name.');
   const country = countryArg(body.country);
   const department = DEPT_IDS.includes(body.department) ? body.department : 'projecting';
+  mustSeePeople(viewer, await peopleAccess(env), department);
   const id = `ext-${crypto.randomUUID().slice(0, 12)}`;
   await env.DB.prepare('INSERT INTO perf_people (account_id, name, country, department, role, included, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
     .bind(id, name, country, department, String(body.role || '').slice(0, 80), nowIso(), viewer.email || null).run();
@@ -981,6 +1034,7 @@ export async function removePerson(env, viewer, body) {
   if (!id.startsWith('ext-')) throw refuse('Only people added here can be removed. People in the hub can be left out with Count in the figures.');
   const row = await env.DB.prepare('SELECT * FROM perf_people WHERE account_id = ?').bind(id).first();
   if (!row) return { ok: true };
+  mustSeePeople(viewer, await peopleAccess(env), row.department);
   await env.DB.batch([env.DB.prepare('DELETE FROM perf_people WHERE account_id = ?').bind(id), env.DB.prepare('DELETE FROM perf_velocity WHERE account_id = ?').bind(id)]);
   await Audit.record(env, viewer, { area: 'Performance', action: 'Person removed', subjectType: 'person', subjectId: id, label: row.name, changes: [] });
   await recordVelocities(env, row.country || 'uk');
@@ -1075,6 +1129,12 @@ export async function settingsView(env, viewer, { country } = {}) {
     rewards: REWARDS.filter((r) => r[5] === 'money').map(([id, name]) => ({ id, name })),
     expenses, revenue,
     access: { people: named.map((id) => ({ id, name: emps.find((e) => e.account_id === id)?.name || id })), everyone: emps.map((e) => ({ id: e.account_id, name: e.name })) },
+    peopleAccess: await (async () => {
+      const pa = await peopleAccess(env);
+      const nameOf = (id) => emps.find((e) => e.account_id === id)?.name || id;
+      return { canChange: Boolean(viewer.isAdmin) || !hiddenFor(viewer, pa).length,
+        departments: Object.fromEntries(DEPT_IDS.map((d) => [d, pa[d].map((id) => ({ id, name: nameOf(id) }))])) };
+    })(),
   };
 }
 

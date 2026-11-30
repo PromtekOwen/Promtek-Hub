@@ -276,7 +276,8 @@ export function computeOrder(order, items) {
     token_qty: tokens.length ? round4(sum(tokens, () => true)) : null,
     token_only: tokenOnly ? 1 : 0,
     token_paid: tokenPaid ? 1 : 0,
-    division_jira: divisionFromJira(order, items),
+    // Tokens are never on a Projecting job: an order with tokens on it is Service's.
+    division_jira: tokens.length ? 'ServiceTeam' : divisionFromJira(order, items),
   };
   // Each category is complete once every sub-task under it is; the order moves on once every
   // category is complete. Paid? is marked Paid once every invoice is paid (or its tokens are),
@@ -767,7 +768,9 @@ function rowFor(o, over, seed, last, month) {
   const tokenText = /token/i.test(seed?.upfront_text || '');
   const isToken = Boolean(o.token_only) || (tokenText && o.invoiced === 0 && !o.paid);
   const value = isToken ? null : (over?.upfront ?? seed?.upfront ?? o.upfront ?? null);
-  const division = over?.division || seed?.division || o.division_jira || (value === null ? 'ServiceTeam' : value < 10000 ? 'ServiceTeam' : 'ProjectsTeam');
+  let division = over?.division || seed?.division || o.division_jira || (value === null ? 'ServiceTeam' : value < 10000 ? 'ServiceTeam' : 'ProjectsTeam');
+  // Tokens are never on a Projecting job: one with tokens on it counts as Service, whatever it was set as.
+  if ((isToken || tokenText || Number(o.token_qty) > 0) && /project/i.test(division)) division = 'ServiceTeam';
   const accepted = seed?.accepted || o.created;
   const isNew = monthOf(accepted) === month;
   const lastProgress = last ? last.progress : isNew ? 0 : null;

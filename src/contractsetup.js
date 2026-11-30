@@ -628,6 +628,7 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
         templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
         letter: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
       job.quoterId = String(made.id);
+      if (made.letterNote) job.notes.push(made.letterNote);
       job.stage = Q.viaScalePad(env) ? 'descriptions' : 'lines';
       if (!Q.viaScalePad(env)) job.legacy = true;
       await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
@@ -663,7 +664,7 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
           if (!job.legacy && job.sections) {
             const batch = list.slice(job.sent[part], job.sent[part] + 25);
             const body = { line_items: batch.map((l) => Object.fromEntries(Object.entries({
-              name: String(l.name).slice(0, 100), description: l.description || undefined, category: l.category, quantity_decimal: String(l.quantity), unit_price_decimal: String(Number(l.unit_price || 0).toFixed(2)),
+              name: String(l.name).slice(0, 100), description: (job.descLevel ? Q.plainer(l.description, job.descLevel) : l.description) || undefined, category: l.category, quantity_decimal: String(l.quantity), unit_price_decimal: String(Number(l.unit_price || 0).toFixed(2)),
               taxable: l.taxable !== 0,
             }).filter(([k, v]) => v !== undefined && !job.drop.includes(k)))) };
             try {
@@ -671,6 +672,13 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
               job.sent[part] += batch.length;
             } catch (err) {
               if (err.outOfCalls) throw err;
+              // Turned away outright: the descriptions go plainer (no pictures, then no formatting, then none) and the lines again.
+              if (err.upstream === 403 && batch.some((l) => l.description) && (job.descLevel || 0) < 4) {
+                job.descLevel = (job.descLevel || 0) + 1;
+                if (job.descLevel === 1) job.notes.push('ScalePad turned the item descriptions away as they were, so they went plainer.');
+                await save();
+                continue;
+              }
               // A field Quoter won't take is left off and the lines sent again; anything else, they go the older way.
               const bad2 = fieldsIn(err.message).filter((f) => DROPPABLE.includes(f) && !job.drop.includes(f));
               if (bad2.length && job.drop.length < DROPPABLE.length) job.drop.push(...bad2);
@@ -678,7 +686,15 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
             }
           } else {
             const l = list[job.sent[part]];
-            await Q.call(env, '/line_items', { method: 'POST', budget, body: { ...Q.lineBody(qid, l), ...(l.description ? { description: l.description } : {}) } });
+            const desc = job.descLevel ? Q.plainer(l.description, job.descLevel) : l.description;
+            try { await Q.call(env, '/line_items', { method: 'POST', budget, body: { ...Q.lineBody(qid, l), ...(desc ? { description: desc } : {}) } }); }
+            catch (err) {
+              if (err.upstream !== 403 || !desc || (job.descLevel || 0) >= 4) throw err;
+              job.descLevel = (job.descLevel || 0) + 1;
+              if (job.descLevel === 1) job.notes.push('ScalePad turned the item descriptions away as they were, so they went plainer.');
+              await save();
+              continue;
+            }
             job.sent[part] += 1;
           }
           await save();

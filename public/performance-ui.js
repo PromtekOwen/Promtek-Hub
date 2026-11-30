@@ -231,7 +231,7 @@ function overviewHtml() {
       <p class="muted small" style="margin-top:0">Cost includes each department's share of Sales, Operations${f.inPrice && f.basis !== 'none' ? ' and the rewards fund' : ''}. Price is cost plus the department's margin.</p>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>Cost per Unit</th><th>Price per Unit</th><th>Price per site day</th><th>Price per token</th><th>Units a year</th><th>Units a month</th><th>Break-even Units</th></tr></thead>
       <tbody>${sell.map((x) => `<tr><td><button class="linklike" data-pf-tab="${x.id}">${esc(x.name)}</button></td><td>${money(x.costPerUnit, 2)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td>
-        <td>${money(x.pricePerSiteDay, 2)}</td><td>${money(x.pricePerToken, 2)}</td><td>${num(x.capacity.units, 0)}</td><td>${num(x.capacity.units / 12, 1)}</td><td>${num(x.breakEvenUnits, 0)}</td></tr>`).join('')}</tbody></table></div></div>
+        <td>${money(x.pricePerSiteDay, 2)}</td><td>${x.id === 'projecting' ? '<span class="muted">—</span>' : money(x.pricePerToken, 2)}</td><td>${num(x.capacity.units, 0)}</td><td>${num(x.capacity.units / 12, 1)}</td><td>${num(x.breakEvenUnits, 0)}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="card"><h2 style="margin-top:0">Costs a year</h2>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>People</th><th>Staff cost</th><th>Overheads</th><th>Direct costs</th><th>Share of Sales and Operations</th><th>Rewards fund</th><th>Full cost</th></tr></thead>
       <tbody>${d.departments.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.counted}${x.missing ? ` <span class="muted small">(+${x.missing} without salary)</span>` : ''}</td><td>${money(x.headcountCost)}</td><td>${money(x.overheads)}</td><td>${money(x.directCosts)}</td>
@@ -302,7 +302,7 @@ function deptHtml(x) {
     const ot = overtimeStat(fg.overtime);
     return `${head}<div class="card"><h2 style="margin-top:0">Figures</h2><div class="pf-stats">${stat('Staff cost a year', money(x.headcountCost))}${stat('Expenses a year', money(x.overheads + x.directCosts))}${extra}${ot}${devStat(x.development, x.id)}</div>
       <p class="muted small">${esc(x.name)} doesn't sell time itself, so its cost is carried by Projecting, Service and Condor in proportion to their billable hours.</p></div>
-      ${peopleTable(peopleHere, true)}`;
+      ${peopleHidden(x.id) ? '' : peopleTable(peopleHere, true)}`;
   }
   const expectedMonth = (x.capacity.units * x.settings.plannedUtilisation) / 12;
   return `${head}
@@ -342,7 +342,7 @@ function deptHtml(x) {
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th></th><th>Cost</th><th>Margin</th><th>Price</th></tr></thead><tbody>
         <tr><td>Per Unit</td><td>${money(x.costPerUnit, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td></tr>
         <tr><td>Per site day</td><td>${money(x.costPerSiteDay, 2)}</td><td>${pct(x.settings.siteMargin)}</td><td><b>${money(x.pricePerSiteDay, 2)}</b></td></tr>
-        <tr><td>Per token</td><td>${money(x.costPerToken, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerToken, 2)}</b></td></tr>
+        ${x.id === 'projecting' ? '' : `<tr><td>Per token</td><td>${money(x.costPerToken, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerToken, 2)}</b></td></tr>`}
         <tr><td>Per hour (average)</td><td>${money(x.costPerHour, 2)}</td><td></td><td></td></tr>
       </tbody></table></div>
       <p class="muted small">Full cost ${money(x.fullCost)} a year: staff ${money(x.headcountCost)}, overheads ${money(x.overheads)}, Sales and Operations ${money(x.sharedShare)}${x.fundShare ? `, rewards fund ${money(x.fundShare)} (${money(x.fundPerUnit, 2)} per Unit)` : ''}. Direct costs of ${money(x.directCosts)} are left out of the Unit price, as hardware and licences are quoted on their own.
@@ -350,7 +350,7 @@ function deptHtml(x) {
       Break-even is ${num(x.breakEvenUnits, 0)} Units a year.</p>
     </div>
     ${quotedCard(x)}
-    ${peopleTable(peopleHere, false)}`;
+    ${peopleHidden(x.id) ? '' : peopleTable(peopleHere, false)}`;
 }
 
 // Units quoted against Units logged on finished work, and how much of the overrun was unpaid overtime.
@@ -373,6 +373,9 @@ function quotedCard(x) {
 }
 const jira = (key) => (H.me()?.jiraBaseUrl ? `<a href="${esc(H.me().jiraBaseUrl)}/browse/${esc(key)}" target="_blank" rel="noopener">${esc(key)}</a>` : esc(key));
 
+// A team whose people (and pay) this viewer isn't allowed to see.
+const peopleHidden = (dept) => (S.data?.hiddenPeople || S.people?.hidden || []).includes(dept);
+
 function peopleTable(list, overhead) {
   if (!S.people) return '';
   if (!list.length) return '<div class="card"><p class="muted" style="margin:0">Nobody in this department yet. Move people here from People.</p></div>';
@@ -387,7 +390,8 @@ function peopleHtml() {
   const list = P.people.filter((p) => !S.deptFilter || p.department === S.deptFilter);
   return `<div class="card">
       <div class="pf-row"><h2 style="margin:0">People in ${esc(COUNTRY_NAMES[S.country])}</h2>
-        <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
+        <label class="pf-period">Department <select data-pf-dept><option value="">All</option>${DEPTS.filter((k) => !peopleHidden(k)).map((k) => `<option value="${k}"${S.deptFilter === k ? ' selected' : ''}>${DEPT_NAMES[k]}</option>`).join('')}</select></label></div>
+      ${(P.hidden || []).length ? `<p class="muted small">${esc(P.hidden.map((k) => DEPT_NAMES[k]).join(', '))} ${P.hidden.length === 1 ? 'isn\'t' : 'aren\'t'} shown here: their people are only open to the people named in the Access settings.</p>` : ''}
       <p class="muted small">Velocity is each person's cost against their department's average. Choose someone to change their pay, time split or department.</p>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Name</th><th>Department</th><th>Cost a year</th><th>Velocity</th><th>Billable hours</th><th>Units a year</th><th>Units a month</th><th>Site days</th><th>Tokens</th><th>Overtime balance</th></tr></thead>
       <tbody>${list.map((p) => `<tr class="${p.counted ? '' : 'pf-off'}"><td><button class="linklike" data-pf-person="${esc(p.account_id)}">${esc(p.name)}</button><small class="muted" style="display:block">${esc([p.role, p.external ? 'Not in the hub' : '', p.counted ? '' : p.included ? 'No salary yet' : 'Not counted'].filter(Boolean).join(' · '))}</small></td>
@@ -396,7 +400,7 @@ function peopleHtml() {
         <td>${p.paidOvertime ? '<span class="muted small">Paid</span>' : S.data?.personOvertime?.[p.account_id] ? hrs(S.data.personOvertime[p.account_id].balance) : ''}</td></tr>`).join('')}</tbody></table></div>
       ${S.data?.overtime ? `<p class="muted small">Overtime balances are as they stood at the end of ${esc(sunday(S.data.overtime.asAt))}, the same balance each person sees on their time logs, and move on once a week.</p>` : ''}
       <form class="pf-inline" data-pf-add-person style="margin-top:1rem"><input name="name" placeholder="Someone who isn't in the hub" maxlength="120" aria-label="Name" required><input name="role" placeholder="Job title" maxlength="80" aria-label="Job title">
-        <select name="department" aria-label="Department">${DEPTS.map((k) => `<option value="${k}">${DEPT_NAMES[k]}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
+        <select name="department" aria-label="Department">${DEPTS.filter((k) => !peopleHidden(k)).map((k) => `<option value="${k}">${DEPT_NAMES[k]}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
       <p class="muted small">For people with no hub account, such as outsourced engineers. They count in costs and capacity, but have no time logged.</p>
       ${P.elsewhere ? `<p class="muted small">${P.elsewhere} ${P.elsewhere === 1 ? 'person has' : 'people have'} been moved to ${S.country === 'uk' ? 'Africa' : 'the UK'} and ${P.elsewhere === 1 ? 'is' : 'are'} listed there.</p>` : ''}
     </div>`;
@@ -633,7 +637,26 @@ function setAccess() {
       <p class="muted small" style="margin-top:0">Only the people listed here, and hub admins. Everyone listed can see and change everyone's figures, including pay, and can add or remove others.</p>
       ${a.people.length ? `<ul class="pf-list">${a.people.map((p) => `<li class="pf-row"><span>${esc(p.name)}</span><button class="btn danger" type="button" data-pf-access-remove="${esc(p.id)}">Remove</button></li>`).join('')}</ul>` : '<p class="muted">Nobody yet besides hub admins.</p>'}
       <form class="pf-inline" data-pf-access-add style="margin-top:1rem"><select name="person" aria-label="Person to add"><option value="">Choose someone…</option>${a.everyone.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>
-    </div>`;
+    </div>
+    ${peopleAccessHtml()}`;
+}
+
+// Who sees each team's people: names, pay, Velocity and each person's own page.
+function peopleAccessHtml() {
+  const pa = S.set.peopleAccess;
+  if (!pa) return '';
+  const pool = S.set.access.people;
+  const rows = DEPTS.map((k) => {
+    const list = pa.departments[k] || [];
+    const have = new Set(list.map((p) => p.id));
+    return `<div class="pf-team-access"><h3 style="margin:.8rem 0 .3rem">${esc(DEPT_NAMES[k])}</h3>
+      ${list.length ? `<ul class="pf-list">${list.map((p) => `<li class="pf-row"><span>${esc(p.name)}</span>${pa.canChange ? `<button class="btn danger" type="button" data-pf-people-remove="${k}|${esc(p.id)}">Remove</button>` : ''}</li>`).join('')}</ul>`
+        : '<p class="muted small" style="margin:0">Everyone with Performance</p>'}
+      ${pa.canChange ? `<form class="pf-inline" data-pf-people-add="${k}" style="margin-top:.4rem"><select name="person" aria-label="Person who can see ${esc(DEPT_NAMES[k])} people"><option value="">Choose someone…</option>${pool.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>` : ''}</div>`;
+  }).join('');
+  return `<div class="card"><h2 style="margin-top:0">Who can see each team's people</h2>
+      <p class="muted small" style="margin-top:0">Everyone with Performance sees every team's figures. A team's People (names, pay, Velocity and each person's own page) are open only to those named here, and hub admins; with nobody named, everyone with Performance can see them.${pa.canChange ? '' : ' Only hub admins, or someone who can see every team\'s people, can change this.'}</p>
+      ${rows}</div>`;
 }
 
 // ---------- events ----------
@@ -671,6 +694,12 @@ function onClick(e) {
   if (t.hasAttribute('data-pf-xp-now')) { act(() => post('xp-now'), 'Worked out again for this week'); return; }
   if (t.dataset.pfExpenseRemove) { act(() => post('expense-remove', { id: t.dataset.pfExpenseRemove }), 'Removed'); return; }
   if (t.dataset.pfRevenueRemove) { act(() => post('revenue-remove', { id: t.dataset.pfRevenueRemove }), 'Removed'); return; }
+  if (t.dataset.pfPeopleRemove) {
+    const [k, id] = t.dataset.pfPeopleRemove.split('|');
+    const ids = (S.set.peopleAccess.departments[k] || []).map((p) => p.id).filter((x) => x !== id);
+    act(() => post('people-access', { departments: { [k]: ids } }), 'Changed');
+    return;
+  }
   if (t.dataset.pfAccessRemove) {
     const people = S.set.access.people.map((p) => p.id).filter((id) => id !== t.dataset.pfAccessRemove);
     act(() => post('access', { people }), 'Access changed');
@@ -747,6 +776,13 @@ function onSubmit(e) {
   if (form.hasAttribute('data-pf-add-person')) {
     e.preventDefault();
     act(async () => { const r = await post('person-add', { name: val(form, 'name'), role: val(form, 'role'), department: val(form, 'department'), country: S.country }); S.personId = r.id; }, 'Added');
+    return;
+  }
+  if (form.dataset.pfPeopleAdd) {
+    e.preventDefault();
+    const k = form.dataset.pfPeopleAdd, id = val(form, 'person');
+    if (!id) return;
+    act(() => post('people-access', { departments: { [k]: [...(S.set.peopleAccess.departments[k] || []).map((p) => p.id), id] } }), 'Changed');
     return;
   }
   if (form.hasAttribute('data-pf-access-add')) {

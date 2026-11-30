@@ -1302,7 +1302,7 @@ async function route(request, env, url, user) {
     }
     if (method === 'POST') {
       const post = { person: P.savePerson, settings: P.saveSettings, expense: P.saveExpense, 'expense-remove': P.removeExpense,
-        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess, 'person-add': P.addPerson, 'person-remove': P.removePerson, refresh: (e, u) => P.refreshNow(e, u),
+        revenue: P.saveRevenue, 'revenue-remove': P.removeRevenue, access: P.saveAccess, 'people-access': P.savePeopleAccess, 'person-add': P.addPerson, 'person-remove': P.removePerson, refresh: (e, u) => P.refreshNow(e, u),
         xp: P.saveXpSettings, 'xp-now': async (e, u) => { P.mustSee(u); if (!u.isAdmin) throw Object.assign(new Error('Admins only.'), { status: 403 }); return P.freezeXpFactors(e, { force: true }); } };
       if (post[sub]) return json(await post[sub](env, user, await request.json().catch(() => ({}))));
     }

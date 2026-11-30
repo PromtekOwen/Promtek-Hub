@@ -25,7 +25,15 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
     });
     if (r.status === 429) { await sleep(1500); continue; }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(`ScalePad said: ${errorText(data) || `error ${r.status}`}`), { status: r.status >= 500 ? 502 : 400, upstream: r.status });
+    if (!r.ok) {
+      // A refusal says what was refused, so a key without the right permissions is plain to see.
+      const what = `${method} ${path.split('?')[0]}`;
+      const said = errorText(data);
+      const msg = r.status === 401 ? `ScalePad didn't accept the API key (${what}). Check SCALEPAD_API_KEY is the current key.`
+        : r.status === 403 ? `ScalePad refused ${what}: the API key isn't allowed to do that${said ? ` (${said})` : ''}. Its permissions need write access to Quoter quotes, contacts, line items and items.`
+        : `ScalePad said: ${said || `error ${r.status}`} (${what})`;
+      throw Object.assign(new Error(msg), { status: r.status >= 500 ? 502 : 400, upstream: r.status });
+    }
     return data;
   }
   throw Object.assign(new Error('ScalePad is busy. Try again in a minute.'), { status: 503 });

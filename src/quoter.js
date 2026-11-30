@@ -552,6 +552,20 @@ export async function contactId(env, c, budget) {
   return String(made.id);
 }
 
+// Rich text made plainer, a step at a time, for when ScalePad turns a request away (a 403 with no reason,
+// as its firewall gives for some HTML): 1 without pictures, 2 without inline styles as well, 3 only
+// headings, paragraphs, lists and bold, 4 nothing.
+export function plainer(html, level) {
+  let h = String(html || '');
+  if (level >= 1) h = h.replace(/<p>\s*<img[^>]*>\s*<\/p>/gi, '').replace(/<img[^>]*>/gi, '');
+  if (level >= 2) h = h.replace(/\s(style|class|width|height|alt)="[^"]*"/gi, '');
+  if (level >= 3) h = h.replace(/<(table|thead|tbody)[^>]*>|<\/(table|thead|tbody)>/gi, '').replace(/<tr[^>]*>/gi, '<p>').replace(/<\/tr>/gi, '</p>')
+    .replace(/<t[hd][^>]*>/gi, '').replace(/<\/t[hd]>/gi, ' | ').replace(/ \| <\/p>/g, '</p>')
+    .replace(/<(?!\/?(p|h2|h3|ul|ol|li|strong|b|br)\b)[^>]+>/gi, '');
+  return level >= 4 ? '' : h;
+}
+const refusedOutright = (err) => err?.upstream === 403;
+
 // ScalePad's address shape, from the contact's lines.
 const spAddress = (c, country) => ({ country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
   ...(c.address2 ? { address_line_2: String(c.address2).slice(0, 200) } : {}), ...(c.city ? { city: String(c.city).slice(0, 100) } : {}), ...(c.postcode ? { postal_code: String(c.postcode).slice(0, 20) } : {}) });
@@ -586,14 +600,16 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
         contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '-', ...client },
         billing_address: fullAddress ? spAddress(c, country) : { country_code: spAddress(c, country).country_code },
         ...(withOwner && owner ? { owner: { email: owner } } : {}),
-        ...(letter ? { cover_page: { content: letter } } : {}),
+        ...(letter && plainer(letter, opts.letterLevel) ? { cover_page: { content: plainer(letter, opts.letterLevel) } } : {}),
       } });
     };
     let made = null;
-    const opts = { withOwner: true, fullAddress: true };
-    for (let attempt = 0; attempt < 4 && !made; attempt++) {
+    const opts = { withOwner: true, fullAddress: true, letterLevel: 0 };
+    for (let attempt = 0; attempt < 9 && !made; attempt++) {
       try { made = await make(opts); } catch (err) {
         const m = String(err.message);
+        // Turned away outright: the cover letter is sent plainer and plainer, then not at all.
+        if (refusedOutright(err) && letter && opts.letterLevel < 4) { opts.letterLevel += 1; continue; }
         if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
         if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
         if (!found && /contact|client/i.test(m)) { found = await spMakeContact(env, c, country, budget); found = found?.data || found; continue; }
@@ -601,7 +617,9 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
       }
     }
     const q = made?.data || made;
-    return { id: String(q.id ?? q.public_id), number: q.custom_number || q.quote_number || number || null };
+    const letterNote = opts.letterLevel ? ['', 'The cover letter went without its pictures, as ScalePad turned them away.', 'The cover letter went without its pictures or formatting, as ScalePad turned them away.',
+      'The cover letter went as plain text, as ScalePad turned the formatting away.', 'The cover letter didn\'t go, as ScalePad turned it away: add it in Quoter.'][opts.letterLevel] : null;
+    return { id: String(q.id ?? q.public_id), number: q.custom_number || q.quote_number || number || null, letterNote };
   }
   const cid = await contactId(env, c, budget);
   const made = await call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: templateId, name, currency_abbr: currency, ...(letter ? { cover_letter: letter } : {}) } });
@@ -651,7 +669,7 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
       const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
-      pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0 };
+      pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [] };
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
     }
     while (pending.newItems.length) {
@@ -675,7 +693,20 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       await save({ quoter_pending: JSON.stringify(pending) });
     }
     while (pending.done < pending.lines.length) {
-      await call(env, '/line_items', { method: 'POST', budget, body: pending.lines[pending.done] });
+      const body = pending.lines[pending.done];
+      try { await call(env, '/line_items', { method: 'POST', budget, body }); }
+      catch (err) {
+        // Turned away outright: the description is sent plainer, and the line goes on without it at worst.
+        if (!refusedOutright(err) || !body.description) throw err;
+        let sent = false;
+        for (let level = 1; level <= 4 && !sent; level++) {
+          const d = plainer(body.description, level);
+          try { await call(env, '/line_items', { method: 'POST', budget, body: { ...body, ...(d ? { description: d } : { description: undefined }) } }); sent = true; }
+          catch (e2) { if (!refusedOutright(e2)) throw e2; }
+        }
+        if (!sent) throw err;
+        (pending.notes ||= []).push(`${body.name}: its description was made plainer, as ScalePad turned it away.`);
+      }
       pending.done += 1;
       if (pending.done % 5 === 0) await save({ quoter_pending: JSON.stringify(pending) });
     }
@@ -690,8 +721,8 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
         await save({ quoter_pending: JSON.stringify(pending) });
       }
     }
-    await save({ quoter_pending: null, quoter_built_at: new Date().toISOString(), quoter_built_by: viewer.email || null, quoter_error: null });
-    return { done: true, quoterId: pending.quoterId, number: pending.number };
+    await save({ quoter_pending: null, quoter_built_at: new Date().toISOString(), quoter_built_by: viewer.email || null, quoter_error: pending.notes?.length ? pending.notes.join(' ').slice(0, 500) : null });
+    return { done: true, quoterId: pending.quoterId, number: pending.number, notes: pending.notes || [] };
   } catch (err) {
     if (err.outOfCalls && pending) {
       await save({ quoter_pending: JSON.stringify(pending) });
