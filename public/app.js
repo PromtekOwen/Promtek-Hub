@@ -2584,7 +2584,7 @@ async function quoterCsvChange(event) {
     try {
       const currency = view.querySelector('[data-qh-country]')?.value || 'GBP';
       const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text(), currency }) });
-      out.textContent = `${currency === 'ZAR' ? 'South Africa' : 'UK'}: ${r.added} added, ${r.updated} already here.`;
+      out.textContent = `${currency === 'ZAR' ? 'South Africa' : 'UK'}: ${r.added} added, ${r.updated} already here${r.beforeTracking ? `, ${r.beforeTracking} left out as created before 17 June 2025` : ''}.`;
       if (quoteStatusMod) quoteStatusMod.forget();
     } catch (err) { out.textContent = err.message; }
     el.value = '';

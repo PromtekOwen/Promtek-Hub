@@ -60,7 +60,7 @@ export function linesOf(q) {
   const walk = (x) => {
     if (!x || typeof x !== 'object') return;
     if (Array.isArray(x)) { x.forEach(walk); return; }
-    if ((x.name || x.title) && (x.quantity != null || x.qty != null)) out.push({ name: s(x.name, x.title), quantity: n(x.quantity ?? x.qty) ?? 0, options: x.options });
+    if ((x.name || x.title) && (x.quantity != null || x.qty != null || x.quantity_decimal !== undefined)) out.push({ name: s(x.name, x.title), quantity: n(x.quantity_decimal ?? x.quantity ?? x.qty) ?? 0, options: x.options });
     for (const k of ['sections', 'line_items', 'lineItems', 'items', 'children', 'bundle_items']) if (x[k]) walk(x[k]);
   };
   walk(q.sections || q.line_items || []);
@@ -98,67 +98,60 @@ export function toHookShape(q, { withLines = false } = {}) {
     name: s(q.name, q.title),
     status: st.status,
     stage: st.stage,
-    won_date: dateOf(q, ['won_at', 'won_date', 'accepted_at', 'ordered_at', 'wonAt'], /^won|accepted_?(at|date|on)$/i),
+    won_date: dateOf(q, ['won_at', 'record_won_at', 'won_date', 'accepted_at', 'ordered_at', 'wonAt'], /^won|accepted_?(at|date|on)$/i),
     expiry_date: dateOf(q, ['expired_at', 'expiry_date', 'expires_at', 'expiredAt'], /expir/i),
     total: { upfront: n(q.one_time_total_decimal ?? q.one_time_discounted_subtotal_decimal ?? q.one_time_subtotal_decimal ?? totals.upfront ?? totals.one_time ?? totals.total_upfront ?? q.total_upfront ?? totals.grand_total),
       recurring: n(q.monthly_total_decimal ?? q.monthly_discounted_subtotal_decimal ?? totals.recurring ?? totals.monthly ?? q.total_recurring) },
     currency: { code: s(q.currency_iso, q.currency?.code, q.currency_code, typeof q.currency === 'string' ? q.currency : null) },
     person: { first_name: s(contact.first_name, q.billing_first_name), last_name: s(contact.last_name, q.billing_last_name), email_address: s(contact.email, contact.email_address, q.billing_email, q.billing_email_address),
       organization: s(q.client?.name, q.billing_organization, q.client_name, contact.organization, contact.client_name, contact.client?.name) },
-    quote_owner: { full_name: s(owner.full_name, owner.name, [owner.first_name, owner.last_name].filter(Boolean).join(' '), q.owner_name, q.user_name, q.sales_rep_name), email: s(owner.email, q.owner_email) },
+    quote_owner: { full_name: s([q.owner_first_name, q.owner_last_name].filter(Boolean).join(' '), owner.full_name, owner.name, [owner.first_name, owner.last_name].filter(Boolean).join(' '), q.owner_name), email: s(owner.email, q.owner_email) },
     form: { title: s(q.template?.name, q.template?.title, q.template_name, q.form?.title) },
     revision: q.revision ?? q.revision_number ?? null,
     parent_quote_id: s(q.parent_quote_id, q.parent_id),
-    created_at: dateOf(q, ['created_at', 'createdAt', 'date_created', 'created_date', 'created_on', 'created'], /creat/i),
+    created_at: dateOf(q, ['record_created_at', 'created_at', 'createdAt', 'date_created', 'created_date', 'created_on', 'created'], /creat/i),
     published_at: dateOf(q, ['published_at', 'publishedAt', 'published_date', 'first_published_at', 'sent_at'], /publish/i),
-    updated_at: dateOf(q, ['updated_at', 'updatedAt', 'modified_at', 'date_modified', 'last_modified_at', 'updated'], /updat|modif/i),
+    updated_at: dateOf(q, ['record_updated_at', 'updated_at', 'updatedAt', 'modified_at', 'date_modified', 'last_modified_at', 'updated'], /updat|modif/i),
     draftRevision: (q.draft === true || q.is_draft === true) && (q.primary === false || q.is_primary === false),
   };
   if (withLines) shaped.line_items = linesOf(q);
   return shaped;
 }
 
-// One quote as the list gives it and as fetched on its own, values shortened, for checking field names.
-// Each step is shown even if a later one fails; the single-quote fetch is tried with each likely ID.
+// One quote as the list gives it, and one made since June 2025 as fetched on its own, values shortened.
 export async function sample(env) {
   const short = (v, d = 0) => {
     if (v == null || typeof v !== 'object') return typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v;
-    if (Array.isArray(v)) return d > 1 ? `[${v.length} items]` : v.slice(0, 2).map((x) => short(x, d + 1));
-    return d > 2 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, d === 0 ? 300 : 40).map(([k, x]) => [k, short(x, d + 1)]));
+    if (Array.isArray(v)) return d > 2 ? `[${v.length} items]` : v.slice(0, 3).map((x) => short(x, d + 1));
+    return d > 3 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, d === 0 ? 300 : 60).map(([k, x]) => [k, short(x, d + 1)]));
   };
   const out = {};
-  let row = null;
+  let rows = [];
   try {
-    const list = await sp(env, '/quotes?page_size=1&sort=-updated_at');
-    const { rows, next, total } = page(list);
-    row = rows[0] || null;
-    out.list = { topLevelKeys: Object.keys(list || {}), nextPage: next ? 'yes' : 'no', total, quote: short(row) };
-    out.readAs = row ? toHookShape(row) : null;
+    const list = await sp(env, '/quotes?page_size=25&sort=-updated_at');
+    const pg = page(list);
+    rows = pg.rows;
+    out.list = { topLevelKeys: Object.keys(list || {}), nextPage: pg.next ? 'yes' : 'no', total: pg.total, quote: short(rows[0] || null) };
+    out.readAs = rows[0] ? toHookShape(rows[0]) : null;
   } catch (err) { out.listError = err.message; return out; }
-  if (!row) return out;
-  out.singleQuote = [];
-  for (const k of ['id', 'public_id', 'quote_id', 'uuid', 'revision_id', 'primary_revision_id', 'quote_number']) {
-    const id = row[k];
-    if (id == null || typeof id === 'object') continue;
-    try {
-      const one = await sp(env, `/quotes/${encodeURIComponent(id)}`);
-      out.singleQuote.push({ by: k, id, ok: true, quote: short(one?.data || one) });
-      break;
-    } catch (err) { out.singleQuote.push({ by: k, id, ok: false, error: err.message }); }
-  }
-  // Its lines another way: the line items list, filtered to the quote.
-  out.lineItems = [];
-  for (const path of [`/line-items?filter[quote_id]=${encodeURIComponent(row.id)}&page_size=3`, `/quotes/${encodeURIComponent(row.id)}/line-items?page_size=3`, `/quotes/${encodeURIComponent(row.id)}/sections`]) {
-    try { const r = await sp(env, path); out.lineItems.push({ path, ok: true, result: short(r) }); break; }
-    catch (err) { out.lineItems.push({ path, ok: false, error: err.message }); }
-  }
+  const recent = rows.find((r) => String(r.record_created_at || r.created_at || '') >= FETCHABLE_FROM);
+  if (!recent) { out.singleQuote = 'None of the 25 most recently changed quotes was made since 17 June 2025, the earliest ScalePad will fetch one at a time.'; return out; }
+  try {
+    const one = await sp(env, `/quotes/${encodeURIComponent(recent.id)}`);
+    const q = one?.data || one;
+    out.singleQuote = { id: recent.id, number: recent.custom_number || recent.number, lines: linesOf(q).slice(0, 12), templateId: q.template_id, acceptanceFields: q.custom_fields?.quote_acceptance || null };
+  } catch (err) { out.singleQuote = { id: recent.id, error: err.message }; }
   return out;
 }
 
-// A quote's lines: from the quote itself, or else the line items list filtered to it.
-export async function quoteLines(env, id, budget) {
-  try { const one = await sp(env, `/quotes/${encodeURIComponent(id)}`, { budget }); return linesOf(one?.data || one); }
-  catch (err) { if (err.upstream !== 404) throw err; }
-  const r = await sp(env, `/line-items?filter[quote_id]=${encodeURIComponent(id)}&page_size=100`, { budget });
-  return page(r).rows.map((l) => ({ name: s(l.name, l.title), quantity: n(l.quantity ?? l.qty) ?? 0, options: l.options }));
+// Quotes made before this date can't be fetched one at a time (ScalePad answers not found), so their
+// lines only come from the webhook when they change.
+export const FETCHABLE_FROM = '2025-06-17';
+
+// A quote fetched on its own: its lines (for the invoicing milestones), template and the PO given at acceptance.
+export async function quoteDetail(env, id, budget) {
+  const one = await sp(env, `/quotes/${encodeURIComponent(id)}`, { budget });
+  const q = one?.data || one;
+  const po = (q.custom_fields?.quote_acceptance || []).find((f) => /p\.?o\b|purchase/i.test(f.label || ''))?.value || null;
+  return { lines: linesOf(q), templateId: q.template_id || null, po, stage: q.stage || null };
 }

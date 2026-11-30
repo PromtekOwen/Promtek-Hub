@@ -12,6 +12,17 @@ import { stageOf } from './scalepad.js';
 import { getState, setState } from './sync.js';
 
 export const WON = ['accepted', 'ordered', 'won', 'fulfilled'];
+// Quote status tracks quotes created from this day: the earliest ScalePad gives in full (lines and all).
+export const TRACK_FROM = '2025-06-17';
+const beforeTracking = (d) => Boolean(d) && String(d).slice(0, 10) < TRACK_FROM;
+
+// Takes out every quote created before tracking starts, with its history.
+export async function dropBeforeTracking(env) {
+  const old = "COALESCE(created_at, published_at) < ?";
+  await env.DB.prepare(`DELETE FROM quoter_quote_log WHERE quote_row IN (SELECT id FROM quoter_quotes WHERE ${old})`).bind(TRACK_FROM).run();
+  const r = await env.DB.prepare(`DELETE FROM quoter_quotes WHERE ${old}`).bind(TRACK_FROM).run();
+  return r.meta?.changes ?? 0;
+}
 // The teams quotes are for. Condor quotes count as Projecting.
 export const TEAMS = { projecting: 'Projecting', service: 'Service' };
 const SERVICE_KINDS = ['Maintenance and calibration contracts', 'Service tokens', 'Spares and hardware', 'Site visits and service'];
@@ -147,6 +158,11 @@ export async function saveFromQuoter(env, q) {
   const publishedAt = clean(q.published_at) || (v.status && v.status !== 'draft' ? updatedAt : null);
   const ms = milestonesOf(q.line_items, v.one_time);
   let row = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE quoter_id = ?').bind(v.quoter_id).first();
+  // Created before tracking starts: not kept (and taken out if it was).
+  if (beforeTracking(q.created_at) || (row && beforeTracking(row.created_at) && !q.created_at)) {
+    if (row) { await env.DB.prepare('DELETE FROM quoter_quote_log WHERE quote_row = ?').bind(row.id).run(); await env.DB.prepare('DELETE FROM quoter_quotes WHERE id = ?').bind(row.id).run(); }
+    return { created: false, changed: [], skipped: 'before tracking' };
+  }
   if (!row && v.number) {
     // One number (the Jira key) can cover several quotes, so the one with the same name and total is
     // taken, then the same name, then the only one with that number.
@@ -259,7 +275,7 @@ export async function annotate(env, rows, today = new Date().toISOString().slice
 export async function list(env, viewer) {
   mustSee(viewer);
   const manage = canManage(viewer);
-  const { results } = await env.DB.prepare(`SELECT * FROM quoter_quotes ${manage ? '' : 'WHERE hidden = 0'} ORDER BY COALESCE(published_at, created_at) DESC, id DESC`).all();
+  const { results } = await env.DB.prepare(`SELECT * FROM quoter_quotes WHERE COALESCE(created_at, published_at, '9999') >= ? ${manage ? '' : 'AND hidden = 0'} ORDER BY COALESCE(published_at, created_at) DESC, id DESC`).bind(TRACK_FROM).all();
   await annotate(env, results);
   // Quotes built or started in the hub, to link through to.
   const { results: hub } = await env.DB.prepare('SELECT id, quote_key, quoter_id FROM quotes WHERE quote_key IS NOT NULL OR quoter_id IS NOT NULL').all().catch(() => ({ results: [] }));
@@ -353,7 +369,7 @@ export async function hide(env, viewer, input) {
 // ---------- reading every quote from ScalePad ----------
 
 const PULL_EVERY = 10 * 60 * 1000;
-const MAP_VERSION = 2;
+const MAP_VERSION = 5;
 const PULL_CALLS = 25;
 const DETAILS_PER_RUN = 12;
 
@@ -369,7 +385,10 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   if (!SP.connected(env)) return { skipped: 'not connected' };
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
   // When how ScalePad's fields are read changes, every quote is read again so all of them are put right.
-  if (st.mapVersion !== MAP_VERSION) { st.full = { cursor: null, started: new Date().toISOString(), read: 0 }; st.mapVersion = MAP_VERSION; }
+  if (st.mapVersion !== MAP_VERSION) {
+    st.full = { cursor: null, started: new Date().toISOString(), read: 0 }; st.mapVersion = MAP_VERSION; delete st.linesBlockedUntil; st.linesError = null;
+    st.dropped = await dropBeforeTracking(env).catch(() => 0);
+  }
   if (check && !st.full) st.full = { cursor: null, started: new Date().toISOString(), read: 0 };
   if (!force && !st.full && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
   const budget = { left: calls };
@@ -412,22 +431,30 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   }
   // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first
   // (once a check has finished, so it isn't slowed down).
-  if (!st.full) try {
-    const { results } = await env.DB.prepare(`SELECT id, quoter_id FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft'
-      AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(DETAILS_PER_RUN).all();
+  if (!st.full && !(st.linesBlockedUntil && Date.now() < Date.parse(st.linesBlockedUntil))) try {
+    const { results } = await env.DB.prepare(`SELECT id, quoter_id, one_time FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft' AND created_at >= ?
+      AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(SP.FETCHABLE_FROM, DETAILS_PER_RUN).all();
+    // Templates by id, to name each quote's template (and so guess its team).
+    let tpls = st.templates && Date.now() - Date.parse(st.templates.at) < 86_400_000 ? st.templates.map : null;
+    if (!tpls && results.length) {
+      try { tpls = Object.fromEntries((await (await import('./quoter.js')).templates(env)).map((t) => [t.id, t.title])); st.templates = { at: new Date().toISOString(), map: tpls }; }
+      catch { tpls = {}; }
+    }
     for (const r of results) {
       if (budget.left <= 0) break;
-      let lines;
-      try { lines = await SP.quoteLines(env, r.quoter_id, budget); }
+      let detail;
+      try { detail = await SP.quoteDetail(env, r.quoter_id, budget); }
       catch (err) {
         if (err.outOfCalls) throw err;
+        if (err.upstream === 403) { st.linesError = String(err.message).slice(0, 200); st.linesBlockedUntil = new Date(Date.now() + 24 * 3600 * 1000).toISOString(); break; }
         // ScalePad won't give this quote's lines: noted, so it isn't asked again until the quote changes.
         await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
         st.linesError = String(err.message).slice(0, 200);
         continue;
       }
-      const ms = milestonesOf(lines, (await env.DB.prepare('SELECT one_time FROM quoter_quotes WHERE id = ?').bind(r.id).first())?.one_time ?? null);
-      await saveExtras(env, r.id, {}, ms);
+      const ms = milestonesOf(detail.lines, r.one_time ?? null);
+      await saveExtras(env, r.id, { template: tpls?.[detail.templateId] || null }, ms);
+      st.linesError = null;
       await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
       out.details++;
     }
@@ -574,7 +601,7 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
   if (c.number < 0 || c.status < 0) throw new Error('That doesn\'t look like the quote status sheet: it needs "Custom Quote Number" and "Quoter Status" columns.');
   const get = (r, i) => (i >= 0 ? String(r[i] ?? '').trim() : '');
   const monthOf = (s) => { const d = sheetDate(s); return d ? d.slice(0, 7) : /^\d{4}-\d{2}$/.test(s) ? s : null; };
-  let added = 0, updated = 0, skipped = 0;
+  let added = 0, updated = 0, skipped = 0, skippedOld = 0;
   const now = new Date().toISOString();
   // Everything already here, looked up once. One number (the Jira key) can cover several quotes, so a
   // quote is its number, customer, name, date and total; the same again in the file is the next one.
@@ -596,6 +623,7 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
       won_date: sheetDate(get(r, c.won)), one_time: num(get(r, c.oneTime)), monthly: num(get(r, c.monthly)), expected_month: monthOf(get(r, c.month)), milestones: clean(get(r, c.milestones)),
       milestone1: sheetDate(get(r, c.m1)), milestone2: sheetDate(get(r, c.m2)), milestone3: sheetDate(get(r, c.m3)), lost_feedback: clean(get(r, c.lost)), comments: clean(get(r, c.comments)),
     };
+    if (beforeTracking(v.created)) { skippedOld++; continue; }
     const k = keyOf(number, v.customer, v.name, v.created, v.one_time);
     const nth = seen.get(k) || 0; seen.set(k, nth + 1);
     const h = (have.get(k) || [])[nth];
@@ -618,6 +646,6 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
     }
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
-  return { added, updated, skipped };
+  return { added, updated, skipped, beforeTracking: skippedOld };
 }
 
