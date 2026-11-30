@@ -647,15 +647,6 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
 const spAddress = (c, country) => ({ country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
   ...(c.address2 ? { address_line_2: String(c.address2).slice(0, 200) } : {}), ...(c.city ? { city: String(c.city).slice(0, 100) } : {}), ...(c.postcode ? { postal_code: String(c.postcode).slice(0, 20) } : {}) });
 
-// The customer's contact in Quoter, by email (and organisation, where one email is on several).
-async function spFindContact(env, c, budget) {
-  const SP = await import('./scalepad.js');
-  const email = String(c.email).trim().toLowerCase();
-  const r = await call(env, `/contacts?filter[billing_email]=${encodeURIComponent(`eq:${email}`)}&page_size=10`, { budget }).catch(() => null);
-  const rows = SP.page(r).rows.filter((x) => String(x.billing_email || x.email || '').toLowerCase() === email);
-  const org = String(c.organization || '').trim().toLowerCase();
-  return rows.find((x) => String(x.billing_organization || x.client?.name || '').trim().toLowerCase() === org) || rows[0] || null;
-}
 async function spMakeContact(env, c, country, budget) {
   const body = (address) => ({ billing_email: c.email, billing_first_name: c.firstName, billing_last_name: c.lastName || '-', billing_organization: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(),
     ...(c.phone ? { billing_work_phone: c.phone } : {}), ...(c.mobile ? { billing_mobile_phone: c.mobile } : {}), ...(c.title ? { title: c.title } : {}), billing_address: address });
@@ -669,9 +660,11 @@ async function spMakeContact(env, c, country, budget) {
 // put in the name of whoever made it, if they're a Quoter user.
 export async function createQuote(env, { contact: c, templateId, name, currency, letter = null, number = null, country = 'uk', owner = null }, budget) {
   if (viaScalePad(env)) {
-    let found = await spFindContact(env, c, budget);
+    // The contact goes by email and organisation name, as the Contract builder's always have: Quoter matches it to
+    // the contact it has, or makes it. Nothing is looked up first.
+    let found = null;
     const make = async ({ withOwner = true, fullAddress = true } = {}) => {
-      const client = found?.client?.id ? { client_id: String(found.client.id) } : { client_name: c.organization || found?.billing_organization || `${c.firstName} ${c.lastName || ''}`.trim() };
+      const client = { client_name: c.organization || `${c.firstName} ${c.lastName || ''}`.trim() };
       return call(env, '/quotes', { method: 'POST', budget, body: {
         template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number ? { custom_number: String(number).slice(0, 250) } : {}),
         contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '-', ...client },
@@ -681,17 +674,26 @@ export async function createQuote(env, { contact: c, templateId, name, currency,
       } });
     };
     let made = null;
-    const opts = { withOwner: true, fullAddress: true, letterLevel: 0 };
-    for (let attempt = 0; attempt < 9 && !made; attempt++) {
+    const opts = { withOwner: true, fullAddress: true, letterLevel: 0, useClientId: true };
+    const tried = [];
+    for (let attempt = 0; attempt < 10 && !made; attempt++) {
       try { made = await make(opts); } catch (err) {
         const m = String(err.message);
         // Turned away outright: the cover letter is sent plainer and plainer, then not at all.
         if (refusedOutright(err) && letter && opts.letterLevel < 4) { opts.letterLevel += 1; continue; }
         if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
         if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
-        // The contact has to be in Quoter already: a refusal for that (or a bare "Record not found") makes it, then tries again.
-        if (!found && !opts.madeContact && (/contact|client/i.test(m) || err.upstream === 404)) { opts.madeContact = true; found = await spMakeContact(env, c, country, budget); found = found?.data || found; continue; }
+        // "Record not found" doesn't say which record, so each likely one is tried in turn: the contact's client by
+        // name rather than id, the contact made afresh (it has to be in Quoter already), then the quote without an owner.
+        tried.push(m.replace(/^ScalePad said: /, '').slice(0, 80));
+        if (!opts.madeContact && (/contact|client/i.test(m) || err.upstream === 404)) {
+          opts.madeContact = true;
+          const made2 = await spMakeContact(env, c, country, budget).catch((e2) => { if (e2.outOfCalls) throw e2; tried.push(`making the contact: ${String(e2.message).slice(0, 80)}`); return null; });
+          if (made2) found = made2?.data || made2;
+          continue;
+        }
         if (err.upstream === 404 && opts.withOwner && owner) { opts.withOwner = false; continue; }
+        if (err.upstream === 404) throw Object.assign(new Error(`Quoter couldn't find something the quote needs (tried with the contact made afresh, and with no owner). Check the template "${String(templateId)}" still exists and the contact ${c.email} is right. ScalePad said: ${[...new Set(tried)].join(' | ')}`.slice(0, 600)), { status: 400 });
         throw err;
       }
     }

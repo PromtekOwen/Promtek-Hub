@@ -911,7 +911,7 @@ export async function hourly(env) {
 
 // ---------- The customer contact, items and building in Quoter ----------
 
-// Contacts known for the customer: the Customers tile's, the prospect's, and those used on earlier quotes.
+// Contacts known for the customer: the Customers tile's, those used on earlier quotes (the hub's and Quoter's), and the prospect's.
 async function knownContacts(env, q) {
   const out = [];
   const split = (name) => { const parts = String(name || '').trim().split(/\s+/); return { firstName: parts.shift() || '', lastName: parts.join(' ') }; };
@@ -921,6 +921,16 @@ async function knownContacts(env, q) {
     for (const c of results) out.push({ ...split(c.name), email: c.email, phone: c.phone || '', title: c.job_title || '', organization: q.customer || '', from: c.is_primary ? 'Primary contact' : 'Customers tile' });
     const { results: past } = await env.DB.prepare("SELECT contact FROM quotes WHERE project_key = ? AND contact IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 10").bind(q.project_key, q.id).all().catch(() => ({ results: [] }));
     for (const r of past) { const c = parse(r.contact, null); if (c?.email) out.push({ ...c, from: 'An earlier quote' }); }
+  }
+  // The people the customer's quotes have gone to in Quoter, with their details as Quoter has them.
+  if (q.customer) {
+    const fromQuoter = await (await import('./quotercontacts.js')).forCustomer(env, q.customer);
+    // A contact already listed from the hub gets Quoter's fuller details (phone, address) where the hub had none.
+    for (const c of fromQuoter) {
+      const same = out.find((x) => String(x.email).toLowerCase() === c.email);
+      if (same) for (const k of Object.keys(c)) { if (k !== 'from' && !same[k] && c[k]) same[k] = c[k]; }
+      else out.push(c);
+    }
   }
   const p = await env.DB.prepare('SELECT * FROM prospects WHERE quote_id = ? OR held_quote_id = ? LIMIT 1').bind(q.id, q.id).first().catch(() => null);
   if (p?.contact_email) out.push({ ...split(p.contact_name), email: p.contact_email, phone: p.contact_phone || '', title: p.contact_title || '', organization: p.name || q.customer || '', address: p.billing_address || p.site_address || '', from: 'Prospect' });

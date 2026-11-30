@@ -86,6 +86,7 @@ export const FEATURES = [
   f('quotes', 'quoteteams', 'Quote status: each quote\'s team, Check Quoter to put every quote since June 2025 right and add any missing, the share invoiced on order acknowledgement, and Monday reminders to leads for quotes with no expected month', '2026-11-28'),
   f('quotes', 'quoterstatuses', 'Quote status: every quote read from Quoter through the ScalePad API, with Quoter\'s own statuses (Draft, Published, Sent, Won, Lost, Expired)', '2026-11-28'),
   f('general', 'quicktasks', 'Quick tasks on the home screen, shown when there is something to do: invoice milestones with no Target End and quotes with no expected month, filled in from there', '2026-11-28'),
+  f('quotes', 'quotercontacts', 'Quote builder: choose from the contacts the customer\'s earlier quotes went to in Quoter, and their details fill in', '2026-11-28'),
   f('quotes', 'spbuild', 'Build Quote and the Contract builder\'s Make it in Quoter now make the quote through the ScalePad API, in the name of whoever made it', '2026-11-28'),
   f('quotes', 'quotereport', 'Quote status: Export Report gives an Excel workbook with the quote list, customer conversion, upcoming pipeline dashboard, change log and insights', '2026-11-28'),
   f('quotes', 'quoteperiods', 'Quote status: look at the last month, 3, 6 or 12 months, or the financial year, as well as calendar years', '2026-11-28'),

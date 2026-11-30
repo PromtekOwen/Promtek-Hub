@@ -7456,7 +7456,8 @@ function qContactHtml() {
   const f = (k, label, type = 'text', wide = false) => `<label${wide ? ' class="wide"' : ''}>${label}<input type="${type}" data-ql-contact="${k}" value="${esc(c[k] || (k === 'organization' ? q.customer || '' : ''))}"${editable ? '' : ' disabled'}></label>`;
   const known = quoteData.contacts || [];
   return `<div class="card"><h2 style="margin-top:0">Customer contact</h2>
-    ${editable && known.length ? `<label>Someone we know<select data-ql-known><option value="">Choose to fill in their details</option>${known.map((k, i) => `<option value="${i}">${esc(`${k.firstName} ${k.lastName}`.trim())}, ${esc(k.email)} (${esc(k.from)})</option>`).join('')}</select></label>` : ''}
+    ${editable && known.length ? `<label>Contacts used before<select data-ql-known><option value="">Choose someone to fill in their details, or enter someone new below</option>${known.map((k, i) => `<option value="${i}">${esc(`${k.firstName} ${k.lastName}`.trim() || k.email)}, ${esc(k.email)}${k.organization && k.organization !== q.customer ? ` at ${esc(k.organization)}` : ''} (${esc(k.from)})</option>`).join('')}</select></label>`
+      : editable && q.customer ? `<p class="help" style="margin-top:0">No contacts from earlier quotes for ${esc(q.customer)} yet: enter them below.</p>` : ''}
     <div class="q-contact">${f('firstName', 'First name')}${f('lastName', 'Last name')}${f('email', 'Email', 'email')}${f('phone', 'Phone', 'tel')}${f('title', 'Job title')}${f('organization', 'Organisation')}
       ${f('address', 'Address', 'text', true)}${f('city', 'Town or city')}${f('postcode', 'Postcode')}${f('country', 'Country code (GB, ZA)')}</div>
     ${editable ? '<div class="row"><button class="btn secondary" data-ql-contact-save>Save contact</button></div><div class="result" id="ql-contact-result" role="status"></div>' : ''}</div>`;
@@ -7933,7 +7934,9 @@ async function qlChange(event) {
   if (el.matches('[data-ql-known]')) {
     const k = quoteData.contacts?.[Number(el.value)];
     if (!k) return true;
-    view.querySelectorAll('[data-ql-contact]').forEach((f) => { if (k[f.dataset.qlContact] != null) f.value = k[f.dataset.qlContact]; });
+    // Every field is filled from the contact chosen (blank where they have nothing), then saved.
+    view.querySelectorAll('[data-ql-contact]').forEach((f) => { const v = k[f.dataset.qlContact]; f.value = v != null && v !== '' ? v : (f.dataset.qlContact === 'organization' ? (k.organization || quoteData.quote.customer || '') : ''); });
+    view.querySelector('[data-ql-contact-save]')?.click();
     return true;
   }
   if (el.matches('[data-q-ms-text], [data-q-ms-pct]')) { await qSaveInvoicing({ milestones: qMilestones() }); return true; }

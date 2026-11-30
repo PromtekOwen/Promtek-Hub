@@ -909,6 +909,8 @@ export async function runScheduled(rawEnv) {
   if (new Date().getUTCHours() === 3 && new Date().getUTCMinutes() < 2) await attempt('Tidy usage', async () => (await import('./usage.js')).tidy(env));
   // Quotes from Quoter: every 10 minutes, or every run while a check of every quote is going through them.
   if (env.SCALEPAD_API_KEY) await attempt('Quotes from Quoter', async () => (await import('./quotestatus.js')).pullFromQuoter(env, { calls: 10 }));
+  // Quoter's contacts, for the quote builder to offer: once a day, a few pages a run.
+  if (env.SCALEPAD_API_KEY) await attempt('Contacts from Quoter', async () => (await import('./quotercontacts.js')).pullContacts(env, { calls: 4 }));
 
   // These make no outside calls, and the freeze must come before Monday's first time is counted.
   const Elo = await import('./elo.js');
