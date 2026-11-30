@@ -781,10 +781,17 @@ export async function sendSections(env, pending, budget, save) {
         pending.sent[gi] += batch.length;
       } catch (err) {
         if (err.outOfCalls) throw err;
+        // ScalePad can turn a list of lines away after putting them on; if they're on the quote, it carries on.
+        if (await linesLanded(env, qid, pending.sectionIds[gi], g.lines.slice(0, pending.sent[gi] + batch.length).map((l) => l.name), budget)) {
+          pending.sent[gi] += batch.length;
+          await save();
+          continue;
+        }
         const m = String(err.message);
         const fields = [...m.matchAll(/line_items[\[/.]\d+[\]/.]+([a-z_]+)/gi)].map((x) => x[1]).concat(LINE_DROPPABLE.filter((f) => new RegExp(`\\b${f}\\b`).test(m)));
         const drop = [...new Set(fields)].filter((f) => LINE_DROPPABLE.includes(f) && !pending.drop.includes(f));
         if (drop.length) { pending.drop.push(...drop); pending.notes.push(`Quoter wouldn't take ${drop.join(', ').replace(/_decimal|_/g, ' ').trim()} on the lines, so they went without (${m.slice(0, 140)}).`); }
+        else if (err.upstream === 403 && batch.some((l) => l.recurring) && !pending.drop.includes('recurring_interval')) { pending.drop.push('recurring_interval'); pending.notes.push('ScalePad turned the monthly lines away as monthly, so they went on as one-off lines: set them to monthly in Quoter.'); }
         else if (err.upstream === 403 && batch.some((l) => l.description) && pending.descLevel < 4) { pending.descLevel += 1; if (pending.descLevel === 1) pending.notes.push('ScalePad turned the line descriptions away as they were, so they went plainer.'); }
         else throw err;
       }
@@ -807,6 +814,29 @@ export async function sendSections(env, pending, budget, save) {
     await save();
   }
   pending.done = pending.lines.length;
+}
+
+// Whether a section on Quoter's copy of the quote holds every one of these line names (as many times as listed).
+async function linesLanded(env, qid, sectionId, names, budget) {
+  try {
+    const q = await call(env, `/quotes/${qid}`, { budget });
+    let found = null;
+    const walk = (x, depth = 0) => {
+      if (found || !x || typeof x !== 'object' || depth > 12) return;
+      if (Array.isArray(x)) { x.forEach((y) => walk(y, depth + 1)); return; }
+      if (String(x.id) === String(sectionId) && Array.isArray(x.line_items ?? x.lineItems)) { found = x.line_items ?? x.lineItems; return; }
+      Object.values(x).forEach((v) => walk(v, depth + 1));
+    };
+    walk(q?.data || q);
+    if (!found) return false;
+    const have = found.map((l) => String(l.name ?? l.title ?? '').trim().toLowerCase());
+    for (const n of names) {
+      const i = have.indexOf(String(n).slice(0, 100).trim().toLowerCase());
+      if (i < 0) return false;
+      have.splice(i, 1);
+    }
+    return true;
+  } catch (err) { if (err.outOfCalls) throw err; return false; }
 }
 
 // What needs putting right on a quote made through ScalePad: each line found by name, in order, and its

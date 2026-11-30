@@ -2588,7 +2588,7 @@ function quoterSettingsHtml() {
     <p class="help"><img src="/quote/promtek-delivery-process.jpg" alt="" style="max-width:220px;display:block;margin:.4rem 0;border:1px solid var(--line);border-radius:8px">
       Quoter fetches the picture from the hub. If the hub can't be reached from outside Promtek, upload the picture to Quoter and paste its address here instead.</p>
     <label>Picture address (optional)<input data-qr-delivery-image value="${esc(st.deliveryImage || '')}" placeholder="https://promtek.quoter.com/images/..."></label>
-    <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Build quotes in Quoter: Build Quote on quotes, and Make it in Quoter in the Contract builder</label>
+    <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Build quotes in Quoter: Send to Quoter on quotes, and Make it in Quoter in the Contract builder</label>
     <div class="row" style="margin-top:1rem"><button class="btn" data-qr-save>Save</button></div>
     <div class="result" id="qr-result" role="status"></div></div>`;
 }
@@ -7392,7 +7392,7 @@ async function quoteHtml() {
     : waitingForProject ? '<span class="muted">kept here until they have a project in Jira</span>'
     : `<span class="bad">Not in Jira yet</span> <button class="linklike" data-q-retry="${q.id}">Try again</button>`;
   const actions = quoteData.canEdit && !q.epic_key ? `<div class="row" style="margin-top:.75rem">
-      ${q.status === 'accepted' ? '' : q.status !== 'ready' ? '<button class="btn" data-q-status="ready">Ready to send</button>' : '<button class="btn secondary" data-q-status="open">Back to working on it</button>'}
+      ${q.status === 'ready' ? '<button class="btn secondary" data-q-status="open">Back to working on it</button>' : ''}
       ${q.prospect && q.status !== 'accepted' ? '<button class="btn" data-q-status="accepted">Accepted</button>' : ''}
       ${q.status !== 'lost' ? '<button class="btn secondary" data-q-status="lost">Not going ahead</button>' : ''}</div>` : '';
   if (waitingForProject && quoteData.canEdit && !quoteCustomers) quoteCustomers = (await api('/api/quotes/customers')).customers;
@@ -7410,15 +7410,19 @@ async function quoteHtml() {
       ${teamRow}${linkRow}
       ${q.jira_error && !q.quote_key ? `<p class="help">${esc(q.jira_error)}. Everything here is saved; it goes to Jira when it can.</p>` : ''}
       ${q.handoff_error ? `<p class="help">The order's figures are waiting to go into Jira: ${esc(q.handoff_error)}</p>` : ''}
-      <div id="q-totals">${qTotalsHtml()}</div>
-      ${quoteData.locked ? `<div class="q-locked"><strong>${esc(quoteData.lockedMessage)}</strong>${quoteData.quoter?.built ? ` Built in Quoter${quoteData.quoter.number ? ` as quote ${esc(quoteData.quoter.number)}` : ''}. Set its quote number to <strong>${esc(q.quote_key || '')}</strong> in Quoter if it isn't already.` : quoteData.quoter?.pending ? ' Still going into Quoter. <button class="linklike" data-ql-build>Carry on</button>' : ''}${quoteData.quoter?.canRemake && (quoteData.quoter?.built || quoteData.quoter?.pending) && quoteData.quoter?.enabled ? ' <button class="linklike" data-ql-remake>Make it again in Quoter (developers)</button>' : ''}</div>` : ''}
-      ${quoteData.quoter?.error ? `<p class="help bad">Quoter: ${esc(quoteData.quoter.error)}</p>` : ''}
-      ${actions}<div id="q-build-host">${qBuildHtml()}</div><div class="result" id="q-status-result" role="status"></div></div>
+      ${actions}<div class="result" id="q-status-result" role="status"></div></div>
+    <div class="q-layout"><div class="q-main">
     ${quoteDescriptionHtml(q)}
     ${qContactHtml()}
     ${qInvoicingHtml()}
     ${quoteData.sections.map((s) => qSectionHtml(s, quoteData)).join('')}
     ${qOtherItemsHtml()}
+    </div>
+    <aside class="q-aside"><section class="card"><h2 style="margin-top:0">Pricing</h2>
+      <div id="q-totals">${qTotalsHtml() || '<p class="muted" style="margin:0">Nothing priced yet.</p>'}</div>
+      ${quoteData.locked ? `<div class="q-locked"><strong>${esc(quoteData.lockedMessage)}</strong>${quoteData.quoter?.built ? ` Sent to Quoter${quoteData.quoter.number ? ` as quote ${esc(quoteData.quoter.number)}` : ''}. Set its quote number to <strong>${esc(q.quote_key || '')}</strong> in Quoter if it isn't already.` : quoteData.quoter?.pending ? ' Still going into Quoter. <button class="linklike" data-ql-build>Carry on</button>' : ''}${quoteData.quoter?.canRemake && (quoteData.quoter?.built || quoteData.quoter?.pending) && quoteData.quoter?.enabled ? ' <button class="linklike" data-ql-remake>Make it again in Quoter (developers)</button>' : ''}</div>` : ''}
+      ${quoteData.quoter?.error ? `<p class="help bad">Quoter: ${esc(quoteData.quoter.error)}</p>` : ''}
+      <div id="q-build-host">${qBuildHtml()}</div></section></aside></div>
     <div class="row"><button class="btn secondary" data-q-back="1">Back to quotes</button></div>`;
 }
 
@@ -7432,7 +7436,7 @@ function qTotalsHtml() {
   return `<p class="q-total"><span class="muted">Quote total</span> <strong>${qlMoney(p.total)}</strong>${p.monthly ? `, plus <strong>${qlMoney(p.monthly)}</strong> a month` : ''}
     <span class="muted">${parts.length ? `${qUnits(units)} of labour: ${parts.map((x) => `${qDisc(x.s.discipline)} ${qUnits(x.u.quoted)}`).join(' · ')}. ` : ''}${p.unpriced ? `${p.unpriced} ${p.unpriced === 1 ? 'line has' : 'lines have'} no price yet. ` : ''}Before VAT.</span></p>`;
 }
-function qTotalsRefresh() { const host = document.getElementById('q-totals'); if (host) host.innerHTML = qTotalsHtml(); }
+function qTotalsRefresh() { const host = document.getElementById('q-totals'); if (host) host.innerHTML = qTotalsHtml() || '<p class="muted" style="margin:0">Nothing priced yet.</p>'; }
 
 // ---------- Quotes: contact, invoicing terms, each category's items and Quoter ----------
 
@@ -7451,8 +7455,8 @@ function qBuildHtml() {
   const notes = `${problems.map((x) => `<li class="bad">${esc(x)}</li>`).join('')}${warnings.map((x) => `<li>${esc(x)}</li>`).join('')}`;
   const list = notes ? `<ul class="plain q-problems">${notes}</ul>` : '';
   if (!qr?.enabled || quoteData.locked || !quoteData.canEdit || quoteData.quote.epic_key) return list;
-  return `<div class="q-build"><button class="btn" data-ql-build${problems.length ? ' disabled' : ''}>Build Quote</button>
-    <span class="help">Makes a draft in Quoter${qr.template ? ` from the ${esc(qr.template)}` : ''}, with the contact, Business Case, invoicing terms, labour and items. After that, it's edited in Quoter.</span></div>${list}`;
+  return `${list}<div class="q-build"><button class="btn" data-ql-build${problems.length ? ' disabled' : ''}>${qr.pending ? 'Carry on in Quoter' : 'Send to Quoter'}</button>
+    <span class="help">Makes a draft in Quoter${qr.template ? ` from the ${esc(qr.template)}` : ''}, with the contact, Business Case, invoicing terms, labour and items. After that, it's edited in Quoter.</span></div>`;
 }
 
 function qContactHtml() {
@@ -7927,7 +7931,7 @@ async function qlClick(event, t) {
   }
   const build = t('[data-ql-build]');
   if (build) {
-    if (!quoteData.quoter?.pending && !confirm('Build this quote in Quoter? After that it can only be changed in Quoter.')) return true;
+    if (!quoteData.quoter?.pending && !confirm('Send this quote to Quoter? After that it can only be changed in Quoter.')) return true;
     build.disabled = true;
     try {
       let r = await api('/api/quotes/build', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id }) });
@@ -7936,7 +7940,7 @@ async function qlClick(event, t) {
         toast(`In Quoter so far: ${r.progress?.done || 0} of ${r.progress?.of || '?'} lines`);
         r = await api('/api/quotes/build', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id }) });
       }
-      toast(r.done ? `Built in Quoter${r.number ? ` as ${r.number}` : ''}` : 'Still going: open the quote again to carry on');
+      toast(r.done ? `Sent to Quoter${r.number ? ` as ${r.number}` : ''}` : 'Still going: open the quote again to carry on');
     } catch (err) { toast(err.message); }
     return render();
   }

@@ -87,7 +87,7 @@ export const FEATURES = [
   f('quotes', 'quoterstatuses', 'Quote status: every quote read from Quoter through the ScalePad API, with Quoter\'s own statuses (Draft, Published, Sent, Won, Lost, Expired)', '2026-11-28'),
   f('general', 'quicktasks', 'Quick tasks on the home screen, shown when there is something to do: invoice milestones with no Target End and quotes with no expected month, filled in from there', '2026-11-28'),
   f('quotes', 'quotercontacts', 'Quote builder: choose from the contacts the customer\'s earlier quotes went to in Quoter, and their details fill in', '2026-11-28'),
-  f('quotes', 'spbuild', 'Build Quote and the Contract builder\'s Make it in Quoter now make the quote through the ScalePad API, in the name of whoever made it', '2026-11-28'),
+  f('quotes', 'spbuild', 'Send to Quoter and the Contract builder\'s Make it in Quoter now make the quote through the ScalePad API, in the name of whoever made it', '2026-11-28'),
   f('quotes', 'quotereport', 'Quote status: Export Report gives an Excel workbook with the quote list, customer conversion, upcoming pipeline dashboard, change log and insights', '2026-11-28'),
   f('quotes', 'quoteperiods', 'Quote status: look at the last month, 3, 6 or 12 months, or the financial year, as well as calendar years', '2026-11-28'),
   f('quotes', 'quotedrafts', 'Quote status: new quotes start as drafts, statuses are checked against Quoter every hour, and drafts or quotes not yet sent are left out of the figures', '2026-11-28'),
@@ -185,8 +185,9 @@ export const FEATURES = [
   f('contracts', 'insights', 'Insights across every contract'),
   f('contracts', 'builder', 'Contract builder: new contracts and renewals priced as Quoter prices them, with what to enter in Quoter', '2026-11-28'),
   f('contracts', 'quoterletter', 'Make it in Quoter: the tier comparison and chosen configuration, equipment, weighers and schedule at the front, item descriptions with their pictures, the invoicing schedule in its own section, and Quoter\'s quote number picked up by itself', '2026-11-28'),
-  f('quotes', 'quotersections', 'Build Quote puts the lines in Quoter in a section for each part of the quote, at the hub\'s prices, with the Business Case and Delivery Process in the cover letter', '2026-11-28'),
+  f('quotes', 'quotersections', 'Send to Quoter puts the lines in Quoter in a section for each part of the quote, at the hub\'s prices, with the Business Case and Delivery Process in the cover letter', '2026-11-28'),
   f('quotes', 'quoterremake', 'Developers can make a quote or contract quote again in Quoter, for testing and fixing', '2026-11-28'),
+  f('quotes', 'quoterside', 'The quote builder shows its pricing and Send to Quoter at the side, as the Contract builder does', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 
   // Capacity
