@@ -579,13 +579,34 @@ export async function uploadedImage(env, { source, name, bytes }, budget) {
   const buf = new Uint8Array(await bytes());
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-  const r = await call(env, 'https://api.scalepad.com/app/v1/rich-text/files', { method: 'POST', budget, body: { file_name: name, content_base64: btoa(bin) } });
+  const r = await call(env, 'https://api.scalepad.com/lifecycle-manager/v1/rich-text/files', { method: 'POST', budget, body: { file_name: name, content_base64: btoa(bin) } });
   const find = (o) => { if (typeof o === 'string') return /^https:\/\//.test(o) ? o : null; if (o && typeof o === 'object') for (const v of Object.values(o)) { const f = find(v); if (f) return f; } return null; };
   const url = find(r);
   if (!url) throw Object.assign(new Error('ScalePad took the picture but didn\'t say where it is.'), { status: 502 });
   saved[source] = url;
   await setState(env, IMAGES, JSON.stringify(saved));
   return url;
+}
+
+// Quoter's categories, by name (and "Parent / Child"), to their ids, which its line items need.
+export async function categoryIds(env, budget) {
+  const SP = await import('./scalepad.js');
+  const out = new Map();
+  let cursor = null;
+  for (let i = 0; i < 5; i++) {
+    const { rows, next } = SP.page(await call(env, `/categories?page_size=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { budget }));
+    for (const c of rows) {
+      const name = String(c.name || '').trim().toLowerCase();
+      if (!c.id || !name) continue;
+      const parent = String(c.parent_category?.name ?? c.parent_category ?? '').trim().toLowerCase();
+      if (parent) out.set(`${parent} / ${name}`, String(c.id));
+      // A top-level category wins a name both share.
+      if (!out.has(name) || !parent) out.set(name, String(c.id));
+    }
+    if (!next) break;
+    cursor = next;
+  }
+  return out;
 }
 
 // Puts a block of rich text on a quote, in its content blocks: in place of a block with a matching name
@@ -688,16 +709,20 @@ export async function pricePatches(env, quoterId, intended, budget) {
   const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
   // Every line on the quote, wherever it sits (sections, bundles), with the section it belongs to.
   const lines = [];
-  const walk = (x, sectionId) => {
-    if (!x || typeof x !== 'object') return;
-    if (Array.isArray(x)) { x.forEach((y) => walk(y, sectionId)); return; }
+  // The whole reply is searched, as a draft's reply can hold more than one revision: a line is anything with
+  // a name, a quantity and an id; its section is the nearest thing above it holding line items.
+  const walk = (x, sectionId, depth = 0) => {
+    if (!x || typeof x !== 'object' || depth > 12) return;
+    if (Array.isArray(x)) { x.forEach((y) => walk(y, sectionId, depth + 1)); return; }
     const isLine = (x.name || x.title) && (x.quantity_decimal !== undefined || x.quantity !== undefined || x.qty !== undefined);
     if (isLine && x.id) lines.push({ ...x, sectionId });
-    const sec = !isLine && x.id && (x.line_items || x.lineItems || x.items) ? String(x.id) : sectionId;
-    for (const k of ['sections', 'line_items', 'lineItems', 'items', 'children', 'bundle_items', 'groups']) if (x[k]) walk(x[k], sec);
+    const sec = !isLine && x.id && Array.isArray(x.line_items ?? x.lineItems) ? String(x.id) : sectionId;
+    for (const [k, v] of Object.entries(x)) if (v && typeof v === 'object' && !['totals', 'category', 'manufacturer', 'supplier', 'owner', 'client', 'contacts', 'billing_address', 'shipping_address', 'cover_page', 'content_blocks', 'custom_fields'].includes(k)) walk(v, sec, depth + 1);
   };
   const root = q?.data || q;
-  walk(root?.sections || root?.line_items || [], null);
+  walk(root, null);
+  const seen = new Set();
+  for (let i = lines.length - 1; i >= 0; i--) { if (seen.has(lines[i].id)) lines.splice(i, 1); else seen.add(lines[i].id); }
   const num = (v) => (v == null || v === '' ? null : typeof v === 'object' ? num(v.amount ?? v.value ?? v.decimal) : Number(v));
   const priceOf = (x) => num(x.unit_price_decimal ?? x.unit_price ?? x.price_decimal ?? x.price ?? x.unit_price_amount);
   const qtyOf = (x) => num(x.quantity_decimal ?? x.quantity ?? x.qty);
@@ -711,8 +736,13 @@ export async function pricePatches(env, quoterId, intended, budget) {
     const body = {};
     if (price == null ? want > 0 : Math.abs(price - want) > 0.005) body.unit_price_decimal = want.toFixed(2);
     if (qty != null && Math.abs(qty - Number(l.quantity)) > 0.0001) body.quantity_decimal = String(l.quantity);
+    // Quoter can put the item list's own description on a line it recognises, so the hub's (tidied) one goes on again.
+    if (l.description && String(x.description || '') !== String(l.description)) body.description = l.description;
     if (Object.keys(body).length) out.push({ section: x.sectionId, line: String(x.id), body });
   }
+  // Nothing found to check is worth knowing about.
+  out.found = lines.length;
+  out.keys = Object.keys(root || {}).slice(0, 12).join(', ');
   return out;
 }
 
@@ -754,9 +784,9 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const s2 = await settings(env);
       let imageUrl = '';
       if (s2.deliveryProcess) {
-        imageUrl = await uploadedImage(env, { source: s2.deliveryImage || DELIVERY_IMAGE_PATH, name: 'promtek-delivery-process.jpg',
-          bytes: async () => (s2.deliveryImage ? await (await fetch(s2.deliveryImage)).arrayBuffer() : await (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${DELIVERY_IMAGE_PATH}`))).arrayBuffer()) }, budget)
-          .catch((err) => { if (err.outOfCalls) throw err; pending.notes.push(`The Delivery Process picture didn't upload (${String(err.message).slice(0, 120)}).`); return ''; });
+        imageUrl = s2.deliveryImage || await uploadedImage(env, { source: DELIVERY_IMAGE_PATH, name: 'promtek-delivery-process.jpg',
+          bytes: async () => (await env.ASSETS.fetch(new Request(`${origin || 'https://hub.invalid'}${DELIVERY_IMAGE_PATH}`))).arrayBuffer() }, budget)
+          .catch((err) => { if (err.outOfCalls) throw err; return origin ? `${origin}${DELIVERY_IMAGE_PATH}` : ''; });
       }
       const letter2 = businessCase(s2.businessCase[pending.template], quote.business_case || quote.description, { deliveryProcess: s2.deliveryProcess && Boolean(imageUrl), imageUrl });
       const r = await putContentBlock(env, pending.quoterId, { name: 'Business Case', html: letter2, match: /business case/i }, budget);

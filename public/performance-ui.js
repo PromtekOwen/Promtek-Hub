@@ -646,16 +646,17 @@ function peopleAccessHtml() {
   const pa = S.set.peopleAccess;
   if (!pa) return '';
   const pool = S.set.access.people;
-  const rows = DEPTS.map((k) => {
+  const rows = [...['all'], ...DEPTS].map((k) => {
     const list = pa.departments[k] || [];
     const have = new Set(list.map((p) => p.id));
-    return `<div class="pf-team-access"><h3 style="margin:.8rem 0 .3rem">${esc(DEPT_NAMES[k])}</h3>
+    const title = k === 'all' ? 'Every team (directors)' : DEPT_NAMES[k];
+    return `<div class="pf-team-access"><h3 style="margin:.8rem 0 .3rem">${esc(title)}</h3>
       ${list.length ? `<ul class="pf-list">${list.map((p) => `<li class="pf-row"><span>${esc(p.name)}</span>${pa.canChange ? `<button class="btn danger" type="button" data-pf-people-remove="${k}|${esc(p.id)}">Remove</button>` : ''}</li>`).join('')}</ul>`
-        : '<p class="muted small" style="margin:0">Nobody named: only developers and directors</p>'}
-      ${pa.canChange ? `<form class="pf-inline" data-pf-people-add="${k}" style="margin-top:.4rem"><select name="person" aria-label="Person who can see ${esc(DEPT_NAMES[k])} people"><option value="">Choose someone…</option>${pool.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>` : ''}</div>`;
+        : `<p class="muted small" style="margin:0">${k === 'all' ? 'Nobody named' : 'Nobody named: only developers and those who see every team'}</p>`}
+      ${pa.canChange ? `<form class="pf-inline" data-pf-people-add="${k}" style="margin-top:.4rem"><select name="person" aria-label="Person who can see ${esc(title)} people"><option value="">Choose someone…</option>${pool.filter((p) => !have.has(p.id)).map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select><button class="btn" type="submit">Add</button></form>` : ''}</div>`;
   }).join('');
   return `<div class="card"><h2 style="margin-top:0">Who can see each team's people</h2>
-      <p class="muted small" style="margin-top:0">Everyone with Performance sees every team's figures. A team's People (names, pay, Velocity and each person's own page) are open only to the people named here, and to developers and directors, who see every team. Nobody else sees them, hub admins included.${pa.canChange ? '' : ' Only hub admins, developers and directors can change this.'}</p>
+      <p class="muted small" style="margin-top:0">Everyone with Performance sees every team's figures. A team's People (names, pay, Velocity and each person's own page) are open only to the people named for that team, those named under Every team (the directors) and developers. Nobody else sees them, hub admins and Management included.${pa.canChange ? '' : ' Only hub admins, developers and directors can change this.'}</p>
       ${rows}</div>`;
 }
 
