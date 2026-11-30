@@ -16,9 +16,9 @@ const COUNTRY_NAMES = { uk: 'UK', sa: 'Africa' };
 export function init(helpers) {
   if (H) { H = helpers; return; }
   H = helpers;
-  view.addEventListener('click', (e) => { if (here()) onClick(e); });
+  view.addEventListener('click', (e) => { if (!here()) return; if (busy) { e.preventDefault(); return; } onClick(e); });
   view.addEventListener('submit', (e) => { if (here()) onSubmit(e); });
-  view.addEventListener('change', (e) => { if (here()) onChange(e); });
+  view.addEventListener('change', (e) => { if (!here()) return; if (busy) { e.preventDefault(); return; } onChange(e); });
   view.addEventListener('input', (e) => { if (here()) onInput(e); });
   new MutationObserver(() => { if (here()) labelTables(); }).observe(view, { childList: true, subtree: true });
 }
@@ -115,7 +115,20 @@ function redraw() {
   root.innerHTML = S.inSettings ? settingsHtml() : html();
   window.scrollTo(0, y);
 }
-async function refresh() { if (S.inSettings) await loadSettings(); else await load(); redraw(); }
+// While a period, person or tab loads, the page shows it's loading and ignores more clicks, so nothing loads twice.
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  const root = S.inSettings ? document.getElementById('pf-settings-root') : view;
+  root?.classList.add('pf-loading');
+  const pill = document.createElement('div');
+  pill.className = 'pf-loading-pill'; pill.setAttribute('role', 'status'); pill.innerHTML = '<span class="pf-spin" aria-hidden="true"></span>Loading…';
+  document.body.appendChild(pill);
+  try { if (S.inSettings) await loadSettings(); else await load(); }
+  finally { busy = false; pill.remove(); root?.classList.remove('pf-loading'); }
+  redraw();
+}
 
 const errHtml = () => { const e = S.error; S.error = null; return e ? `<div class="card notice"><p style="margin:0">${esc(e)}</p></div>` : ''; };
 

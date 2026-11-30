@@ -952,6 +952,7 @@ const pages = {
 // have moved it themselves.
 
 let homeFeed = null;            // { alerts, news, week } from the server
+let homeTasks = null;           // { targetEnd, expectedMonth }: quick tasks to fill in, for leads and management
 let homeFeedAt = 0;
 let homeSlide = null;           // the slide showing, by name
 let homeTimer = null;
@@ -1003,10 +1004,74 @@ function weekSlideHtml(w) {
     </div>`;
 }
 
+// ---------- quick tasks ----------
+
+// For team leads, management and admins: things to fill in for their teams, from the home screen.
+const qtFor = () => Boolean(me?.user?.isAdmin || (me?.user?.groups || []).some((g) => g === 'management' || g === 'lead'));
+const QT_KINDS = {
+  targetEnd: { one: 'invoice milestone needs a Target End', many: 'invoice milestones need a Target End', title: 'Invoice milestones with no Target End',
+    help: 'Order milestones still New with no Target End: the date the work for each should be finished and invoiced. It goes straight to Jira.' },
+  expectedMonth: { one: 'quote needs an expected acceptance month', many: 'quotes need an expected acceptance month', title: 'Quotes with no expected acceptance month',
+    help: 'Pending quotes for your teams with no expected acceptance month: the month the order is expected, so it shows in the pipeline.' },
+};
+const qtCount = () => (homeTasks?.targetEnd?.length || 0) + (homeTasks?.expectedMonth?.length || 0);
+const qtMoney = (v, cur) => (v == null ? '' : `${cur === 'ZAR' || cur === 'sa' ? 'R' : '£'}${Math.round(v).toLocaleString('en-GB')}`);
+
+function quickTasksSlideHtml() {
+  const rows = Object.entries(QT_KINDS).filter(([k]) => homeTasks[k]?.length).map(([k, d]) => {
+    const list = homeTasks[k];
+    return `<li><button class="qt-row" data-qt-open="${k}"><strong>${list.length}</strong><span>${list.length === 1 ? d.one : d.many}</span><span class="qt-go" aria-hidden="true">›</span></button></li>`;
+  });
+  return rows.length ? `<ul class="qt-list">${rows.join('')}</ul>` : '<p class="feed-empty">Nothing to fill in for your teams right now.</p>';
+}
+
+function quickTasksOpen(kind) {
+  const d = QT_KINDS[kind];
+  const list = homeTasks?.[kind] || [];
+  const row = (x) => kind === 'targetEnd'
+    ? `<tr data-qt-row="${esc(x.key)}"><td><strong>${esc(x.order)}</strong><small class="muted">${esc(x.org || '')}${x.title ? ` · ${esc(x.title)}` : ''}</small></td>
+        <td>${esc(x.terms || '')}<small class="muted">${esc(x.key)}</small></td><td class="num">${qtMoney(x.value, x.region)}</td>
+        <td><input type="date" data-qt-te="${esc(x.key)}" aria-label="Target End for ${esc(x.key)}"></td><td class="qt-done" aria-live="polite"></td></tr>`
+    : `<tr data-qt-row="${x.id}"><td><strong>${esc(x.number || '—')}</strong><small class="muted">${esc(x.name || '')}</small></td>
+        <td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')}${x.team ? ` · ${esc(x.team === 'service' ? 'Service' : 'Projecting')}` : ''}</small></td><td class="num">${qtMoney(x.value, x.currency)}</td>
+        <td><input type="month" data-qt-month="${x.id}" aria-label="Expected acceptance month for ${esc(x.number || 'this quote')}"></td><td class="qt-done" aria-live="polite"></td></tr>`;
+  const host = document.createElement('div');
+  host.className = 'modal-backdrop';
+  host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+      <h2 id="qt-title" style="margin-top:0">${esc(d.title)}</h2>
+      <p class="help">${esc(d.help)} Each one saves as soon as it's entered.</p>
+      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Expected month</th>'}<th></th></tr></thead>
+      <tbody>${list.map(row).join('') || '<tr><td colspan="5" class="muted">None left.</td></tr>'}</tbody></table></div>
+      <div class="modal-actions"><button class="btn secondary" data-qt-close>Done</button></div></div>`;
+  document.body.appendChild(host);
+  host.querySelector('input')?.focus();
+}
+
+document.addEventListener('change', async (event) => {
+  const el = event.target.closest?.('[data-qt-te], [data-qt-month]');
+  if (!el || !el.value) return;
+  const tr = el.closest('tr');
+  const mark = tr.querySelector('.qt-done');
+  el.disabled = true; mark.textContent = 'Saving…';
+  try {
+    if (el.dataset.qtTe) {
+      await api('/api/invoicing/action', { method: 'POST', body: JSON.stringify({ key: el.dataset.qtTe, action: 'targetEnd', date: el.value }) });
+      homeTasks.targetEnd = homeTasks.targetEnd.filter((x) => x.key !== el.dataset.qtTe);
+    } else {
+      await api('/api/quote-status/edit', { method: 'POST', body: JSON.stringify({ id: Number(el.dataset.qtMonth), field: 'expected_month', value: el.value }) });
+      homeTasks.expectedMonth = homeTasks.expectedMonth.filter((x) => String(x.id) !== el.dataset.qtMonth);
+    }
+    mark.innerHTML = '<span class="good">Saved</span>';
+    tr.classList.add('qt-saved');
+    if (currentRoute() === '#/') homeFeedMount();
+  } catch (err) { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; el.disabled = false; }
+});
+
 function homeSlides() {
   const f = homeFeed;
   const slides = [{ id: 'you', label: 'You', html: levelSlideHtml() }];
   if (!f) return slides;
+  if (qtFor() && homeTasks && qtCount() > 0) slides.push({ id: 'tasks', label: 'Quick tasks', count: qtCount(), html: quickTasksSlideHtml() });
   // One at a time on a phone, two side by side in height on a wider screen.
   const room = matchMedia('(max-width: 480px)').matches ? 1 : 2;
   const alerts = f.alerts.slice(0, room).map((a) => feedItemHtml(a)).join('');
@@ -1098,6 +1163,8 @@ async function loadHomeFeed({ force = false } = {}) {
     const first = !homeFeed;
     homeFeed = await api('/api/home');
     homeFeedAt = Date.now();
+    // Quick tasks come separately (they take longer to work out), and fill their tab in when they arrive.
+    if (qtFor()) api('/api/home/tasks').then((t) => { homeTasks = t; if (currentRoute() === '#/') homeFeedMount(); }).catch(() => {});
     // On arrival, anything that needs them comes first.
     if (first && (homeFeed.alerts.some((a) => a.tone === 'important' || a.id))) homeSlide = 'alerts';
   } catch { /* the level still shows */ }
@@ -1195,6 +1262,8 @@ document.addEventListener('click', (event) => {
   if (t('[data-feed-tab]')) { homePausedUntil = Date.now() + 30_000; return homeGo(t('[data-feed-tab]').dataset.feedTab); }
   if (t('[data-feed-pause]')) { homeStopped = !homeStopped; return homeFeedMount(); }
   if (t('[data-feed-all]')) return homeFeedAll(t('[data-feed-all]').dataset.feedAll);
+  if (t('[data-qt-open]')) return quickTasksOpen(t('[data-qt-open]').dataset.qtOpen);
+  if (t('[data-qt-close]')) { t('[data-qt-close]').closest('.modal-backdrop').remove(); return; }
   if (t('[data-feed-dismiss]')) return homeFeedDismiss(t('[data-feed-dismiss]').dataset.feedDismiss);
   if (t('[data-feed-read]')) return homeFeedRead(t('[data-feed-read]').closest('li'));
   if (t('[data-form-open]')) return formOpen(t('[data-form-open]').dataset.formOpen);

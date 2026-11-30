@@ -67,10 +67,10 @@ function registry() {
   const dxfs = [];
   const seen = new Map([['{}', 0]]);
   const add = (list, xml) => { const at = list.indexOf(xml); if (at >= 0) return at; list.push(xml); return list.length - 1; };
-  const fontXml = (st) => `<font>${st.bold ? '<b/>' : ''}${st.italic ? '<i/>' : ''}${st.underline ? '<u/>' : ''}<sz val="${st.size || 11}"/>${st.color ? `<color rgb="FF${st.color}"/>` : ''}<name val="Calibri"/></font>`;
+  const fontXml = (st) => `<font>${st.bold ? '<b/>' : ''}${st.italic ? '<i/>' : ''}${st.underline ? '<u/>' : ''}<sz val="${st.size || 11}"/>${st.color ? `<color rgb="FF${st.color}"/>` : ''}<name val="${escXml(st.font || 'Calibri')}"/></font>`;
   const fillXml = (rgb) => `<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor rgb="FF${rgb}"/></patternFill></fill>`;
-  const side = (on) => (on ? ' style="thin"><color rgb="FF000000"/></' : '/><');
-  const borderXml = (b) => {
+  const borderXml = (b, rgb = '000000') => {
+    const side = (on) => (on ? ` style="thin"><color rgb="FF${rgb}"/></` : '/><');
     const all = b === 'all' || b === true;
     const has = (k) => all || (Array.isArray(b) ? b.includes(k) : b === k);
     return `<border><left${side(has('left'))}left><right${side(has('right'))}right><top${side(has('top'))}top><bottom${side(has('bottom'))}bottom><diagonal/></border>`.replace(/<(\w+)\/><\1>/g, '<$1/>');
@@ -90,9 +90,9 @@ function registry() {
       if (typeof st === 'string') st = NAMED[st] || {};
       const key = JSON.stringify(st);
       if (seen.has(key)) return seen.get(key);
-      const fontId = st.bold || st.italic || st.underline || st.color || st.size ? add(fonts, fontXml(st)) : 0;
+      const fontId = st.bold || st.italic || st.underline || st.color || st.size || st.font ? add(fonts, fontXml(st)) : 0;
       const fillId = st.fill ? add(fills, fillXml(st.fill)) : 0;
-      const borderId = st.border ? add(borders, borderXml(st.border)) : 0;
+      const borderId = st.border ? add(borders, borderXml(st.border, st.borderColor)) : 0;
       const numFmtId = fmtId(st.fmt);
       const align = st.align || st.wrap || st.valign ? `<alignment${st.align ? ` horizontal="${st.align}"` : ''}${st.valign ? ` vertical="${st.valign}"` : ''}${st.wrap ? ' wrapText="1"' : ''}/>` : '';
       xfs.push(`<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0"${numFmtId ? ' applyNumberFormat="1"' : ''}${fontId ? ' applyFont="1"' : ''}${fillId ? ' applyFill="1"' : ''}${borderId ? ' applyBorder="1"' : ''}${align ? ' applyAlignment="1">' + align + '</xf>' : '/>'}`);
@@ -124,8 +124,25 @@ function cellXml(ref, cell, reg, base) {
   return `<c r="${ref}" t="inlineStr"${sAttr}><is><t xml:space="preserve">${escXml(v)}</t></is></c>`;
 }
 
+// A bar chart (clustered columns) for a sheet: { title, cats: 'Sheet!$B$2:$B$5', vals: [{ name, ref, color }], from: [col, row], to: [col, row] } (0-based cells).
+function chartXml(c) {
+  const ser = (c.vals || []).map((v, i) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx><c:v>${escXml(v.name || '')}</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val="${v.color || '2D618B'}"/></a:solidFill></c:spPr><c:invertIfNegative val="0"/><c:cat><c:strRef><c:f>${escXml(c.cats)}</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>${escXml(v.ref)}</c:f></c:numRef></c:val></c:ser>`).join('');
+  const txt = (sz, bold) => `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="${sz}"${bold ? ' b="1"' : ''}><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="en-GB"/></a:p></c:txPr>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>${c.title ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200" b="1"/></a:pPr><a:r><a:rPr lang="en-GB" sz="1200" b="1"><a:solidFill><a:srgbClr val="1E395F"/></a:solidFill></a:rPr><a:t>${escXml(c.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>` : ''}<c:autoTitleDeleted val="${c.title ? 0 : 1}"/><c:plotArea><c:layout/><c:barChart><c:barDir val="${c.horizontal ? 'bar' : 'col'}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${ser}${c.labels === false ? '' : `<c:dLbls><c:numFmt formatCode="${escXml(c.labelFmt || '0')}" sourceLinked="0"/><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>`}<c:gapWidth val="80"/><c:axId val="1001"/><c:axId val="1002"/></c:barChart><c:catAx><c:axId val="1001"/><c:scaling><c:orientation val="${c.horizontal ? 'maxMin' : 'minMax'}"/></c:scaling><c:delete val="0"/><c:axPos val="${c.horizontal ? 'l' : 'b'}"/><c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill></a:ln></c:spPr>${txt(900)}<c:crossAx val="1002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx><c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${c.horizontal ? 'b' : 'l'}"/><c:majorGridlines><c:spPr><a:ln><a:solidFill><a:srgbClr val="E5E5E5"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>${c.axisTitle ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-GB" sz="900"/><a:t>${escXml(c.axisTitle)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>` : ''}<c:numFmt formatCode="${escXml(c.axisFmt || 'General')}" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr>${txt(900)}<c:crossAx val="1001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx></c:plotArea>${(c.vals || []).length > 1 ? `<c:legend><c:legendPos val="b"/><c:overlay val="0"/>${txt(900)}</c:legend>` : ''}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:chartSpace>`;
+}
+function drawingXml(charts, firstNo) {
+  const anchor = (c, i) => `<xdr:twoCellAnchor><xdr:from><xdr:col>${c.from[0]}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${c.from[1]}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>${c.to[0]}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${c.to[1]}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i + 2}" name="Chart ${i + 1}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId${i + 1}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`;
+  return {
+    xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${charts.map(anchor).join('')}</xdr:wsDr>`,
+    rels: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${charts.map((c, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart${firstNo + i}.xml"/>`).join('')}</Relationships>`,
+  };
+}
+
 // sheet: { name, rows: [[cell]], widths: [number], freeze: true | { rows, cols }, rowStyle: (r) => style for every cell in the row,
-//   cols: how many columns rowStyle covers, validations: [{ ref, list }], highlight: [{ ref, equals, fill, color }], filter: 'A1:U40' }
+//   fit: true (prints landscape, one page wide), merges: ['B1:K1'], charts: [chart] (see chartXml), cols: how many columns rowStyle covers, validations: [{ ref, list }], highlight: [{ ref, equals, fill, color }], filter: 'A1:U40' }
 // A cell is a value, or { v, s, link } with s a style ({ bold, italic, color, fill, fmt, border, align, wrap, size }) or one of the old names.
 function sheetXml(sheet, reg) {
   const widths = sheet.widths || [];
@@ -154,23 +171,28 @@ function sheetXml(sheet, reg) {
   const lists = (sheet.validations || []).filter((v) => v.list?.length);
   // A list in the rule itself is limited to 255 characters; a longer one goes on a hidden column of the sheet instead.
   const validations = lists.length ? `<dataValidations count="${lists.length}">${lists.map((v) => `<dataValidation type="list" allowBlank="1" showErrorMessage="0" sqref="${v.ref}"><formula1>${v.source ? escXml(v.source) : `"${escXml(v.list.map((x) => String(x).replace(/[",]/g, ' ')).join(','))}"`}</formula1></dataValidation>`).join('')}</dataValidations>` : '';
+  const merges = sheet.merges?.length ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : '';
+  const drawing = sheet.charts?.length ? `<drawing r:id="rId${links.length + 1}"/>` : '';
   const hyper = links.length ? `<hyperlinks>${links.map((l, i) => `<hyperlink ref="${l.ref}" r:id="rId${i + 1}"/>`).join('')}</hyperlinks>` : '';
   return {
     xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${views}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows}</sheetData>${filter}${highlight}${validations}${hyper}</worksheet>`,
-    rels: links.length ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${links.map((l, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escXml(l.url)}" TargetMode="External"/>`).join('')}</Relationships>` : null,
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${sheet.fit ? '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>' : ''}${views}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rows}</sheetData>${filter}${merges}${highlight}${validations}${hyper}${sheet.fit ? '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>' : ''}${drawing}</worksheet>`,
+    rels: links.length || drawing ? `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${links.map((l, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escXml(l.url)}" TargetMode="External"/>`).join('')}${drawing ? `<Relationship Id="rId${links.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${sheet.drawingNo}.xml"/>` : ''}</Relationships>` : null,
   };
 }
 
 export function writeBook(sheets) {
   const safe = sheets.map((s, i) => ({ ...s, name: String(s.name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) }));
   const reg = registry();
+  let drawingNo = 0, chartNo = 0;
+  const drawings = [];
+  for (const s of safe) if (s.charts?.length) { s.drawingNo = ++drawingNo; drawings.push({ no: drawingNo, ...drawingXml(s.charts, chartNo + 1), charts: s.charts.map((c) => ({ no: ++chartNo, xml: chartXml(c) })) }); }
   const built = safe.map((s) => sheetXml(s, reg));
   const filters = safe.map((s, i) => (s.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${escXml(s.name.replace(/'/g, "''"))}'!${s.filter.replace(/([A-Z]+)(\d+)/g, '$$$1$$$2')}</definedName>` : '')).join('');
   const files = [
     { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${safe.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>` },
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${safe.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}${drawings.map((d) => `<Override PartName="/xl/drawings/drawing${d.no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>${d.charts.map((c) => `<Override PartName="/xl/charts/chart${c.no}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`).join('')}`).join('')}</Types>` },
     { name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -178,6 +200,7 @@ export function writeBook(sheets) {
     { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${safe.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${safe.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
     ...built.flatMap((b, i) => [{ name: `xl/worksheets/sheet${i + 1}.xml`, data: b.xml }, ...(b.rels ? [{ name: `xl/worksheets/_rels/sheet${i + 1}.xml.rels`, data: b.rels }] : [])]),
+    ...drawings.flatMap((d) => [{ name: `xl/drawings/drawing${d.no}.xml`, data: d.xml }, { name: `xl/drawings/_rels/drawing${d.no}.xml.rels`, data: d.rels }, ...d.charts.map((c) => ({ name: `xl/charts/chart${c.no}.xml`, data: c.xml }))]),
     { name: 'xl/styles.xml', data: reg.xml() },
   ];
   return zip(files);

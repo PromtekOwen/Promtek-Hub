@@ -170,6 +170,10 @@ export async function saveFromQuoter(env, q) {
     const named = same.filter((x) => String(x.name || '').toLowerCase() === String(v.name || '').toLowerCase());
     row = named.find((x) => v.one_time != null && x.one_time != null && Math.abs(x.one_time - v.one_time) < 0.01) || (named.length === 1 ? named[0] : null) || (same.length === 1 ? same[0] : null);
   }
+  // From a webhook (which says nothing about published or sent), a new quote starts as a Draft, and only
+  // ScalePad's read moves a Draft on to Published or Sent; a webhook can still mark it won or lost.
+  const fromHook = q.stage === undefined;
+  if (fromHook && (!row || row.status === 'draft') && (v.status === 'pending' || v.status === 'draft' || !v.status)) { v.status = 'draft'; v.stage = 'Draft'; }
   if (!row) {
     const r = await env.DB.prepare(`INSERT INTO quoter_quotes (quoter_id, number, name, customer, owner_name, owner_email, status, won_date, one_time, monthly, currency, revision, parent_quoter_id, expiry_date,
         contact_name, contact_email, created_at, published_at, quoter_updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quoter')`)
@@ -200,6 +204,9 @@ export async function saveFromQuoter(env, q) {
     const same = typeof after === 'number' && before != null ? Math.abs(Number(before) - after) < 0.005 : String(before ?? '') === String(after ?? '');
     if (!same && !(after == null && k !== 'won_date' && k !== 'status')) changes.push({ field: label, before: before == null ? null : String(before), after: after == null ? null : String(after) });
   }
+  // Read again with nothing new: nothing written.
+  if (!fromHook && !changes.length && (v.stage == null || v.stage === row.stage) && String(row.quoter_updated_at || '') === String(updatedAt)
+    && (!q.created_at || String(row.created_at || '').slice(0, 10) === String(q.created_at).slice(0, 10)) && !ms) return { created: false, changed: [] };
   const keep = (k) => (v[k] == null && !['won_date'].includes(k) ? row[k] : v[k]);
   await env.DB.prepare(`UPDATE quoter_quotes SET quoter_id = ?, number = ?, name = ?, customer = ?, owner_name = ?, owner_email = ?, status = ?, won_date = ?, one_time = ?, monthly = ?, currency = COALESCE(?, currency),
       revision = ?, parent_quoter_id = ?, expiry_date = ?, contact_name = COALESCE(?, contact_name), contact_email = COALESCE(?, contact_email),
@@ -250,6 +257,7 @@ export async function annotate(env, rows, today = new Date().toISOString().slice
   const touched = new Map(logs.map((l) => [l.quote_row, dayOf(l.at)]));
   const cutoff = (() => { const [y, m, d] = today.split('-').map(Number); const t = y * 12 + (m - 1) - STALE_MONTHS; return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`; })();
   for (const r of rows) {
+    r.not_sent = r.status === 'draft' || (r.status === 'pending' && /^(published|draft)$/i.test(r.stage || ''));
     r.team_guess = guessTeam(r);
     r.team_now = TEAMS[r.team] ? r.team : r.team_guess;
     r.last_update = [dayOf(r.quoter_updated_at), dayOf(r.published_at), dayOf(r.created_at), touched.get(r.id) || ''].filter(Boolean).sort().pop() || null;
@@ -301,6 +309,14 @@ export async function hookStatus(env) {
 export async function history(env, viewer, id) {
   mustSee(viewer);
   const { results } = await env.DB.prepare('SELECT at, field, before, after, by_name, comment FROM quoter_quote_log WHERE quote_row = ? ORDER BY id DESC LIMIT 100').bind(Number(id)).all();
+  return { log: results };
+}
+
+// Every change made to the quotes, for the report's change log (newest first).
+export async function historyAll(env, viewer, { since = null } = {}) {
+  mustSee(viewer);
+  const { results } = await env.DB.prepare(`SELECT l.id, l.quote_row, l.at, l.field, l.before, l.after, l.by_name, l.comment FROM quoter_quote_log l
+      WHERE (? IS NULL OR l.at >= ?) ORDER BY l.id DESC LIMIT 20000`).bind(since, since).all();
   return { log: results };
 }
 
@@ -369,6 +385,7 @@ export async function hide(env, viewer, input) {
 // ---------- reading every quote from ScalePad ----------
 
 const PULL_EVERY = 10 * 60 * 1000;
+const SWEEP_EVERY = 60 * 60 * 1000;
 const MAP_VERSION = 5;
 const PULL_CALLS = 25;
 const DETAILS_PER_RUN = 12;
@@ -390,6 +407,9 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
     st.dropped = await dropBeforeTracking(env).catch(() => 0);
   }
   if (check && !st.full) st.full = { cursor: null, started: new Date().toISOString(), read: 0 };
+  if (check && st.full?.sweep) st.full.sweep = false;
+  // Every hour, a sweep of every tracked quote, as Quoter doesn't send a webhook for most changes of status.
+  if (!st.full && st.backfillDone && (!st.lastFullCheck || Date.now() - Date.parse(st.lastFullCheck) > SWEEP_EVERY)) st.full = { cursor: null, started: new Date().toISOString(), read: 0, sweep: true };
   if (!force && !st.full && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
   const budget = { left: calls };
   const out = { read: 0, saved: 0, details: 0 };
@@ -398,17 +418,20 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   let newest = st.newest || null;
   try {
     for (;;) {
-      const q = new URLSearchParams({ sort: '-updated_at', page_size: '100', ...(cursor ? { cursor } : {}) });
+      // A full read goes newest-created first, so it can stop at the quotes made before tracking starts.
+      const q = new URLSearchParams({ sort: full ? '-created_at' : '-updated_at', page_size: '100', ...(cursor ? { cursor } : {}) });
       const data = await SP.sp(env, `/quotes?${q}`, { budget });
       const { rows, next, total } = SP.page(data);
-      if (full && total) full.total = total;
+      // Only quotes made since tracking began are read, so the count here is roughly how many there are to read.
+      if (full && !full.total) full.total = (await env.DB.prepare("SELECT COUNT(*) AS n FROM quoter_quotes WHERE quoter_id IS NOT NULL").first().catch(() => null))?.n || total || null;
       if (!st.sample && rows[0]) st.sample = Object.keys(rows[0]).slice(0, 60);
-      let older = false;
+      let older = false, reachedStart = false;
       for (const raw of rows) {
         const q2 = SP.toHookShape(raw);
         out.read++;
         if (!q2.id || q2.draftRevision) continue;
         if (!full && st.backfillDone && st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
+        if (full && beforeTracking(q2.created_at)) { reachedStart = true; break; }
         if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
         await saveFromQuoter(env, q2);
         out.saved++;
@@ -416,8 +439,8 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
       cursor = next;
       if (full) { full.cursor = next; full.read += rows.length; }
       else if (!st.backfillDone) st.cursor = next;
-      if (older || !next || !rows.length) {
-        if (!next || !rows.length) {
+      if (older || reachedStart || !next || !rows.length) {
+        if (reachedStart || !next || !rows.length) {
           st.backfillDone = true;
           if (full) { st.lastFullCheck = full.started; st.lastFullCount = full.read; st.full = null; out.checked = true; }
         }
@@ -471,7 +494,7 @@ export async function pullStatus(env) {
   const SP = await import('./scalepad.js');
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
   return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null,
-    checking: st.full ? { started: st.full.started, read: st.full.read, total: st.full.total || null } : null, linesError: st.linesError || null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
+    checking: st.full ? { started: st.full.started, read: st.full.read, total: st.full.total || null, sweep: Boolean(st.full.sweep) } : null, linesError: st.linesError || null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
 }
 
 // Check Quoter, from the tab: anyone who can see it can start one, once every few minutes.
@@ -524,7 +547,7 @@ export async function remindLeads(env, { today = new Date() } = {}) {
   try { ({ results: rows } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status != 'draft'").all()); }
   catch (err) { if (/no such (table|column)/i.test(err.message)) return { skipped: 'tables' }; throw err; }
   await annotate(env, rows, london.toISOString().slice(0, 10));
-  const missing = rows.filter((r) => r.status === 'pending' && !r.dup_of && !r.stale && !r.expected_month);
+  const missing = rows.filter((r) => r.status === 'pending' && !r.not_sent && !r.dup_of && !r.stale && !r.expected_month);
   if (!missing.length) return { sent: 0 };
   const P = await import('./permissions.js');
   const { results: staff } = await env.DB.prepare("SELECT * FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%'").all();
@@ -561,7 +584,7 @@ export async function needingMonth(env, viewer) {
   const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status = 'pending' AND (expected_month IS NULL OR expected_month = '')").all();
   await annotate(env, results);
   const only = P.onlyCountry ? P.onlyCountry(viewer, 'quotes') : null;
-  const quotes = results.filter((r) => !r.dup_of && !r.stale && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
+  const quotes = results.filter((r) => !r.dup_of && !r.stale && !r.not_sent && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
     .sort((a, b) => (b.one_time || 0) - (a.one_time || 0))
     .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
   return { quotes, teams: all ? Object.keys(TEAMS) : mine };

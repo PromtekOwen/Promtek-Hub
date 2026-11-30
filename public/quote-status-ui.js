@@ -49,17 +49,34 @@ const number = (r) => `${r.number || '—'}${r.revision > 1 && !/\bv\d+$/i.test(
 // quotes that have gone two months without an update (unless asked for).
 const counted = (r) => !r.hidden && !r.dup_of && (S.showStale || !r.stale);
 const live = () => (S.data?.rows || []).filter(counted);
+// The period quotes are counted over: rolling months, the financial year (from 1 May), or a calendar year.
+const PERIODS = [['m1', 'Last month'], ['m3', 'Last 3 months'], ['m6', 'Last 6 months'], ['m12', 'Last 12 months'], ['fy', 'This financial year'], ['fyprev', 'Last financial year']];
+function periodRange(p = S.year) {
+  const today = new Date().toISOString().slice(0, 10);
+  const back = (n) => { const d = new Date(`${today}T12:00:00Z`); d.setUTCMonth(d.getUTCMonth() - n); return d.toISOString().slice(0, 10); };
+  const y = Number(today.slice(0, 4)), fyStart = today.slice(5) >= '05-01' ? y : y - 1;
+  if (/^m\d+$/.test(p)) return [back(Number(p.slice(1))), null];
+  if (p === 'fy') return [`${fyStart}-05-01`, null];
+  if (p === 'fyprev') return [`${fyStart - 1}-05-01`, `${fyStart}-05-01`];
+  if (/^\d{4}$/.test(p)) return [`${p}-01-01`, `${Number(p) + 1}-01-01`];
+  return [null, null];
+}
+const inPeriod = (day) => { const [from, to] = periodRange(); return (!from || day >= from) && (!to || day < to); };
+const periodName = () => (PERIODS.find(([k]) => k === S.year)?.[1] || (S.year === 'all' ? 'Any time' : S.year));
+
+// Drafts, and quotes published but never sent, aren't counted in any figure; they're listed under their own filters.
+const notSent = (r) => r.status === 'draft' || (r.status === 'pending' && /^(published|draft)$/i.test(r.stage || ''));
+const inView = (r) => r.country === S.country && inPeriod(created(r)) && (!S.owner || r.owner_name === S.owner) && (!S.team || r.team_now === S.team);
 function base() {
-  return live().filter((r) => r.country === S.country && r.status !== 'draft'
-    && (S.year === 'all' || created(r).startsWith(S.year)) && (!S.owner || r.owner_name === S.owner) && (!S.team || r.team_now === S.team));
+  return live().filter((r) => inView(r) && !notSent(r));
 }
 function shown() {
   const q = S.search.trim().toLowerCase();
-  const rows = S.status === 'draft' ? live().filter((r) => r.country === S.country && r.status === 'draft' && (!S.owner || r.owner_name === S.owner))
+  const rows = S.status === 'draft' || S.status === 'published' ? live().filter((r) => inView(r) && (S.status === 'draft' ? r.status === 'draft' : r.status === 'pending' && notSent(r)))
     : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden)
     : S.status === 'missing' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden) : base();
   return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed' || S.status === 'missing'
-      || (S.status === 'won' ? isWon(r) : S.status === 'sent' ? isSent(r) : S.status === 'published' ? r.status === 'pending' && !isSent(r) : r.status === S.status))
+      || S.status === 'published' || (S.status === 'won' ? isWon(r) : S.status === 'sent' ? r.status === 'pending' : r.status === S.status))
     && (!q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q))))
     .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
       expected: () => String(a.expected_month || '9999').localeCompare(String(b.expected_month || '9999')) }[S.sort] || (() => 0))());
@@ -68,7 +85,7 @@ function shown() {
 let modelFor = null;
 function model() {
   const key = `${S.country}|${S.data?.loadedAt}|${S.showStale}`;
-  if (modelFor?.key !== key) modelFor = { key, m: buildModel(live().filter((r) => r.country === S.country && r.status !== 'draft')) };
+  if (modelFor?.key !== key) modelFor = { key, m: buildModel(live().filter((r) => r.country === S.country && !notSent(r))) };
   return modelFor.m;
 }
 // A quote's chance of being won: sales' own figure if set, otherwise the model's. Decided quotes are 1 or 0.
@@ -100,12 +117,12 @@ export async function html() {
   const rows = base();
   const won = rows.filter(isWon), lost = rows.filter((r) => r.status === 'lost'), pending = rows.filter((r) => r.status === 'pending');
   const years = [...new Set((S.data.rows || []).map((r) => created(r).slice(0, 4)).filter(Boolean))].sort().reverse();
-  if (!years.includes(S.year) && S.year !== 'all') years.unshift(S.year);
+  if (!years.includes(S.year) && S.year !== 'all' && !PERIODS.some(([k]) => k === S.year)) years.unshift(S.year);
   const owners = [...new Set((S.data.rows || []).filter((r) => r.country === S.country).map((r) => r.owner_name).filter(Boolean))].sort();
   const countries = new Set((S.data.rows || []).map((r) => r.country));
   const cards = `<div class="qs-cards">
       ${card('Total pipeline value', money(sum(rows)), `${rows.length} ${rows.length === 1 ? 'quote' : 'quotes'}`)}
-      ${card('Pending pipeline', money(sum(pending)), `${pending.length} active${pending.some((r) => r.stage) ? ` · ${pending.filter((r) => !isSent(r)).length} published, ${pending.filter(isSent).length} sent` : ''}`)}
+      ${card('Pending pipeline', money(sum(pending)), `${pending.length} active${(() => { const n = live().filter((r) => inView(r) && notSent(r)).length; return n ? ` · ${n} draft or not sent yet, not counted` : ''; })()}`)}
       ${card('Lost quotes', String(lost.length), `Lost value ${money(sum(lost))}`)}
       ${card('Conversion rate', pct(rows.length ? won.length / rows.length : null), `Won ${won.length} | Lost ${lost.length} · ${pct(winRate(rows))} of decided quotes won`)}
       ${card('Expected from pending', money(sumExpected(pending)), 'Each pending quote\'s value times its likelihood')}
@@ -114,7 +131,7 @@ export async function html() {
     </div>`;
   const bar = `<div class="qs-bar">
       ${countries.size > 1 || S.country !== 'uk' ? `<span class="segment" role="group" aria-label="Country">${[['uk', 'UK'], ['sa', 'Africa']].map(([k, l]) => `<button class="seg${S.country === k ? ' on' : ''}" data-qs-country="${k}">${l}</button>`).join('')}</span>` : ''}
-      <label>Created in<select data-qs-year>${[...years.map((y) => [y, y]), ['all', 'Any year']].map(([k, l]) => `<option value="${k}"${S.year === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Created in<select data-qs-year>${[...PERIODS, ...years.map((y) => [y, y]), ['all', 'Any time']].map(([k, l]) => `<option value="${k}"${S.year === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Team<select data-qs-team><option value="">Both</option>${Object.entries(TEAM_NAMES).map(([k, l]) => `<option value="${k}"${S.team === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <label>Quoted by<select data-qs-owner><option value="">Everyone</option>${owners.map((o) => `<option${S.owner === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select></label>
       <span class="segment" role="group" aria-label="View">${VIEWS.map(([k, l]) => `<button class="seg${S.show === k ? ' on' : ''}" data-qs-show="${k}">${l}</button>`).join('')}</span>
@@ -130,7 +147,7 @@ function quotesHtml() {
       <span class="segment" role="group" aria-label="Status">${[['all', 'All'], ['published', 'Published'], ['sent', 'Sent'], ['won', 'Won'], ['lost', 'Lost'], ['draft', 'Drafts'], ...(S.data.canManage ? [['removed', 'Removed']] : [])].map(([k, l]) => `<button class="seg${S.status === k ? ' on' : ''}" data-qs-status="${k}">${l}</button>`).join('')}</span>
       <input type="search" data-qs-search placeholder="Search quote, customer or name" value="${esc(S.search)}" aria-label="Search">
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <button class="btn secondary" data-qs-csv>Download CSV</button>
+      <button class="btn secondary" data-qs-export${S.exporting ? ' disabled' : ''}>${S.exporting ? 'Preparing report…' : 'Export Report'}</button>
       ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
     </div>${checkNote()}${staleNote()}${missingNote()}`;
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>`;
@@ -156,7 +173,7 @@ function checkNote() {
   const q = S.data.quoter;
   if (!q?.connected) return '';
   const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  if (q.checking) {
+  if (q.checking && !q.checking.sweep) {
     // Looks again every 20 seconds while it's going, while this tab is showing.
     clearTimeout(checkTimer);
     checkTimer = setTimeout(() => { if (location.hash.startsWith('#/quotes') && view.querySelector('[data-qs-root]')) reload(); }, 20000);
@@ -287,7 +304,7 @@ function teamHtml() {
 function pipelineHtml() {
   const now = new Date();
   const months = [0, 1, 2].map((i) => { const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 15)); return d.toISOString().slice(0, 7); });
-  const all = live().filter((r) => r.country === S.country && r.status !== 'draft' && (!S.owner || r.owner_name === S.owner));
+  const all = live().filter((r) => r.country === S.country && !notSent(r) && (!S.owner || r.owner_name === S.owner));
   const upcoming = all.filter((r) => r.status === 'pending' && months.includes(r.expected_month)).sort((a, b) => a.expected_month.localeCompare(b.expected_month) || (b.one_time || 0) - (a.one_time || 0));
   const weighted = upcoming.reduce((t, r) => t + (r.one_time || 0) * chance(r), 0);
   const won = base().filter(isWon);
@@ -341,7 +358,7 @@ function insightsHtml() {
   const groupHead = (first) => `<thead><tr><th>${first}</th><th>Quotes</th><th>Quoted</th><th>Win rate</th><th>Won value</th><th>Pending</th><th>Expected from pending</th></tr></thead>`;
 
   // New against existing customers: was this the customer's first quote for the country?
-  const all = live().filter((r) => r.country === S.country && r.status !== 'draft');
+  const all = live().filter((r) => r.country === S.country && !notSent(r));
   const first = new Map();
   for (const r of [...all].sort((a, b) => created(a).localeCompare(created(b)))) if (!first.has(r.customer || '')) first.set(r.customer || '', r.id);
   const isNew = (r) => first.get(r.customer || '') === r.id;
@@ -443,7 +460,7 @@ async function onClick(e) {
     S.checking = false; await reload();
     return;
   }
-  if (t('[data-qs-csv]')) return downloadCsv();
+  if (t('[data-qs-export]')) return exportReport();
   if (t('.qs-detail')) return;
   const row = t('[data-qs-open]');
   if (row) {
@@ -487,12 +504,22 @@ function onInput(e) {
   }, 250);
 }
 
-function downloadCsv() {
-  const head = ['Quote number', 'Quoted by', 'Customer', 'Created', 'Quote name', 'Status', 'Won date', 'One-time total', 'Monthly total', 'Team', 'On order acknowledgement (%)', 'On order acknowledgement (value)', 'Likelihood', 'Expected month', 'Milestone allocation', 'Milestone 1', 'Milestone 2', 'Milestone 3', 'If lost, feedback', 'Comments'];
-  const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = shown().map((r) => [number(r), r.owner_name, r.customer, created(r), r.name, r.status, r.won_date, r.one_time, r.monthly, TEAM_NAMES[r.team_now] || '', r.oa_pct ?? '', r.oa_value ?? '', r.status === 'pending' ? Math.round(chance(r) * 100) / 100 : '',
-    r.expected_month, r.milestones, r.milestone1, r.milestone2, r.milestone3, r.lost_feedback, r.comments].map(cell).join(','));
-  H.saveFile(new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' }), `Quote status ${S.country === 'sa' ? 'Africa' : 'UK'} ${S.year === 'all' ? 'all years' : S.year}.csv`);
+// The report as an Excel workbook, for the country, period, person and team chosen.
+async function exportReport() {
+  if (S.exporting) return;
+  S.exporting = true; await redraw();
+  try {
+    const [{ buildQuoteReport }, { log }] = await Promise.all([import('./quote-report.js'), H.api('/api/quote-status/history-all')]);
+    const country = (S.data?.rows || []).filter((r) => r.country === S.country);
+    const blob = buildQuoteReport({
+      country: S.country, countryName: S.country === 'sa' ? 'South Africa' : 'UK', periodName: periodName(), owner: S.owner, team: S.team,
+      rows: base(), allSent: live().filter((r) => r.country === S.country && !notSent(r)), notSent: live().filter((r) => inView(r) && notSent(r)),
+      everyRow: country, log: log || [], staleCount: country.filter((r) => r.stale && !r.hidden && !r.dup_of && inView(r) && !notSent(r)).length, staleMonths: S.data.staleMonths || 2,
+      missingCount: country.filter((r) => r.not_in_quoter && !r.hidden).length, chance, model: model(), number,
+    });
+    H.saveFile(blob, `Quote status report ${S.country === 'sa' ? 'Africa' : 'UK'} ${periodName()} ${new Date().toISOString().slice(0, 10)}.xlsx`);
+  } catch (err) { H.toast(err.message); }
+  S.exporting = false; await redraw();
 }
 
 // Fresh figures next time the tab is opened.

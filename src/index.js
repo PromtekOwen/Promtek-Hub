@@ -986,6 +986,7 @@ async function route(request, env, url, user) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
     if (method === 'GET' && !sub) return json(await QS.list(env, user));
     if (method === 'GET' && sub === 'history') return json(await QS.history(env, user, url.searchParams.get('id')));
+    if (method === 'GET' && sub === 'history-all') return json(await QS.historyAll(env, user, { since: url.searchParams.get('since') || null }));
     if (method === 'POST' && sub === 'edit') return json(await QS.edit(env, user, body));
     if (method === 'POST' && sub === 'hide') return json(await QS.hide(env, user, body));
     if (method === 'POST' && sub === 'add') return json(await QS.add(env, user, body));
@@ -1173,6 +1174,7 @@ async function route(request, env, url, user) {
   }
 
   if (method === 'GET' && pathname === '/api/home') return json(await Home.feed(env, user));
+  if (method === 'GET' && pathname === '/api/home/tasks') return json(await (await import('./tasks.js')).quickTasks(env, user));
 
   if (pathname.startsWith('/api/eotq')) {
     const q = (k) => url.searchParams.get(k);

@@ -85,6 +85,10 @@ export const FEATURES = [
   f('quotes', 'quotestatustidy', 'Quote status: one quote per number, pending quotes untouched for two months left out, and quotes can be corrected or removed', '2026-11-28'),
   f('quotes', 'quoteteams', 'Quote status: each quote\'s team, Check Quoter to put every quote since June 2025 right and add any missing, the share invoiced on order acknowledgement, and Monday reminders to leads for quotes with no expected month', '2026-11-28'),
   f('quotes', 'quoterstatuses', 'Quote status: every quote read from Quoter through the ScalePad API, with Quoter\'s own statuses (Draft, Published, Sent, Won, Lost, Expired)', '2026-11-28'),
+  f('general', 'quicktasks', 'Quick tasks on the home screen, shown when there is something to do: invoice milestones with no Target End and quotes with no expected month, filled in from there', '2026-11-28'),
+  f('quotes', 'quotereport', 'Quote status: Export Report gives an Excel workbook with the quote list, customer conversion, upcoming pipeline dashboard, change log and insights', '2026-11-28'),
+  f('quotes', 'quoteperiods', 'Quote status: look at the last month, 3, 6 or 12 months, or the financial year, as well as calendar years', '2026-11-28'),
+  f('quotes', 'quotedrafts', 'Quote status: new quotes start as drafts, statuses are checked against Quoter every hour, and drafts or quotes not yet sent are left out of the figures', '2026-11-28'),
   f('contracts', 'toquoter', 'Contract builder: Make it in Quoter, with every line priced', '2026-11-28'),
   f('quotes', 'costs', 'Change an item\'s cost on the quote, or use Stock\'s or the supplier\'s price, and send it to Quoter\'s item list', '2026-11-28'),
   f('quotes', 'businesscase', 'The description is now the Business Case, with bold, italic, underline, headings and lists that carry across to Jira and Quoter', '2026-11-28'),
@@ -152,6 +156,7 @@ export const FEATURES = [
   f('performance', 'live', 'Update to now, for live figures including this month so far', '2026-11-28'),
   f('performance', 'breakdowns', 'Hover over a score or figure to see what makes it up', '2026-11-28'),
   f('performance', 'xpvelocity', 'XP from Velocity: XP rates follow how finished work compares with its quotes, worked out each Monday', '2026-11-28'),
+  f('performance', 'pfloading', 'Performance shows when it is loading a period or a person, and waits for it to finish before taking another click', '2026-11-28'),
   f('performance', 'workload', 'Workload ahead: hours each department can expect over the next six months from won and likely quotes, against the hours it has planned', '2026-11-28'),
   f('xp', 'xpvelocity', 'Your XP rate this week, from how your finished jobs compared with their quotes', '2026-11-28'),
 
