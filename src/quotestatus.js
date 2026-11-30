@@ -163,6 +163,21 @@ export async function saveFromQuoter(env, q) {
     await saveExtras(env, r.meta.last_row_id, v, ms);
     return { created: true, changed: [] };
   }
+  // Matched by Quoter's id but now carrying the number people use: a spreadsheet or hand-added quote
+  // with that number (and name or total) is the same quote, so what sales added to it moves across.
+  if (row.quoter_id && v.number) {
+    const { results: twins } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE quoter_id IS NULL AND id != ? AND UPPER(number) = UPPER(?)").bind(row.id, v.number).all();
+    const twin = twins.find((x) => String(x.name || '').toLowerCase() === String(v.name || '').toLowerCase())
+      || twins.find((x) => v.one_time != null && x.one_time != null && Math.abs(x.one_time - v.one_time) < 0.01) || (twins.length === 1 ? twins[0] : null);
+    if (twin) {
+      const keepCols = ['expected_month', 'milestones', 'milestone1', 'milestone2', 'milestone3', 'confidence', 'lost_feedback', 'comments', 'team'];
+      const sets = keepCols.filter((c) => row[c] == null && twin[c] != null);
+      if (sets.length) await env.DB.prepare(`UPDATE quoter_quotes SET ${sets.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).bind(...sets.map((c) => twin[c]), row.id).run();
+      await env.DB.prepare('UPDATE quoter_quote_log SET quote_row = ? WHERE quote_row = ?').bind(row.id, twin.id).run();
+      await env.DB.prepare('DELETE FROM quoter_quotes WHERE id = ?').bind(twin.id).run();
+      for (const c of sets) row[c] = twin[c];
+    }
+  }
   const changes = [];
   for (const [k, label] of Object.entries(TRACKED)) {
     const before = row[k] ?? null, after = v[k] ?? null;
@@ -338,6 +353,7 @@ export async function hide(env, viewer, input) {
 // ---------- reading every quote from ScalePad ----------
 
 const PULL_EVERY = 10 * 60 * 1000;
+const MAP_VERSION = 2;
 const PULL_CALLS = 25;
 const DETAILS_PER_RUN = 12;
 
@@ -352,6 +368,8 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   const SP = await import('./scalepad.js');
   if (!SP.connected(env)) return { skipped: 'not connected' };
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
+  // When how ScalePad's fields are read changes, every quote is read again so all of them are put right.
+  if (st.mapVersion !== MAP_VERSION) { st.full = { cursor: null, started: new Date().toISOString(), read: 0 }; st.mapVersion = MAP_VERSION; }
   if (check && !st.full) st.full = { cursor: null, started: new Date().toISOString(), read: 0 };
   if (!force && !st.full && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
   const budget = { left: calls };
@@ -399,11 +417,17 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
       AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(DETAILS_PER_RUN).all();
     for (const r of results) {
       if (budget.left <= 0) break;
-      const full = await SP.sp(env, `/quotes/${encodeURIComponent(r.quoter_id)}`, { budget });
-      const shaped = SP.toHookShape(full?.data || full, { withLines: true });
-      if (!st.detailSample) st.detailSample = Object.keys(full?.data || full || {}).slice(0, 60);
-      const ms = milestonesOf(shaped.line_items, shaped.total.upfront);
-      await saveExtras(env, r.id, { template: clean(shaped.form?.title) }, ms);
+      let lines;
+      try { lines = await SP.quoteLines(env, r.quoter_id, budget); }
+      catch (err) {
+        if (err.outOfCalls) throw err;
+        // ScalePad won't give this quote's lines: noted, so it isn't asked again until the quote changes.
+        await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
+        st.linesError = String(err.message).slice(0, 200);
+        continue;
+      }
+      const ms = milestonesOf(lines, (await env.DB.prepare('SELECT one_time FROM quoter_quotes WHERE id = ?').bind(r.id).first())?.one_time ?? null);
+      await saveExtras(env, r.id, {}, ms);
       await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
       out.details++;
     }
@@ -420,7 +444,7 @@ export async function pullStatus(env) {
   const SP = await import('./scalepad.js');
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
   return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null,
-    checking: st.full ? { started: st.full.started, read: st.full.read, total: st.full.total || null } : null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
+    checking: st.full ? { started: st.full.started, read: st.full.read, total: st.full.total || null } : null, linesError: st.linesError || null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
 }
 
 // Check Quoter, from the tab: anyone who can see it can start one, once every few minutes.

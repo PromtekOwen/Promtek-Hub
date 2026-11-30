@@ -80,23 +80,32 @@ export const dateOf = (q, names, re) => asIso(pickField(q, names, re, looksDate)
 
 // A quote from ScalePad, in the shape Quoter's webhook sends, so one path saves both.
 export function toHookShape(q, { withLines = false } = {}) {
-  const st = stageOf(pickField(q, ['status', 'quote_status', 'state', 'status_name', 'stage', 'quoteStatus'], /status|state/i, (v) => typeof v === 'string'));
+  const st0 = stageOf(pickField(q, ['status', 'quote_status', 'state', 'status_name', 'stage', 'quoteStatus'], /status|state/i, (v) => typeof v === 'string'));
+  // Quoter says pending for published and sent alike; whether the email went, and how far, says which.
+  const st = { ...st0 };
+  if (st.status === 'pending' && !st.stage) {
+    const email = String(q.email_status || '').toLowerCase();
+    st.stage = q.email_first_sent_at || /deliver|open|click|sent|bounce|undeliver/.test(email)
+      ? `Sent${email && !/^sent$/.test(email) ? `: ${email.replace(/_/g, ' ')}` : ''}` : 'Published';
+  }
   const contact = q.contact || q.person || q.primary_contact || {};
   const owner = q.owner || q.quote_owner || q.user || {};
   const totals = q.totals || q.total || {};
   const shaped = {
     id: s(q.id, q.public_id, q.quote_id),
-    number: s(q.quote_number, q.number, q.custom_number),
+    // The number people use is the custom one (the Jira key); Quoter's own count is the fallback.
+    number: s(q.custom_number, q.quote_number, q.number),
     name: s(q.name, q.title),
     status: st.status,
     stage: st.stage,
     won_date: dateOf(q, ['won_at', 'won_date', 'accepted_at', 'ordered_at', 'wonAt'], /^won|accepted_?(at|date|on)$/i),
     expiry_date: dateOf(q, ['expired_at', 'expiry_date', 'expires_at', 'expiredAt'], /expir/i),
-    total: { upfront: n(totals.upfront ?? totals.one_time ?? totals.total_upfront ?? q.total_upfront ?? totals.grand_total), recurring: n(totals.recurring ?? totals.monthly ?? q.total_recurring) },
+    total: { upfront: n(q.one_time_total_decimal ?? q.one_time_discounted_subtotal_decimal ?? q.one_time_subtotal_decimal ?? totals.upfront ?? totals.one_time ?? totals.total_upfront ?? q.total_upfront ?? totals.grand_total),
+      recurring: n(q.monthly_total_decimal ?? q.monthly_discounted_subtotal_decimal ?? totals.recurring ?? totals.monthly ?? q.total_recurring) },
     currency: { code: s(q.currency_iso, q.currency?.code, q.currency_code, typeof q.currency === 'string' ? q.currency : null) },
-    person: { first_name: s(contact.first_name), last_name: s(contact.last_name), email_address: s(contact.email, contact.email_address),
-      organization: s(q.client?.name, q.client_name, contact.organization, contact.client_name, contact.client?.name) },
-    quote_owner: { full_name: s(owner.full_name, owner.name, [owner.first_name, owner.last_name].filter(Boolean).join(' ')), email: s(owner.email) },
+    person: { first_name: s(contact.first_name, q.billing_first_name), last_name: s(contact.last_name, q.billing_last_name), email_address: s(contact.email, contact.email_address, q.billing_email, q.billing_email_address),
+      organization: s(q.client?.name, q.billing_organization, q.client_name, contact.organization, contact.client_name, contact.client?.name) },
+    quote_owner: { full_name: s(owner.full_name, owner.name, [owner.first_name, owner.last_name].filter(Boolean).join(' '), q.owner_name, q.user_name, q.sales_rep_name), email: s(owner.email, q.owner_email) },
     form: { title: s(q.template?.name, q.template?.title, q.template_name, q.form?.title) },
     revision: q.revision ?? q.revision_number ?? null,
     parent_quote_id: s(q.parent_quote_id, q.parent_id),
@@ -115,7 +124,7 @@ export async function sample(env) {
   const short = (v, d = 0) => {
     if (v == null || typeof v !== 'object') return typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v;
     if (Array.isArray(v)) return d > 1 ? `[${v.length} items]` : v.slice(0, 2).map((x) => short(x, d + 1));
-    return d > 2 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, 40).map(([k, x]) => [k, short(x, d + 1)]));
+    return d > 2 ? `{${Object.keys(v).slice(0, 12).join(', ')}}` : Object.fromEntries(Object.entries(v).slice(0, d === 0 ? 300 : 40).map(([k, x]) => [k, short(x, d + 1)]));
   };
   const out = {};
   let row = null;
@@ -137,5 +146,19 @@ export async function sample(env) {
       break;
     } catch (err) { out.singleQuote.push({ by: k, id, ok: false, error: err.message }); }
   }
+  // Its lines another way: the line items list, filtered to the quote.
+  out.lineItems = [];
+  for (const path of [`/line-items?filter[quote_id]=${encodeURIComponent(row.id)}&page_size=3`, `/quotes/${encodeURIComponent(row.id)}/line-items?page_size=3`, `/quotes/${encodeURIComponent(row.id)}/sections`]) {
+    try { const r = await sp(env, path); out.lineItems.push({ path, ok: true, result: short(r) }); break; }
+    catch (err) { out.lineItems.push({ path, ok: false, error: err.message }); }
+  }
   return out;
+}
+
+// A quote's lines: from the quote itself, or else the line items list filtered to it.
+export async function quoteLines(env, id, budget) {
+  try { const one = await sp(env, `/quotes/${encodeURIComponent(id)}`, { budget }); return linesOf(one?.data || one); }
+  catch (err) { if (err.upstream !== 404) throw err; }
+  const r = await sp(env, `/line-items?filter[quote_id]=${encodeURIComponent(id)}&page_size=100`, { budget });
+  return page(r).rows.map((l) => ({ name: s(l.name, l.title), quantity: n(l.quantity ?? l.qty) ?? 0, options: l.options }));
 }

@@ -2439,6 +2439,7 @@ function quoteHookHtml() {
         <div class="bar${a.checking.total ? '' : ' bar-busy'}" aria-hidden="true"><span style="width:${a.checking.total ? Math.min(100, Math.round((a.checking.read / a.checking.total) * 100)) : 30}%"></span></div>` : '';
       return `${prog}<p>${a.at ? `Last read ${esc(when(a.at))}${a.last ? `: ${n(a.last.saved)} ${a.last.saved === 1 ? 'quote' : 'quotes'} saved, lines read for ${n(a.last.details)}` : ''}.` : 'Not read yet.'} ${a.backfillDone || a.checking ? '' : 'Still reading the earlier quotes, a few pages each run.'}${a.lastFullCheck ? ` Every quote last checked ${esc(when(a.lastFullCheck))}.` : ''}</p>
         ${a.error ? `<p class="bad">${esc(a.error)}</p>` : ''}
+        ${a.linesError ? `<p class="muted small">Quotes' lines (for the invoicing milestones) couldn't be read: ${esc(a.linesError)}</p>` : ''}
         <p class="row"><button class="btn secondary" data-qh-pull>Read from Quoter now</button><button class="btn secondary" data-qh-sample>What ScalePad sends</button></p>
         ${spSample ? `<div class="qh-sample">${spSample.error ? `<p class="bad">${esc(spSample.error)}</p>` : `
           <p class="help">One quote as ScalePad lists it, then as it gives a single quote. Copy this to check the field names.</p>
