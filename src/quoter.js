@@ -171,7 +171,8 @@ export async function settings(env) {
   try { saved = JSON.parse((await getState(env, 'quoter_settings')) || '{}'); } catch { saved = {}; }
   const d = DEFAULT_SETTINGS;
   return {
-    enabled: Boolean(saved.enabled),
+    // With ScalePad's key, building quotes is on unless an admin has switched it off since.
+    enabled: viaScalePad(env) ? saved.spEnabled !== false : Boolean(saved.enabled),
     templates: { ...d.templates, ...(saved.templates || {}) },
     labour: Object.fromEntries(Object.keys(d.labour).map((k) => [k, { ...d.labour[k], ...(saved.labour?.[k] || {}) }])),
     sprintUnits: Number(saved.sprintUnits) > 0 ? Number(saved.sprintUnits) : d.sprintUnits,
@@ -221,7 +222,10 @@ export async function saveSettings(env, viewer, body) {
     deliveryImage: body.deliveryImage === undefined ? now.deliveryImage : /^https:\/\/\S+$/i.test(String(body.deliveryImage).trim()) ? String(body.deliveryImage).trim().slice(0, 500) : '',
     deliveryProcess: body.deliveryProcess === undefined ? now.deliveryProcess : Boolean(body.deliveryProcess),
   };
-  if (next.enabled && !configured(env)) throw refuse('Add the Quoter API key to the Worker first (QUOTER_CLIENT_ID and QUOTER_CLIENT_SECRET).');
+  if (next.enabled && !configured(env)) throw refuse('Add the ScalePad API key to the Worker first (SCALEPAD_API_KEY).');
+  let saved = {};
+  try { saved = JSON.parse((await getState(env, 'quoter_settings')) || '{}'); } catch { saved = {}; }
+  if (viaScalePad(env)) next.spEnabled = next.enabled; else if (saved.spEnabled !== undefined) next.spEnabled = saved.spEnabled;
   await setState(env, 'quoter_settings', JSON.stringify(next));
   return { ok: true, settings: next };
 }
@@ -475,12 +479,14 @@ export async function flushCosts(env, { max = 10, only = null } = {}) {
     try {
       let id = it.source === 'api' ? it.id : null;
       if (!id) {
-        const found = await call(env, `/items?name=${encodeURIComponent(it.name)}&limit=20`, { budget });
+        const found = viaScalePad(env)
+          ? { data: (await import('./scalepad.js')).page(await call(env, `/items?filter[name]=${encodeURIComponent(`eq:${it.name}`)}&page_size=20`, { budget })).rows }
+          : await call(env, `/items?name=${encodeURIComponent(it.name)}&limit=20`, { budget });
         const hit = (found?.data || []).find((x) => String(x.name || '').trim().toLowerCase() === it.name.trim().toLowerCase() && (!it.code || !x.code || String(x.code) === String(it.code)));
         id = hit ? String(hit.id) : null;
       }
       if (!id) { missing++; continue; }
-      await call(env, `/items/${id}`, { method: 'PATCH', budget, body: { cost_decimal: String(q.cost), pricing_scheme: /flat/i.test(it.pricing_type || '') ? 'flat' : 'per_unit' } });
+      await call(env, `/items/${id}`, { method: 'PATCH', budget, body: { cost_decimal: String(q.cost), ...(viaScalePad(env) ? { cost_type: 'amount' } : {}), pricing_scheme: /flat/i.test(it.pricing_type || '') ? 'flat' : 'per_unit' } });
       done++;
     } catch (err) { console.warn('Cost not sent to Quoter:', err.message); left.push(q); }
   }
@@ -531,20 +537,56 @@ export async function contactId(env, c, budget) {
   return String(made.id);
 }
 
-// Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found or
-// made from its email and organisation, and the quote can carry its own number (the Jira key).
-export async function createQuote(env, { contact: c, templateId, name, currency, letter = null, number = null, country = 'uk' }, budget) {
+// ScalePad's address shape, from the contact's lines.
+const spAddress = (c, country) => ({ country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { address_line_1: String(c.address).slice(0, 200) } : {}),
+  ...(c.address2 ? { address_line_2: String(c.address2).slice(0, 200) } : {}), ...(c.city ? { city: String(c.city).slice(0, 100) } : {}), ...(c.postcode ? { postal_code: String(c.postcode).slice(0, 20) } : {}) });
+
+// The customer's contact in Quoter, by email (and organisation, where one email is on several).
+async function spFindContact(env, c, budget) {
+  const SP = await import('./scalepad.js');
+  const email = String(c.email).trim().toLowerCase();
+  const r = await call(env, `/contacts?filter[billing_email]=${encodeURIComponent(`eq:${email}`)}&page_size=10`, { budget }).catch(() => null);
+  const rows = SP.page(r).rows.filter((x) => String(x.billing_email || x.email || '').toLowerCase() === email);
+  const org = String(c.organization || '').trim().toLowerCase();
+  return rows.find((x) => String(x.billing_organization || x.client?.name || '').trim().toLowerCase() === org) || rows[0] || null;
+}
+async function spMakeContact(env, c, country, budget) {
+  const body = (address) => ({ billing_email: c.email, billing_first_name: c.firstName, billing_last_name: c.lastName || '-', billing_organization: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(),
+    ...(c.phone ? { billing_work_phone: c.phone } : {}), ...(c.mobile ? { billing_mobile_phone: c.mobile } : {}), ...(c.title ? { title: c.title } : {}), billing_address: address });
+  try { return await call(env, '/contacts', { method: 'POST', budget, body: body(spAddress(c, country)) }); }
+  // If Quoter won't take the address as given, the contact is made with its country only, and the address added in Quoter.
+  catch (err) { if (/address/i.test(err.message)) return call(env, '/contacts', { method: 'POST', budget, body: body({ country_code: spAddress(c, country).country_code }) }); throw err; }
+}
+
+// Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found (or
+// made) from its email and organisation, the quote can carry its own number (the Jira key), and it's
+// put in the name of whoever made it, if they're a Quoter user.
+export async function createQuote(env, { contact: c, templateId, name, currency, letter = null, number = null, country = 'uk', owner = null }, budget) {
   if (viaScalePad(env)) {
-    const made = await call(env, '/quotes', { method: 'POST', budget, body: {
-      template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number ? { custom_number: number } : {}),
-      contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '', client_name: c.organization || `${c.firstName} ${c.lastName || ''}`.trim(),
-        ...(c.phone ? { work_phone: c.phone } : {}), ...(c.title ? { title: c.title } : {}) },
-      billing_address: { country_code: c.country || (country === 'sa' ? 'ZA' : 'GB'), ...(c.address ? { line1: c.address } : {}), ...(c.address2 ? { line2: c.address2 } : {}),
-        ...(c.city ? { city: c.city } : {}), ...(c.postcode ? { postal_code: c.postcode } : {}) },
-      ...(letter ? { cover_page: { content: letter } } : {}),
-    } });
+    let found = await spFindContact(env, c, budget);
+    const make = async ({ withOwner = true, fullAddress = true } = {}) => {
+      const client = found?.client?.id ? { client_id: String(found.client.id) } : { client_name: c.organization || found?.billing_organization || `${c.firstName} ${c.lastName || ''}`.trim() };
+      return call(env, '/quotes', { method: 'POST', budget, body: {
+        template_id: templateId, name: String(name || '').slice(0, 75), currency_iso: currency, ...(number ? { custom_number: String(number).slice(0, 250) } : {}),
+        contact: { email: c.email, first_name: c.firstName, last_name: c.lastName || '-', ...client },
+        billing_address: fullAddress ? spAddress(c, country) : { country_code: spAddress(c, country).country_code },
+        ...(withOwner && owner ? { owner: { email: owner } } : {}),
+        ...(letter ? { cover_page: { content: letter } } : {}),
+      } });
+    };
+    let made = null;
+    const opts = { withOwner: true, fullAddress: true };
+    for (let attempt = 0; attempt < 4 && !made; attempt++) {
+      try { made = await make(opts); } catch (err) {
+        const m = String(err.message);
+        if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
+        if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
+        if (!found && /contact|client/i.test(m)) { found = await spMakeContact(env, c, country, budget); found = found?.data || found; continue; }
+        throw err;
+      }
+    }
     const q = made?.data || made;
-    return { id: String(q.id ?? q.public_id), number: q.quote_number || q.custom_number || number || null };
+    return { id: String(q.id ?? q.public_id), number: q.custom_number || q.quote_number || number || null };
   }
   const cid = await contactId(env, c, budget);
   const made = await call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: templateId, name, currency_abbr: currency, ...(letter ? { cover_letter: letter } : {}) } });
@@ -571,7 +613,7 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const newItems = lines.filter((l) => l.add_to_catalogue && !l.item_id && country === 'uk');
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
-      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter, number: quote.quote_key || null, country }, budget);
+      const made = await createQuote(env, { contact: c, templateId: tpl.id, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0 };
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
     }
@@ -579,13 +621,18 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const id = pending.newItems[0];
       const l = lines.find((x) => x.id === id);
       if (l) {
-        const item = await call(env, '/items', { method: 'POST', budget, body: {
+        const item = await call(env, '/items', { method: 'POST', budget, body: viaScalePad(env) ? {
+          name: l.name, category: l.category || 'Hardware', pricing_scheme: 'per_unit', ...(l.part_number ? { code: l.part_number } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
+          ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { sku: l.supplier_sku } : {}), ...(l.description ? { description: html(l.description) } : {}),
+          ...(l.unit_price != null ? { price_decimal: String(Number(l.unit_price)) } : {}), ...(l.unit_cost != null ? { cost_decimal: String(Number(l.unit_cost)), cost_type: 'amount' } : {}),
+          taxable: l.taxable !== 0,
+        } : {
           name: l.name, category: l.category || 'Hardware', ...(l.part_number ? { code: l.part_number } : {}), ...(l.manufacturer ? { manufacturer: l.manufacturer } : {}),
           ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplier_sku ? { sku: l.supplier_sku } : {}), ...(l.description ? { description: html(l.description) } : {}),
           ...(l.unit_price != null ? { price_decimal: Number(l.unit_price) } : {}), ...(l.unit_cost != null ? { cost_decimal: Number(l.unit_cost) } : {}),
           taxable: l.taxable !== 0,
         } });
-        await env.DB.prepare('UPDATE quote_lines SET item_id = ?, add_to_catalogue = 0 WHERE id = ?').bind(String(item.id), id).run();
+        await env.DB.prepare('UPDATE quote_lines SET item_id = ?, add_to_catalogue = 0 WHERE id = ?').bind(String((item?.data || item).id), id).run();
       }
       pending.newItems.shift();
       await save({ quoter_pending: JSON.stringify(pending) });

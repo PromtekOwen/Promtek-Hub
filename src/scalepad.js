@@ -6,7 +6,13 @@ const BASE = 'https://api.scalepad.com/quoter/v1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const connected = (env) => Boolean(env.SCALEPAD_API_KEY);
 
-const errorText = (data) => (Array.isArray(data?.errors) ? data.errors.map((e) => e.detail || e.title || e.code).filter(Boolean).join('; ') : data?.message || data?.error || '');
+// Its errors, with the field each is about (line_items[0].name and the like) where it says.
+const errorText = (data) => {
+  const where = (e) => e.source?.pointer || e.source?.parameter || e.path || e.field || e.loc || '';
+  if (Array.isArray(data?.errors)) return data.errors.map((e) => { const t = e.detail || e.message || e.title || e.code; const w = String(where(e) || '').replace(/^\/+/, ''); return t ? `${w ? `${w}: ` : ''}${t}` : null; }).filter(Boolean).join('; ');
+  if (data?.errors && typeof data.errors === 'object') return Object.entries(data.errors).map(([k, v]) => `${k}: ${[].concat(v).join(', ')}`).join('; ');
+  return data?.message || data?.detail || data?.error || '';
+};
 
 // One call. budget: { left } shared across a run, so no run makes too many calls out.
 export async function sp(env, path, { method = 'GET', body = null, budget = null } = {}) {

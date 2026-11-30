@@ -2581,7 +2581,7 @@ function quoterSettingsHtml() {
     <p class="help"><img src="/quote/promtek-delivery-process.jpg" alt="" style="max-width:220px;display:block;margin:.4rem 0;border:1px solid var(--line);border-radius:8px">
       Quoter fetches the picture from the hub. If the hub can't be reached from outside Promtek, upload the picture to Quoter and paste its address here instead.</p>
     <label>Picture address (optional)<input data-qr-delivery-image value="${esc(st.deliveryImage || '')}" placeholder="https://promtek.quoter.com/images/..."></label>
-    <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Show Build Quote on quotes</label>
+    <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Build quotes in Quoter: Build Quote on quotes, and Make it in Quoter in the Contract builder</label>
     <div class="row" style="margin-top:1rem"><button class="btn" data-qr-save>Save</button></div>
     <div class="result" id="qr-result" role="status"></div></div>`;
 }

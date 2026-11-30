@@ -553,7 +553,7 @@ export async function sendToQuoter(env, viewer, { id }) {
   mustBuild(viewer);
   const Q = await import('./quoter.js');
   const st = await Q.settings(env);
-  if (!st.enabled || !Q.configured(env)) throw bad('Quoter isn\'t switched on yet: add the API key and switch it on in the Sales tile\'s Quoter settings.');
+  if (!st.enabled || !Q.configured(env)) throw bad('Building quotes in Quoter is switched off in the Sales tile\'s Quoter settings.');
   const d = await env.DB.prepare('SELECT * FROM contract_drafts WHERE id = ?').bind(Number(id)).first();
   if (!d || !countriesOf(viewer).includes(d.country)) throw bad('That draft is no longer here.', 404);
   if (d.quoter_id) throw bad(`It's already in Quoter${d.quote_number ? ` as ${d.quote_number}` : ''}.`);
@@ -585,7 +585,7 @@ export async function sendToQuoter(env, viewer, { id }) {
   try {
     const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
       city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
-      templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country }, budget);
+      templateId: tpl.id, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null }, budget);
     quoterId = String(made.id);
     await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
       .bind(quoterId, made.number || null, 'sent', now(), d.id).run();
