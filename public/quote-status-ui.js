@@ -10,7 +10,7 @@ const STATUS_NAMES = { draft: 'Draft', pending: 'Pending', accepted: 'Accepted',
 const VIEWS = [['quotes', 'Quotes'], ['customers', 'Customers'], ['team', 'Sales team'], ['pipeline', 'Upcoming'], ['insights', 'Insights']];
 
 const TEAM_NAMES = { projecting: 'Projecting', service: 'Service' };
-const S = { team: '', adding: false, country: 'uk', year: String(new Date().getFullYear()), status: 'all', owner: '', search: '', show: 'quotes', open: null, log: null, data: null, sort: 'created', error: null };
+const S = { team: '', checking: false, country: 'uk', year: String(new Date().getFullYear()), status: 'all', owner: '', search: '', show: 'quotes', open: null, log: null, data: null, sort: 'created', error: null };
 
 export function init(helpers) {
   if (H) { H = helpers; return; }
@@ -56,8 +56,9 @@ function base() {
 function shown() {
   const q = S.search.trim().toLowerCase();
   const rows = S.status === 'draft' ? live().filter((r) => r.country === S.country && r.status === 'draft' && (!S.owner || r.owner_name === S.owner))
-    : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden) : base();
-  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed'
+    : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden)
+    : S.status === 'missing' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden) : base();
+  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed' || S.status === 'missing'
       || (S.status === 'won' ? isWon(r) : S.status === 'sent' ? isSent(r) : S.status === 'published' ? r.status === 'pending' && !isSent(r) : r.status === S.status))
     && (!q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q))))
     .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
@@ -130,8 +131,8 @@ function quotesHtml() {
       <input type="search" data-qs-search placeholder="Search quote, customer or name" value="${esc(S.search)}" aria-label="Search">
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn secondary" data-qs-csv>Download CSV</button>
-      <button class="btn secondary" data-qs-add>Add a quote</button>
-    </div>${staleNote()}${S.adding ? addHtml() : ''}`;
+      ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
+    </div>${checkNote()}${staleNote()}${missingNote()}`;
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>`;
   const body = rows.slice(0, 400).map((r) => {
     const open = S.open === r.id;
@@ -149,21 +150,21 @@ function quotesHtml() {
       <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
 }
 
-// A quote Quoter's deliveries missed, added by hand.
-function addHtml() {
-  const f = (label, input) => `<label>${label}${input}</label>`;
-  const today = new Date().toISOString().slice(0, 10);
-  return `<div class="card qs-add" data-qs-addform><h2 style="margin-top:0">Add a quote</h2>
-    <div class="qs-fields">
-      ${f('Quote number', '<input name="number">')}${f('Customer', '<input name="customer" required>')}${f('Quote name', '<input name="name" required>')}
-      ${f('Quoted by', `<input name="owner_name" value="${esc(H.me?.()?.employee?.name || '')}">`)}
-      ${f('Status', `<select name="status">${['pending', 'accepted', 'ordered', 'lost'].map((x) => `<option value="${x}">${STATUS_NAMES[x]}</option>`).join('')}</select>`)}
-      ${f('Created', `<input type="date" name="created" value="${today}">`)}${f('Won date', '<input type="date" name="won_date">')}
-      ${f('One-time total', '<input type="number" step="0.01" min="0" name="one_time" required>')}${f('Monthly total', '<input type="number" step="0.01" min="0" name="monthly">')}
-      ${f('Team', `<select name="team">${Object.entries(TEAM_NAMES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>`)}
-    </div>
-    <p class="help">For a quote Quoter's deliveries missed. When Quoter next sends a quote with the same number, it takes this one over.</p>
-    <p class="row"><button class="btn" data-qs-add-save>Add it</button><button class="btn secondary" data-qs-add-cancel>Cancel</button></p></div>`;
+// Where the last check of Quoter got to.
+function checkNote() {
+  const q = S.data.quoter;
+  if (!q?.connected) return '';
+  const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  if (q.checking) return `<p class="qs-stale muted small">Checking every quote in Quoter: ${q.checking.read} read so far. It carries on in the background; reload to see it finish.</p>`;
+  return `<p class="qs-stale muted small">${q.lastFullCheck ? `Every quote last checked against Quoter ${esc(when(q.lastFullCheck))}` : 'Not yet checked against every quote in Quoter'}${q.at ? `; changes read ${esc(when(q.at))}` : ''}.${q.error ? ` <span class="bad">${esc(q.error)}</span>` : ''}</p>`;
+}
+
+// Quotes in the hub that the last full check didn't find in Quoter: from the spreadsheet or added by hand.
+function missingNote() {
+  const rows = (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden);
+  if (!rows.length) return '';
+  return `<p class="qs-stale muted small">${rows.length} ${rows.length === 1 ? 'quote here wasn\'t' : 'quotes here weren\'t'} found in Quoter.
+    <button class="linklike" data-qs-status="missing">${S.status === 'missing' ? 'Showing them' : 'Show them'}</button>${S.data.canManage ? ' to remove any that shouldn\'t be here' : ''}.</p>`;
 }
 
 // Pending quotes left out for having gone two months without an update, with the choice to show them.
@@ -181,7 +182,7 @@ function detailHtml(r) {
   const log = S.log?.id === r.id ? S.log.rows : null;
   return `<div class="qs-detail-box">
       <div class="qs-detail-head"><span class="muted">${[r.contact_name && `Contact ${esc(r.contact_name)}${r.contact_email ? ` (${esc(r.contact_email)})` : ''}`, r.expiry_date && `Expires ${dayText(r.expiry_date)}`,
-        r.source === 'sheet' && !r.quoter_id ? 'From the spreadsheet, until Quoter sends it' : null].filter(Boolean).join(' · ')}</span>
+        r.not_in_quoter ? 'Not found in Quoter at the last check' : r.source === 'sheet' && !r.quoter_id ? 'From the spreadsheet, until Quoter sends it' : r.source === 'manual' && !r.quoter_id ? 'Added by hand, until Quoter sends it' : null].filter(Boolean).join(' · ')}</span>
         ${r.hubQuote ? `<button class="btn secondary" data-qs-hub="${r.hubQuote}">Open in the quote builder</button>` : ''}
         ${S.data.canManage ? (r.hidden ? `<button class="btn secondary" data-qs-unhide="${r.id}">Put it back</button>` : `<button class="linklike" data-qs-hide="${r.id}">Remove from the list</button>`) : ''}</div>
       <p class="muted small qs-updated">Last updated ${dayText(r.last_update)}${r.stale ? `: over ${S.data.staleMonths || 2} months ago, so it's left out of the list and figures until it's updated` : ''}${r.dups?.length ? `. Also quoted under this number: ${r.dups.map((d) => `${esc(d.name || 'a quote')} (${esc(d.status)}, ${money(d.one_time)})`).join('; ')}, which ${r.dups.length === 1 ? 'isn\'t' : 'aren\'t'} counted: only one quote a number is, the one furthest along or, of equals, the latest` : ''}.</p>
@@ -425,13 +426,13 @@ async function onClick(e) {
     return;
   }
   if (t('[data-qs-stale]')) { S.showStale = !S.showStale; return redraw(); }
-  if (t('[data-qs-add]')) { S.adding = !S.adding; return redraw(); }
-  if (t('[data-qs-add-cancel]')) { S.adding = false; return redraw(); }
-  if (t('[data-qs-add-save]')) {
-    const form = view.querySelector('[data-qs-addform]');
-    const body = Object.fromEntries([...form.querySelectorAll('[name]')].map((el) => [el.name, el.value]));
-    body.currency = S.country === 'sa' ? 'ZAR' : 'GBP';
-    try { await post('add', body); S.adding = false; H.toast('Added'); await reload(); } catch (err) { H.toast(err.message); }
+  if (t('[data-qs-check]')) {
+    S.checking = true; await redraw();
+    try {
+      const r = await post('check', {});
+      H.toast(r.recent ? 'Checked a few minutes ago' : r.checking ? `${r.checking.read} quotes checked so far; the rest carry on in the background` : `Every quote checked: ${r.lastFullCount ?? r.saved ?? 0} in Quoter`);
+    } catch (err) { H.toast(err.message); }
+    S.checking = false; await reload();
     return;
   }
   if (t('[data-qs-csv]')) return downloadCsv();

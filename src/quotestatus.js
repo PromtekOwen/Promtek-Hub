@@ -254,7 +254,10 @@ export async function list(env, viewer) {
     ...r, country: countryOf(r),
     hubQuote: byQuoter.get(String(r.quoter_id)) || byKey.get(String(r.number || '').toUpperCase().replace(/\s*V\d+$/i, '')) || null,
   }));
-  const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS };
+  // Once every quote in Quoter has been checked, hub quotes it didn't find (from the spreadsheet, or added by hand) are marked.
+  const pull = await pullStatus(env).catch(() => null);
+  if (pull?.lastFullCheck) for (const r of rows) if (!r.quoter_id && r.source !== 'quoter' && String(r.created_at || '') < pull.lastFullCheck) r.not_in_quoter = true;
+  const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS, quoter: pull ? { connected: pull.connected, checking: pull.checking, lastFullCheck: pull.lastFullCheck, at: pull.at, error: pull.error } : null };
   if (viewer.isAdmin) out.hook = await hookStatus(env);
   return out;
 }
@@ -343,14 +346,18 @@ const DETAILS_PER_RUN = 12;
 // for quotes whose deliveries were missed. The first time it reads them all, over as many runs as it
 // takes; after that, only what's changed since. Quotes changed since their lines were last read have
 // them read too, a few each run, for their invoicing milestones.
-export async function pullFromQuoter(env, { force = false } = {}) {
+// check: go through every quote in Quoter, past and present, correcting each in the hub and adding any
+// missing; it carries on over the next runs if there are more than one run can read.
+export async function pullFromQuoter(env, { force = false, check = false } = {}) {
   const SP = await import('./scalepad.js');
   if (!SP.connected(env)) return { skipped: 'not connected' };
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
-  if (!force && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
+  if (check && !st.full) st.full = { cursor: null, started: new Date().toISOString(), read: 0 };
+  if (!force && !st.full && st.at && Date.now() - Date.parse(st.at) < PULL_EVERY) return { skipped: 'recently' };
   const budget = { left: PULL_CALLS };
   const out = { read: 0, saved: 0, details: 0 };
-  let cursor = st.backfillDone ? null : st.cursor || null;
+  const full = st.full || null;
+  let cursor = full ? full.cursor : st.backfillDone ? null : st.cursor || null;
   let newest = st.newest || null;
   try {
     for (;;) {
@@ -363,14 +370,21 @@ export async function pullFromQuoter(env, { force = false } = {}) {
         const q2 = SP.toHookShape(raw);
         out.read++;
         if (!q2.id || q2.draftRevision) continue;
-        if (st.backfillDone && st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
+        if (!full && st.backfillDone && st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
         if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
         await saveFromQuoter(env, q2);
         out.saved++;
       }
       cursor = next;
-      if (!st.backfillDone) st.cursor = next;
-      if (older || !next || !rows.length) { if (!next || !rows.length) st.backfillDone = true; break; }
+      if (full) { full.cursor = next; full.read += rows.length; }
+      else if (!st.backfillDone) st.cursor = next;
+      if (older || !next || !rows.length) {
+        if (!next || !rows.length) {
+          st.backfillDone = true;
+          if (full) { st.lastFullCheck = full.started; st.lastFullCount = full.read; st.full = null; out.checked = true; }
+        }
+        break;
+      }
     }
     st.newest = newest;
     st.error = null;
@@ -403,7 +417,19 @@ export async function pullFromQuoter(env, { force = false } = {}) {
 export async function pullStatus(env) {
   const SP = await import('./scalepad.js');
   const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
-  return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null };
+  return { connected: SP.connected(env), at: st.at || null, last: st.last || null, error: st.error || null, backfillDone: Boolean(st.backfillDone), sample: st.sample || null, detailSample: st.detailSample || null,
+    checking: st.full ? { started: st.full.started, read: st.full.read } : null, lastFullCheck: st.lastFullCheck || null, lastFullCount: st.lastFullCount ?? null };
+}
+
+// Check Quoter, from the tab: anyone who can see it can start one, once every few minutes.
+export async function checkQuoter(env, viewer) {
+  mustSee(viewer);
+  const SP = await import('./scalepad.js');
+  if (!SP.connected(env)) throw Object.assign(new Error('Quoter isn\'t connected to the hub yet (the SCALEPAD_API_KEY secret).'), { status: 400 });
+  const st = JSON.parse((await getState(env, 'quoter_pull')) || '{}');
+  if (!st.full && st.lastFullCheck && Date.now() - Date.parse(st.lastFullCheck) < 3 * 60 * 1000) return { ...(await pullStatus(env)), recent: true };
+  const r = await pullFromQuoter(env, { force: true, check: true });
+  return { ...r, ...(await pullStatus(env)) };
 }
 
 // ---------- adding a quote by hand ----------

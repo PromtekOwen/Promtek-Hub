@@ -989,6 +989,7 @@ async function route(request, env, url, user) {
     if (method === 'POST' && sub === 'edit') return json(await QS.edit(env, user, body));
     if (method === 'POST' && sub === 'hide') return json(await QS.hide(env, user, body));
     if (method === 'POST' && sub === 'add') return json(await QS.add(env, user, body));
+    if (method === 'POST' && sub === 'check') return json(await QS.checkQuoter(env, user));
     if (method === 'POST' && sub === 'pull') {
       if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);
       return json({ ...(await QS.pullFromQuoter(env, { force: true })), status: await QS.pullStatus(env) });

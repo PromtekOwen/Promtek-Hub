@@ -83,7 +83,7 @@ export const FEATURES = [
   f('quotes', 'quotestatus', 'Quote status: every Quoter quote\'s status straight from Quoter, with expected orders, conversion by customer and salesperson, and a history of changes', '2026-11-28'),
   f('quotes', 'quotelikelihood', 'Quote status: each pending quote\'s likelihood of being won, from the customer\'s track record, value, kind of quote, who quoted and its age, with expected revenue from pending and an Insights view of trends and win rates', '2026-11-28'),
   f('quotes', 'quotestatustidy', 'Quote status: one quote per number, pending quotes untouched for two months left out, and quotes can be corrected or removed', '2026-11-28'),
-  f('quotes', 'quoteteams', 'Quote status: each quote\'s team, quotes added by hand, the share invoiced on order acknowledgement, and Monday reminders to leads for quotes with no expected month', '2026-11-28'),
+  f('quotes', 'quoteteams', 'Quote status: each quote\'s team, Check Quoter to put every quote right and bring in past ones, the share invoiced on order acknowledgement, and Monday reminders to leads for quotes with no expected month', '2026-11-28'),
   f('quotes', 'quoterstatuses', 'Quote status: every quote read from Quoter through the ScalePad API, with Quoter\'s own statuses (Draft, Published, Sent, Won, Lost, Expired)', '2026-11-28'),
   f('contracts', 'toquoter', 'Contract builder: Make it in Quoter, with every line priced', '2026-11-28'),
   f('quotes', 'costs', 'Change an item\'s cost on the quote, or use Stock\'s or the supplier\'s price, and send it to Quoter\'s item list', '2026-11-28'),
