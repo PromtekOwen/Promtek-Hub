@@ -265,23 +265,26 @@ export async function transitionsOf(env, key, viewer = null) {
   return { transitions: transitions.filter((t) => statusAllowed(viewer, t.to?.name || t.name)).map((t) => ({ id: String(t.id), name: t.name, to: t.to?.name || t.name, cat: t.to?.statusCategory?.key || null })) };
 }
 
-// An order's due or start date, set from the Jobs timeline when it has neither: team leads, management,
-// admins and developers. It's written to the order's Epic in Jira, as them.
+// An order's or a category's due or start date, set from the Jobs timeline: team leads, management, admins
+// and developers. It's written to the Epic or category in Jira, as them; an empty date clears it.
 export const canSetDates = (v) => Boolean(v?.isLead || v?.isAdmin || v?.can?.developer || v?.groups?.includes('management'));
 export async function setOrderDate(env, viewer, { key, field, date }) {
   if (!canSetDates(viewer)) throw Object.assign(new Error('Team leads, management, admins and developers set order dates.'), { status: 403 });
   const k = String(key || '').toUpperCase();
   if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k)) throw new Error('That isn\'t an order.');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || !Number.isFinite(Date.parse(date))) throw new Error('Choose a date.');
+  const clear = date === '' || date === null;
+  if (!clear && (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || !Number.isFinite(Date.parse(date)))) throw new Error('Choose a date.');
   if (!['due', 'start'].includes(field)) throw new Error('Choose a due date or a start date.');
   const sf = field === 'start' ? await (await import('./stock.js')).startField(env) : 'duedate';
   if (!sf) throw new Error('Jira has no Start date field to set.');
   const issue = await getIssue(env, k, ['summary', 'issuetype', sf]);
-  if (!/epic/i.test(issue?.fields?.issuetype?.name || '')) throw new Error(`${k} isn't an order.`);
-  await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}`, { method: 'PUT', body: JSON.stringify({ fields: { [sf]: date } }) });
-  await record(env, viewer, { area: 'Jobs', action: field === 'due' ? 'set an order\'s due date' : 'set an order\'s start date', subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`.trim(),
-    changes: [{ label: field === 'due' ? 'Due date' : 'Start date', before: issue.fields?.[sf] || '', after: date }] }).catch(() => {});
-  return { ok: true, key: k, field, date };
+  const type = issue?.fields?.issuetype?.name || '';
+  if (!/epic/i.test(type) && !/^category\b/i.test(type)) throw new Error(`${k} isn't an order or a category.`);
+  await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}`, { method: 'PUT', body: JSON.stringify({ fields: { [sf]: clear ? null : date } }) });
+  const what = /epic/i.test(type) ? 'an order' : 'a category';
+  await record(env, viewer, { area: 'Jobs', action: `${clear ? 'cleared' : 'set'} ${what}'s ${field === 'due' ? 'due date' : 'start date'}`, subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`.trim(),
+    changes: [{ label: field === 'due' ? 'Due date' : 'Start date', before: issue.fields?.[sf] || '', after: clear ? '' : date }] }).catch(() => {});
+  return { ok: true, key: k, field, date: clear ? null : date };
 }
 
 export async function transition(env, viewer, { key, id }) {

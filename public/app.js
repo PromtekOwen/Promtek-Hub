@@ -2,7 +2,7 @@ import { MODULES } from './modules.js';
 import { TOURS } from './tours.js';
 import { suggestionsFor, closeDropdown } from './dropdown.js';
 import { listEditorHtml, listEditorClick } from './line-list.js';
-import { timelineHtml, scrollToToday } from './jobs-timeline.js';
+import { timelineHtml, scrollToToday, schedule as jtSchedule, barBoxHtml } from './jobs-timeline.js';
 
 // A link from a Jira ticket, /estimate/MES-123, opens that ticket's estimate. The
 // page itself is served for any address, so the link is turned into the page's own here.
@@ -7122,6 +7122,43 @@ async function jobsDecideHtml() {
 async function jobsClick(event) {
   const zoom = event.target.closest?.('[data-jt-zoom]');
   if (zoom) { jobsZoom = zoom.dataset.jtZoom; jobsTimelineRefresh({ toToday: true }); return true; }
+  // A bar on the timeline: its box, to change its dates or open it in Jira.
+  const bar = event.target.closest?.('[data-jt-bar]');
+  if (bar) {
+    view.querySelector('.jt-box')?.remove();
+    const key = bar.dataset.jtBar;
+    const o = (jobsData?.orders || []).find((x) => x.categories.some((c) => c.key === key));
+    const c = o?.categories.find((x) => x.key === key);
+    if (!c) return true;
+    const it = jtSchedule(o).items.find((i) => i.c.key === key);
+    const card = bar.closest('.jt-card');
+    card.insertAdjacentHTML('beforeend', barBoxHtml(c, it, { jiraBase: me.jiraBaseUrl, canSetDates: Boolean(jobsData?.canSetDates) }));
+    const box = card.querySelector('.jt-box');
+    const b = bar.getBoundingClientRect(); const k = card.getBoundingClientRect();
+    box.style.top = `${b.bottom - k.top + 6}px`;
+    box.style.left = `${Math.max(8, Math.min(b.left - k.left, k.width - box.offsetWidth - 8))}px`;
+    box.querySelector('input')?.focus();
+    return true;
+  }
+  if (event.target.closest?.('[data-jt-close]')) { view.querySelector('.jt-box')?.remove(); return true; }
+  const boxSave = event.target.closest?.('[data-jt-boxsave]');
+  if (boxSave) {
+    const key = boxSave.dataset.jtBoxsave;
+    const o = (jobsData?.orders || []).find((x) => x.categories.some((c) => c.key === key));
+    const c = o?.categories.find((x) => x.key === key);
+    const box = boxSave.closest('.jt-box');
+    const want = Object.fromEntries([...box.querySelectorAll('[data-jt-boxdate]')].map((el) => [el.dataset.jtBoxdate, el.value || '']));
+    const changed = ['start', 'due'].filter((f) => want[f] !== String(c?.[f] || '').slice(0, 10));
+    if (!changed.length) { box.remove(); return true; }
+    boxSave.disabled = true;
+    try {
+      for (const f of changed) { await api('/api/jobs/order-date', { method: 'POST', body: JSON.stringify({ key, field: f, date: want[f] }) }); c[f] = want[f] || null; }
+      toast(`${key}'s dates saved in Jira`);
+      box.remove();
+      jobsTimelineRefresh();
+    } catch (err) { toast(err.message); boxSave.disabled = false; }
+    return true;
+  }
   const setDate = event.target.closest?.('[data-jt-setdate]');
   if (setDate) {
     const key = setDate.dataset.jtSetdate; const field = setDate.dataset.field;

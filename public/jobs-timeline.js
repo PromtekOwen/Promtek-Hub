@@ -25,8 +25,12 @@ const fmtEnd = (t) => fmt(t - DAY);
 
 const daysFor = (seconds) => (seconds ? Math.max(1, Math.ceil(seconds / 3600 / DAY_HOURS)) : null);
 
-// Each order's categories placed in time, with how each was placed.
-export function schedule(order) {
+const todayDay = () => dayOf(new Date().toISOString());
+
+// Each order's categories placed in time, with how each was placed. Then kept live: anything that should
+// have started by today and isn't done runs from today for what's left of its estimate, and anything past
+// when it was meant to finish is overdue.
+export function schedule(order, today = todayDay()) {
   const cats = (order.categories || []).filter((c) => !c.legacy && NAMES[c.discipline]);
   const items = cats.map((c) => {
     const days = daysFor(c.estimateSeconds);
@@ -55,13 +59,32 @@ export function schedule(order) {
     if (cs) { i.end = cs; i.start = backWork(cs, i.days); i.how = 'finishing before the site visit'; }
     else if (oStart) { i.start = toWorkday(oStart); i.end = addWork(i.start, i.days); i.how = "the order's start date"; }
   }
-  const pe = parEnd();
+  let pe = parEnd();
   for (const i of comm.filter((x) => !x.end)) {
     if (pe) { i.start = toWorkday(pe); i.end = addWork(i.start, i.days); i.how = 'after Hardware, Software and Condor'; }
     else if (oStart) { i.start = toWorkday(oStart); i.end = addWork(i.start, i.days); i.how = "the order's start date"; }
   }
+  // Live: what's left of each unfinished item, from today if it should have started already.
+  const live = (i) => {
+    if (i.start == null || i.c.done) return;
+    i.planEnd = i.end;
+    if (i.start >= today) return;
+    const left = Math.max(1, daysFor(Math.max(0, (i.c.estimateSeconds || 0) - (i.c.loggedSeconds || 0))) || 1);
+    const end = addWork(today, left);
+    i.leftDays = left;
+    i.overdue = i.planEnd <= today;
+    if (end > i.end) { i.end = end; i.moved = true; }
+  };
+  par.forEach(live);
+  // A site visit placed after the other work moves with it.
+  const pe2 = parEnd();
+  for (const i of comm.filter((x) => x.how === 'after Hardware, Software and Condor' && pe2 && x.start < pe2 && !x.c.done)) {
+    const shift = pe2; i.start = toWorkday(shift); i.end = addWork(i.start, i.days); i.moved = true;
+  }
+  comm.forEach(live);
   // A site visit set to start before the work it needs is finished.
-  const late = comm.some((i) => i.start && pe && i.start < pe);
+  const pe3 = parEnd();
+  const late = comm.some((i) => !i.c.done && i.start && pe3 && i.start < pe3);
   return { items, late, dated: items.filter((i) => i.start != null), undated: items.filter((i) => i.start == null) };
 }
 
@@ -80,6 +103,20 @@ function setDateHtml(o, items, jiraBase) {
   return `<li class="jt-setdate"><div><a href="${esc(jiraBase)}/browse/${esc(o.key)}" target="_blank" rel="noopener"><strong>${esc(o.key)}</strong></a> ${esc(o.summary || '')} <span class="muted">· ${esc(o.customer || '')} · ${items.map((i) => esc(NAMES[i.c.discipline])).join(', ')}</span></div>
     <div class="row jt-setdate-row"><label>Date <input type="date" data-jt-date="${esc(o.key)}"></label>
       <button class="btn secondary small" data-jt-setdate="${esc(o.key)}" data-field="due">Set as due date</button><button class="btn secondary small" data-jt-setdate="${esc(o.key)}" data-field="start">Set as start date</button></div></li>`;
+}
+
+// The box a bar opens: its key (to Jira), its start and due dates to change, and how it's placed now.
+export function barBoxHtml(c, it, { jiraBase = '', canSetDates = false } = {}) {
+  const day = (t) => (t == null ? '' : new Date(t).toISOString().slice(0, 10));
+  return `<div class="jt-box" role="dialog" aria-label="${esc(NAMES[c.discipline])} ${esc(c.key)}">
+    <p class="jt-box-head"><a href="${esc(jiraBase)}/browse/${esc(c.key)}" target="_blank" rel="noopener"><strong>${esc(c.key)}</strong></a> ${esc(NAMES[c.discipline])} <button type="button" class="linklike jt-box-x" data-jt-close aria-label="Close">×</button></p>
+    <p class="small muted" style="margin:.2rem 0 .5rem">${it?.start != null ? `${fmt(it.start)} to ${fmtEnd(it.end)}` : 'Not placed yet'}${it?.overdue ? ` · <span class="bad">overdue since ${fmtEnd(it.planEnd)}</span>` : ''}${it?.leftDays ? ` · ${it.leftDays} working day${it.leftDays === 1 ? '' : 's'} left of its estimate` : ''}</p>
+    ${canSetDates ? `<div class="jt-box-dates"><label>Start date <input type="date" data-jt-boxdate="start" value="${esc(String(c.start || '').slice(0, 10))}"></label>
+      <label>Due date <input type="date" data-jt-boxdate="due" value="${esc(String(c.due || '').slice(0, 10))}"></label></div>
+      <p class="help" style="margin:.3rem 0">A due date sets when it finishes; with only a start date it runs on from then. Clear a date to go by the order's.</p>
+      <div class="row" style="margin:.3rem 0 0"><button class="btn small" data-jt-boxsave="${esc(c.key)}">Save in Jira</button><button class="linklike" data-jt-close>Cancel</button></div>`
+      : `<p class="small" style="margin:0">Start ${c.start ? fmt(dayOf(c.start)) : 'not set'}, due ${c.due ? fmt(dayOf(c.due)) : 'not set'}. Team leads set these.</p>`}
+  </div>`;
 }
 
 export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 'weeks', team = '', jiraBase = '', canSetDates = false } = {}) {
@@ -139,12 +176,17 @@ export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 
       const label = `<div class="jt-label jt-cat"><span class="jt-dot d-${esc(it.c.discipline)}"></span>${esc(NAMES[it.c.discipline])}${it.c.done ? ' <span class="muted">done</span>' : ''}</div>`;
       if (it.start == null) return `<div class="jt-row"><div class="jt-label jt-cat"><span class="jt-dot d-${esc(it.c.discipline)}"></span>${esc(NAMES[it.c.discipline])}</div><div class="jt-track" style="width:${width}px;${grid}">${todayLine}<span class="jt-nodate">No date to place it by</span></div></div>`;
       const w = Math.max(px, x(it.end) - x(it.start));
+      // Overdue: a red line from when it was due to today.
+      const slips = !it.overdue && it.planEnd && it.end > it.planEnd ? `<span class="jt-duemark" style="left:${x(it.planEnd)}px" title="Due ${fmtEnd(it.planEnd)}: what's left won't be done by then"></span>` : '';
+      const overdueLine = !it.overdue ? slips : `<span class="jt-overdue" style="left:${x(it.planEnd)}px;width:${Math.max(2, x(today) - x(it.planEnd))}px" title="Due ${fmtEnd(it.planEnd)}"></span><span class="jt-duemark" style="left:${x(it.planEnd)}px" title="Due ${fmtEnd(it.planEnd)}"></span>`;
+      // The part already behind it, up to today, shown paler.
+      const past = it.start < today && !it.c.done ? Math.min(100, ((x(today) - x(it.start)) / w) * 100) : 0;
       const stages = stagesOf(it, subs.get(it.c.key), weights);
       const inner = stages.length > 1 ? stages.map((g) => `<span class="jt-stage${g.done ? ' done' : ''}" style="width:${(g.share * 100).toFixed(2)}%" title="${esc(g.name)}: about ${Math.max(1, Math.round(g.share * it.days * 10) / 10)} day${g.share * it.days > 1 ? 's' : ''}">${w * g.share > 60 ? esc(g.name) : ''}</span>`).join('') : '';
       const late = it.c.discipline === 'engineering' && s.late;
-      const tip = `${NAMES[it.c.discipline]} ${it.c.key}: ${fmt(it.start)} to ${fmtEnd(it.end)}, ${it.days} working day${it.days === 1 ? '' : 's'}${it.noEstimate ? ' (no estimate, shown as one)' : ` from its ${Math.round((it.c.estimateSeconds || 0) / 360) / 10}h estimate`}; placed by ${it.how}${late ? '. It starts before the work it needs is due to finish' : ''}`;
-      return `<div class="jt-row">${label}<div class="jt-track" style="width:${width}px;${grid}">${todayLine}
-        <a class="jt-bar d-${esc(it.c.discipline)}${it.c.done ? ' done' : ''}${it.noEstimate ? ' noest' : ''}${late ? ' late' : ''}" href="${esc(jiraBase)}/browse/${esc(it.c.key)}" target="_blank" rel="noopener" style="left:${x(it.start)}px;width:${w}px" title="${esc(tip)}">${inner || (w > 70 ? `<span class="jt-bar-text">${it.days}d</span>` : '')}</a></div></div>`;
+      const tip = `${NAMES[it.c.discipline]} ${it.c.key}: ${fmt(it.start)} to ${fmtEnd(it.end)}${it.leftDays ? `, ${it.leftDays} working day${it.leftDays === 1 ? '' : 's'} left from today` : `, ${it.days} working day${it.days === 1 ? '' : 's'}`}${it.noEstimate ? ' (no estimate, shown as one)' : ` from its ${Math.round((it.c.estimateSeconds || 0) / 360) / 10}h estimate`}; placed by ${it.how}${it.overdue ? `. Overdue: it was due ${fmtEnd(it.planEnd)}` : ''}${late ? '. It starts before the work it needs is due to finish' : ''}`;
+      return `<div class="jt-row">${label}<div class="jt-track" style="width:${width}px;${grid}">${todayLine}${overdueLine}
+        <button type="button" class="jt-bar d-${esc(it.c.discipline)}${it.c.done ? ' done' : ''}${it.noEstimate ? ' noest' : ''}${late ? ' late' : ''}${it.overdue ? ' overdue' : ''}" data-jt-bar="${esc(it.c.key)}" style="left:${x(it.start)}px;width:${w}px" title="${esc(tip)}">${past ? `<span class="jt-past" style="width:${past.toFixed(1)}%"></span>` : ''}${inner || (w > 70 ? `<span class="jt-bar-text">${it.leftDays ? `${it.leftDays}d left` : `${it.days}d`}</span>` : '')}</button></div></div>`;
     }).join('');
     return head + cats;
   }).join('');
@@ -154,7 +196,7 @@ export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 
   return `<section class="card jt-card">
     <div class="jt-head"><h3 style="margin:0">${esc(team)} timeline</h3>
       <span class="segment"><button class="seg${zoom !== 'months' ? ' on' : ''}" data-jt-zoom="weeks">Weeks</button><button class="seg${zoom === 'months' ? ' on' : ''}" data-jt-zoom="months">Months</button></span></div>
-    <p class="help">Each category's bar is its estimate in working days (7.5 hours of one person's time a day), split into its stages. A due date always sets when it finishes, then a start date: the category's own, or else its order's. Hardware, Software and Condor run alongside each other, and the Site visit comes after all three. Along the top, how many of these jobs are running each day${gaps ? `: <span class="jt-key gap"></span> ${gaps} working day${gaps === 1 ? '' : 's'} with nothing running` : ''}${busy ? `${gaps ? ',' : ':'} <span class="jt-key many"></span> ${busy} with more than one at once` : ''}.</p>
+    <p class="help">Each category's bar is its estimate in working days (7.5 hours of one person's time a day), split into its stages; anything that should have started runs from today for what's left of its estimate, and anything past its due date is red, with a line back to when it was due. Tap a bar to change its dates or open it in Jira. A due date always sets when it finishes, then a start date: the category's own, or else its order's. Hardware, Software and Condor run alongside each other, and the Site visit comes after all three. Along the top, how many of these jobs are running each day${gaps ? `: <span class="jt-key gap"></span> ${gaps} working day${gaps === 1 ? '' : 's'} with nothing running` : ''}${busy ? `${gaps ? ',' : ':'} <span class="jt-key many"></span> ${busy} with more than one at once` : ''}.</p>
     <div class="jt-scroll" data-jt-scroll>
       <div class="jt-row jt-axis"><div class="jt-label"></div><div class="jt-track" style="width:${width}px">${marks.join('')}</div></div>
       <div class="jt-row jt-loadrow"><div class="jt-label muted small">Jobs at once</div><div class="jt-track jt-load" style="width:${width}px">${loadBars}${todayLine}</div></div>
