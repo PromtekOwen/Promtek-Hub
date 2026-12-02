@@ -1959,7 +1959,18 @@ export async function labels(env, viewer, { units = [], locations = [], items = 
     const u = await env.DB.prepare('SELECT * FROM stock_units WHERE id = ?').bind(id).first();
     if (u) list.push({ code: u.code || unitLabel(u.id), title: it.get(u.item_id)?.name || '', lines: [u.serial && `SN ${u.serial}`, u.lot && `Lot ${u.lot}`, u.expiry && `Use by ${u.expiry}`, lm.get(u.location_id)?.code].filter(Boolean) });
   }
-  for (const id of ids(locations)) { const l = lm.get(id); if (l) list.push({ code: l.code, title: l.area || 'Location', lines: [l.name, `${l.level} shelf`].filter(Boolean) }); }
+  // A location's label says which it is in words: "Closet Rack 1 - Shelf 1", or the bin's name and its item.
+  const locTitle = (l) => {
+    const area = l.area || ''; const name = l.name || '';
+    if (area && name.toLowerCase().startsWith(`${area.toLowerCase()} `)) return `${area} - ${name.slice(area.length + 1)}`;
+    return name || area || l.code || 'Location';
+  };
+  for (const id of ids(locations)) {
+    const l = lm.get(id);
+    if (!l) continue;
+    const lines = l.kind === 'bin' ? [l.bin_item ? it.get(l.bin_item)?.name : 'Bin'] : [l.quarantine ? 'Quarantine' : `${{ low: 'Low', mid: 'Middle', high: 'High' }[l.level] || l.level} shelf`];
+    list.push({ code: l.code, title: locTitle(l), lines: lines.filter(Boolean) });
+  }
   for (const id of ids(items)) { const i = it.get(id); if (i) list.push({ code: i.code, title: i.name, lines: [i.mode === 'bin' ? 'Bin item' : null, i.supplier_part].filter(Boolean) }); }
   return { labels: list };
 }
