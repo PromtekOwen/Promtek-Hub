@@ -2,6 +2,7 @@ import { MODULES } from './modules.js';
 import { TOURS } from './tours.js';
 import { suggestionsFor, closeDropdown } from './dropdown.js';
 import { listEditorHtml, listEditorClick } from './line-list.js';
+import { timelineHtml, scrollToToday } from './jobs-timeline.js';
 
 // A link from a Jira ticket, /estimate/MES-123, opens that ticket's estimate. The
 // page itself is served for any address, so the link is turned into the page's own here.
@@ -6724,6 +6725,7 @@ const jobsCatInfo = new Map();   // category key -> what its sub-tasks need: dis
 let jobsWeights = null;           // the agreed weightings for sharing a category's time across its sub-tasks
 let jobsFilter = { customer: '', assignee: '', status: '', team: '', category: '' };
 let jobsReuse = false;            // a filter changed: draw from the list already loaded
+let jobsZoom = 'weeks';           // the team timeline's scale
 let jobsLoadedAt = 0;
 const EPIC_ICON = '<svg class="epic-icon" viewBox="0 0 16 16" role="img" aria-label="Epic"><rect width="16" height="16" rx="3" fill="#904ee2"/><path d="M9.6 2.6 4.4 9h3.2l-1.2 4.4L11.6 7H8.4l1.2-4.4z" fill="#fff"/></svg>';
 const catIcon = (discipline) => (DISCIPLINE_NAMES[discipline] ? `<img class="cat-icon" src="/icons/cat-${esc(discipline)}.png" alt="${esc(DISCIPLINE_NAMES[discipline])}" width="18" height="23">` : '');
@@ -6781,6 +6783,24 @@ function jobsDocChip(c) {
   const d = c.docs || { needed: 0, done: 0 };
   const state = !d.needed ? '' : d.done >= d.needed ? ' docs-done' : ' docs-due';
   return `<a class="chip-btn job-docs${state}" href="#/docs?cat=${encodeURIComponent(c.id)}" title="Its documents">${d.needed ? `Documents ${n(d.done)}/${n(d.needed)}` : 'Documents'}</a>`;
+}
+
+// ---------- a team's timeline ----------
+
+let jobsTimelineOrders = null;
+function jobsTimeline(orders) {
+  jobsTimelineOrders = orders;
+  return timelineHtml(orders, { subs: jobsSubs, weights: jobsWeights, zoom: jobsZoom, team: jobsFilter.team, jiraBase: me.jiraBaseUrl });
+}
+// Drawn again once the stages are in, or the scale changes; kept scrolled to where it was.
+function jobsTimelineRefresh({ toToday = false } = {}) {
+  const host = view.querySelector('[data-jobs-timeline]');
+  if (!host || !jobsTimelineOrders) return;
+  const box = host.querySelector('[data-jt-scroll]');
+  const left = box?.scrollLeft || 0; const wasWidth = box?.scrollWidth || 1;
+  host.innerHTML = jobsTimeline(jobsTimelineOrders);
+  const now = host.querySelector('[data-jt-scroll]');
+  if (toToday || !box || !left) scrollToToday(host); else if (now) now.scrollLeft = left * (now.scrollWidth / wasWidth);
 }
 
 // ---------- each category's sub-tasks ----------
@@ -6842,6 +6862,7 @@ async function loadJobSubtasks() {
     if (open && el.querySelector('details')) el.querySelector('details').open = true;
   }
   for (const el of view.querySelectorAll('[data-cat-count]')) el.textContent = subCount(el.dataset.catCount);
+  jobsTimelineRefresh();
   // People assigned only a sub-task join the Assignee list now their sub-tasks are in.
   const pick = view.querySelector('[data-jobs-filter="assignee"]');
   if (pick && jobsData) pick.innerHTML = `<option value="">Anyone</option>${jobsAssigneeOptions(jobsData).map(([v, l]) => `<option value="${esc(v)}"${jobsFilter.assignee === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}`;
@@ -6970,6 +6991,11 @@ async function jobsHomeHtml() {
     .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee))
     .map((o) => (jobsFilter.status || jobsFilter.category ? { ...o, categories: o.categories.filter(catOk) } : o))
     .filter((o) => o.categories.length);
+  // On All, picking a team shows its orders on a timeline, whole (whatever the category and status filters).
+  const timelineOrders = jobsScope === 'all' && jobsFilter.team ? data.orders
+    .filter((o) => o.team === jobsFilter.team && !o.legacy)
+    .filter((o) => !jobsFilter.customer || (o.customer || 'No customer') === jobsFilter.customer)
+    .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee)) : null;
   const orders = shown.map((o) => `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
       <div class="job-order-top">
         <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>
@@ -6998,6 +7024,7 @@ async function jobsHomeHtml() {
       ${select('assignee', 'Assignee', 'Anyone', assignees)}
       ${select('status', 'Status', 'Any status', statuses.map((x) => [x, x]))}
       <input type="search" id="jobs-search" placeholder="Search orders, customers or keys" aria-label="Search jobs"></div>
+    ${timelineOrders ? `<div data-jobs-timeline>${jobsTimeline(timelineOrders)}</div>` : jobsScope === 'all' && teams.length > 1 ? '<p class="help">Pick a team to see its orders on a timeline.</p>' : ''}
     <p class="help">Each category shows its status, job ELO, who it's assigned to and who else is involved (tap the faces for names), and the time logged against its estimate. Under it are its sub-tasks, each with a rough guide to its share of that time; only the category as a whole counts towards ELO. Tap a sub-task's status to move it on, or Log time to log to it. If a job has turned out harder than quoted, dispute it and your team lead will take a look; if no difficulty was set when it was quoted, work it out instead.</p>
     ${orders || empty}`;
 }
@@ -7065,6 +7092,8 @@ async function jobsDecideHtml() {
 }
 
 async function jobsClick(event) {
+  const zoom = event.target.closest?.('[data-jt-zoom]');
+  if (zoom) { jobsZoom = zoom.dataset.jtZoom; jobsTimelineRefresh({ toToday: true }); return true; }
   const t = (sel) => event.target.closest(sel);
   if (t('[data-jobs-scope]')) { jobsScope = t('[data-jobs-scope]').dataset.jobsScope; return render(); }
   if (t('[data-jobs-dispute]')) { jobsView = { kind: 'dispute', id: t('[data-jobs-dispute]').dataset.jobsDispute }; jobsDraft = null; window.scrollTo(0, 0); return render(); }

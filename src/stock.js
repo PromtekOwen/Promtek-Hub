@@ -120,7 +120,7 @@ const isPo = (i) => /purchase order/i.test(`${i.fields?.issuetype?.name || ''} $
 const isBuild = (i) => /\bbuild\b/i.test(i.fields?.issuetype?.name || '') || /^(new )?build\b/i.test(i.fields?.summary || '');
 const isTest = (i) => /config|test/i.test(i.fields?.issuetype?.name || '') || /config.*test|test.*config/i.test(i.fields?.summary || '');
 
-async function startField(env) {
+export async function startField(env) {
   const cached = await getState(env, 'jira_start_field');
   if (cached) return cached === 'none' ? null : cached;
   const fields = await jira(env, '/rest/api/3/field').catch(() => null);

@@ -3533,3 +3533,47 @@ details.sub-fold > summary h3 { margin: 0; }
 @media (max-width: 640px) { .ll-row { flex-wrap: wrap; } .ll-acts { width: 100%; justify-content: flex-end; } }
 .ll-acts .btn { padding: .3rem .75rem; font-size: .85rem; min-height: 0; }
 .st-addlocs { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; margin-bottom: 1rem; } .st-addlocs .card { margin: 0; }
+
+/* Jobs: a team's timeline */
+.jt-card { --jt-weekend: color-mix(in srgb, var(--ink) 5%, transparent); --jt-label: 13rem; overflow: hidden; }
+.jt-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.jt-scroll { overflow-x: auto; margin: .5rem -.25rem 0; padding-bottom: .4rem; border-top: 1px solid var(--line); }
+.jt-row { display: flex; align-items: stretch; min-height: 1.9rem; }
+.jt-label { position: sticky; left: 0; z-index: 3; flex: 0 0 var(--jt-label); width: var(--jt-label); padding: .25rem .6rem .25rem .25rem; background: var(--surface); border-right: 1px solid var(--line); font-size: .85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: .35rem; }
+.jt-cat { padding-left: 1.1rem; color: var(--muted); }
+.jt-order { margin-top: .35rem; border-top: 1px solid var(--line); }
+.jt-order .jt-label { font-weight: 600; }
+.jt-order.late .jt-label a { color: var(--danger); }
+.jt-track { position: relative; flex: 0 0 auto; }
+.jt-axis { min-height: 1.6rem; position: sticky; top: 0; z-index: 4; background: var(--surface); }
+.jt-month { position: absolute; top: .15rem; font-size: .75rem; font-weight: 600; padding-left: .25rem; border-left: 1px solid var(--line); height: 1.4rem; white-space: nowrap; }
+.jt-week { position: absolute; bottom: 0; font-size: .65rem; color: var(--muted); padding-left: 2px; border-left: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+.jt-loadrow { min-height: 2.2rem; border-bottom: 1px solid var(--line); }
+.jt-load-day { position: absolute; bottom: 0; }
+.jt-load-day.one { background: color-mix(in srgb, var(--blue) 55%, transparent); }
+.jt-load-day.two { background: #E8A317; }
+.jt-load-day.many { background: var(--danger); }
+.jt-load-day.gap { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--danger) 22%, transparent) 0 3px, transparent 3px 6px); }
+.jt-key { display: inline-block; width: .9em; height: .9em; border-radius: 2px; vertical-align: -1px; }
+.jt-key.gap { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--danger) 35%, transparent) 0 3px, transparent 3px 6px); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); }
+.jt-key.many { background: #E8A317; }
+.jt-today { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--danger); opacity: .55; z-index: 2; pointer-events: none; }
+.jt-span { position: absolute; top: 45%; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 35%, transparent); }
+.jt-due { position: absolute; top: 15%; bottom: 15%; width: 0; border-left: 2px dashed var(--ink); opacity: .6; }
+.jt-bar { position: absolute; top: .3rem; bottom: .3rem; border-radius: 5px; display: flex; overflow: hidden; color: #fff; text-decoration: none; font-size: .7rem; line-height: 1; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); z-index: 1; }
+.jt-bar:hover { filter: brightness(1.08); }
+.jt-bar.d-hardware, .jt-dot.d-hardware { background: #D9822B; }
+.jt-bar.d-software, .jt-dot.d-software { background: #2D7FF9; }
+.jt-bar.d-condor, .jt-dot.d-condor { background: #7B4FD6; }
+.jt-bar.d-engineering, .jt-dot.d-engineering { background: #1F9D6A; }
+.jt-bar.done { opacity: .4; }
+.jt-bar.noest { background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, .35) 0 4px, transparent 4px 8px); }
+.jt-bar.late { box-shadow: 0 0 0 2px var(--danger); }
+.jt-bar-text { margin: auto; }
+.jt-stage { display: flex; align-items: center; justify-content: center; border-right: 1px solid rgba(255, 255, 255, .55); white-space: nowrap; overflow: hidden; padding: 0 2px; }
+.jt-stage:last-child { border-right: 0; }
+.jt-stage.done { background: rgba(255, 255, 255, .35); }
+.jt-dot { width: .6rem; height: .6rem; border-radius: 50%; flex: 0 0 auto; }
+.jt-nodate { position: sticky; left: calc(var(--jt-label) + .5rem); font-size: .75rem; color: var(--muted); line-height: 1.9rem; padding-left: .5rem; }
+.jt-undated { margin-top: .6rem; font-size: .9rem; }
+@media (max-width: 640px) { .jt-card { --jt-label: 7.5rem; } }

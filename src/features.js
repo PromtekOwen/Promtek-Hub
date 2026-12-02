@@ -106,6 +106,7 @@ export const FEATURES = [
   f('jobs', 'docdrive', 'Issued documents filed straight into the job\'s Google Drive folder', '2026-11-20'),
   f('jobs', 'doctime', 'Time spent on documentation earns extra XP, and a category can\'t be closed while its documents are outstanding', '2026-11-20'),
   f('jobs', 'docsettings', 'Settings for team leads: the kinds of document, which are usual for each kind of category, and new kinds built from chosen fields', '2026-11-21'),
+  f('jobs', 'timeline', 'A team\'s timeline on All: each order\'s categories by their estimates and dates, the site visit after the rest, and where jobs overlap or leave gaps', '2026-11-28'),
   f('jobs', 'docdrafts', 'Delete drafts, and work on anyone\'s draft together, live', '2026-11-22'),
 
   // Obsolescence

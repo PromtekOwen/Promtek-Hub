@@ -35,13 +35,17 @@ const staffOf = (issue) => {
 // before categories were used ("legacy" orders) have their items straight under
 // the order instead; those come back as legacy items.
 export async function activeJobs(env) {
+  // Start and due dates, for the timeline: the Start date field is found by its name.
+  const sf = await (await import('./stock.js')).startField(env).catch(() => null);
+  const dateFields = ['duedate', ...(sf ? [sf] : [])];
+  const datesOf = (i) => ({ start: (sf && i?.fields?.[sf]) || null, due: i?.fields?.duedate || null });
   const epics = await searchJql(env, `${customerFilter} AND issuetype = Epic AND statusCategory != Done ORDER BY updated DESC`,
-    [...ALL_FIELDS, 'assignee', STAFF_FIELD], { limit: 300 });
+    [...ALL_FIELDS, 'assignee', STAFF_FIELD, ...dateFields], { limit: 300 });
   const byId = new Map(epics.map((e) => [String(e.id), e]));
   const categories = [];
   const children = new Map();
   for (const part of chunk(epics.map((e) => e.key), 50)) {
-    const items = await searchJql(env, `parent in (${part.join(',')}) AND issuetype not in subTaskIssueTypes()`, JOB_FIELDS);
+    const items = await searchJql(env, `parent in (${part.join(',')}) AND issuetype not in subTaskIssueTypes()`, [...JOB_FIELDS, ...dateFields]);
     for (const item of items) {
       const epic = byId.get(String(item.fields?.parent?.id));
       if (!epic) continue;
@@ -50,7 +54,7 @@ export async function activeJobs(env) {
       if (!disciplineOf(item)) continue;
       const [row] = categoryRows({ epic, category: item, categoryStages: [] });
       categories.push({ ...row, done: isDone(item), order_summary: epic.fields?.summary || '', staff: staffOf(item), assignee: item.fields?.assignee?.accountId || null, created: item.fields?.created || null,
-        epic_assignee: epic.fields?.assignee?.accountId || null, epic_staff: staffOf(epic) });
+        epic_assignee: epic.fields?.assignee?.accountId || null, epic_staff: staffOf(epic), dates: datesOf(item), epic_dates: datesOf(epic) });
     }
   }
   const legacy = [];
@@ -137,7 +141,7 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
     if (!orders.has(x.epic_key)) {
       const region = country.regionOf(x.epic_key);
       orders.set(x.epic_key, { key: x.epic_key, summary: x.order_summary, customer: x.project_name, team: x.team, legacy, categories: [],
-        region, involved: country.involved.has(x.epic_key) });
+        region, involved: country.involved.has(x.epic_key), start: x.epic_dates?.start || null, due: x.epic_dates?.due || null });
     }
     return orders.get(x.epic_key);
   };
@@ -160,6 +164,7 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
       // No difficulty was set when it was quoted: it can be worked out now.
       unscored: !o && c.job_elo == null && c.weighted_score == null,
       assignee: c.assignee || null, people: [...new Set(c.staff || [])].filter((id) => id && id !== c.assignee),
+      start: c.dates?.start || null, due: c.dates?.due || null,
     });
   }
   // Orders from before categories: on their own list, the open items assigned to them;
