@@ -739,7 +739,7 @@ function setupPanelsHtml() {
 
 function setupLabelsHtml() {
   const items = S.items?.items || [];
-  return `<section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Labels come as a PDF, a 50 × 25 mm page for each label with a Code 128 barcode, to print on the label printer at actual size (not fit to page) or send to whoever prints them. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations go in the same PDF.</p>
+  return `<section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Labels come as a PDF, a 90 × 40 mm page for each label with a Code 128 barcode, to print on the label printer at actual size (not fit to page) or send to whoever prints them. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations go in the same PDF.</p>
     ${items.length ? `<ul class="st-pickl">${items.map((i) => `<li><label class="st-check"><input type="checkbox" data-st-lpick="items" value="${i.id}" ${S.labelPick.items.includes(i.id) ? 'checked' : ''}> ${esc(i.name)} <span class="muted small">${esc(i.code || '')}</span></label></li>`).join('')}</ul>
       <button class="btn secondary small" data-st-printpicked>Labels for the ticked ones (PDF)</button>` : '<p class="muted">No items yet.</p>'}</section>`;
 }
@@ -1322,7 +1322,7 @@ function beep(good) {
 
 // ---------- labels ----------
 
-// The labels as a PDF, a 50 × 25 mm page each, to open and print on the label printer (at actual size) or send on.
+// The labels as a PDF, a 90 × 40 mm page each, to open and print on the label printer (at actual size) or send on.
 async function printLabels(sel) {
   const p = new URLSearchParams(Object.entries(sel).filter(([, v]) => v));
   const { labels } = await get(`labels?${p}`);

@@ -1,9 +1,9 @@
-// Stock labels as a PDF: one 50 × 25 mm page a label, with its Code 128 barcode drawn as bars, so it prints
+// Stock labels as a PDF: one 90 × 40 mm page a label, with its Code 128 barcode drawn as bars, so it prints
 // at the right size on a label printer from any PDF reader, or can be sent to someone else to print.
 
 const MM = 72 / 25.4;
-const W = 50 * MM;
-const H = 25 * MM;
+const W = 90 * MM;
+const H = 40 * MM;
 
 // Code 128 (set B) bar widths for each symbol, then the stop pattern.
 const C128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
@@ -51,29 +51,32 @@ function twoLines(text, size, bold, max) {
 
 const n = (v) => Number(v.toFixed(2));
 
+// Sizes in points: the title big enough to read from a step away, the code under the bars, a detail line at the foot.
+const T = 14; const TL = 15.5; const C = 11; const D = 9;
 function pageContent(label) {
-  const padX = 2 * MM;
+  const padX = 3 * MM; const padY = 2.5 * MM;
   const inner = W - padX * 2;
   const out = [];
   const text = (s, font, size, x, y) => out.push(`BT /${font} ${size} Tf ${n(x)} ${n(y)} Td ${pdfStr(s)} Tj ET`);
-  // The title, at the top in bold.
-  const title = twoLines(label.title, 8, true, inner);
-  title.forEach((line, i) => text(line, 'F2', 8, padX, H - 1.5 * MM - 6.2 - i * 8.6));
-  // The barcode, as wide as the label allows.
+  // The title, at the top in bold, on up to two lines.
+  const title = twoLines(label.title, T, true, inner);
+  const first = H - padY - T * 0.75;
+  title.forEach((line, i) => text(line, 'F2', T, padX, first - i * TL));
+  // The detail line at the foot, and the code above it.
+  const detail = (label.lines || []).filter(Boolean).join(' · ');
+  const detailBase = padY + 1;
+  const codeBase = detailBase + D + 5;
+  // The barcode between them, as wide as the label allows and no taller than 18 mm.
   const { bars, width } = code128Bars(label.code);
   const module = inner / width;
-  const barTop = H - 1.5 * MM - (title.length > 1 ? 19.5 : 11);
-  const barH = Math.min(9 * MM, barTop - 17);
+  const barTop = first - (title.length - 1) * TL - T * 0.3 - 4;
+  const barBottom = Math.max(codeBase + C, barTop - 18 * MM);
   out.push('0 g');
-  for (const [x, w] of bars) out.push(`${n(padX + x * module)} ${n(barTop - barH)} ${n(w * module)} ${n(barH)} re`);
+  for (const [x, w] of bars) out.push(`${n(padX + x * module)} ${n(barBottom)} ${n(w * module)} ${n(barTop - barBottom)} re`);
   out.push('f');
-  // The code under it, centred, in a fixed-width face.
   const code = String(label.code);
-  const cw = code.length * 0.6 * 8;
-  text(code, 'F3', 8, (W - cw) / 2, barTop - barH - 7.2);
-  // The detail line at the bottom.
-  const detail = (label.lines || []).filter(Boolean).join(' · ');
-  if (detail) { out.push('0.2 g'); text(fit(detail, 6.5, false, inner), 'F1', 6.5, padX, 1.5 * MM + 0.5); }
+  text(code, 'F3', C, (W - code.length * 0.6 * C) / 2, codeBase);
+  if (detail) { out.push('0.2 g'); text(fit(detail, D, false, inner), 'F1', D, padX, detailBase); }
   return out.join('\n');
 }
 
