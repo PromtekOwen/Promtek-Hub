@@ -316,7 +316,10 @@ const itemFields = (i = {}, { compact = false } = {}) => `
     <label>Keep at least <input name="min_qty" type="number" min="0" step="any" value="${i.min_qty ?? ''}"></label>
     <label>Usually order <input name="reorder_qty" type="number" min="0" step="any" value="${i.reorder_qty ?? ''}"></label>
     <label class="st-check"><input type="checkbox" name="two_bin" ${i.two_bin ? 'checked' : ''}> Two-bin: reorder when the first bin empties</label>
+    ${S.me?.canManage ? `<label class="st-check"><input type="checkbox" name="sellable" ${i.sellable ? 'checked' : ''}> Sellable: in Quoter's item list (never for bin items)</label>
+    <label>Selling price in Quoter (£) <input name="sell_price" type="number" min="0" step="0.01" value="${i.sell_price ?? ''}" placeholder="Optional"></label>` : ''}
   </div>
+  ${S.me?.canManage && i.sellable ? `<p class="muted small">${i.quoter_id ? 'In Quoter\'s item list: changing the cost or selling price here changes it there.' : 'Not in Quoter yet: it goes in when saved.'}${i.quoter_error ? ` <span class="bad">Last time: ${esc(i.quoter_error)}</span> <button type="button" class="linklike" data-st-toquoter="${i.id}">Try again</button>` : ''}</p>` : ''}
   <label>Description <input name="description" value="${esc(i.description || '')}"></label>
   ${compact ? '' : `<label>Barcodes and other codes <input name="aliases" value="${esc((i.aliases || []).join(', '))}" placeholder="Separate with commas"></label>`}`;
 
@@ -395,6 +398,7 @@ function receiveHtml(st) {
       <div class="st-scan"><input name="location" id="st-recv-loc" value="${esc(st.location || sugg[0]?.code || '')}" autocomplete="off" autocapitalize="characters">
         <button class="btn secondary st-cam" type="button" data-st-cam="loc" aria-label="Scan the location with the camera">${CAM_ICON}</button></div>
       <label class="st-check"><input type="checkbox" name="makeUsual" ${i.usual_location ? '' : 'checked'}> Make this where it usually goes</label>
+      <label class="st-check"><input type="checkbox" name="shelfFull"> The shelf is full now</label>
       <div class="row"><button class="btn" type="submit">Confirm</button><button class="btn secondary" type="button" data-st-issue="${st.expectedId || ''}" data-item="${i.id}">Problem with it</button></div>
     </form>`;
 }
@@ -657,11 +661,11 @@ function setupItemsHtml() {
     ${e ? `<form class="card" data-st-form="item"><h3 style="margin-top:0">${e.id ? `Edit ${esc(e.name)}` : 'New stock item'}</h3><input type="hidden" name="id" value="${e.id || ''}">${itemFields(e)}
       <label>Usual location <select name="usual_location"><option value="">None</option>${(S.locations?.locations || []).map((l) => `<option value="${l.id}"${e.usual_location === l.id ? ' selected' : ''}>${esc(l.code)}</option>`).join('')}</select></label>
       <div class="row"><button class="btn" type="submit">Save</button><button class="linklike" type="button" data-st-cancelform>Cancel</button>${e.id ? `<button class="linklike danger" type="button" data-st-itemdel="${e.id}">Remove item</button>` : ''}</div></form>`
-      : `<p class="row"><button class="btn" data-st-itemnew>New stock item</button>${S.me?.canManage ? '<label class="btn secondary st-file">Import from Quoter<input type="file" accept=".csv,text/csv" data-st-quoter hidden></label>' : ''}</p>`}
+      : `<p class="row"><button class="btn" data-st-itemnew>New stock item</button>${S.me?.canManage ? '<button class="btn secondary" data-st-quoterlist>Bring in from Quoter</button><label class="linklike st-file">or from a Quoter export file<input type="file" accept=".csv,text/csv" data-st-quoter hidden></label>' : ''}</p>`}
     ${S.quoter ? quoterHtml() : ''}
-    <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Item</th><th>Kind</th><th>Weight</th><th>Supplier</th><th>Cost</th><th></th></tr></thead><tbody>
+    <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Item</th><th>Kind</th><th>Weight</th><th>Supplier</th><th>Cost</th><th>Quoter</th><th></th></tr></thead><tbody>
       ${items.map((i) => `<tr><td><strong>${esc(i.name)}</strong><br><span class="muted small">${esc(i.code || '')}${i.aliases.length ? ` · ${esc(i.aliases.join(', '))}` : ''}</span></td><td>${esc({ serial: 'One at a time', batch: 'By quantity', bin: 'Bin' }[i.mode] || i.mode)}${i.two_bin ? ' · two-bin' : ''}</td><td>${esc(i.weight)}</td>
-        <td>${esc(i.supplier || '')}<br><span class="muted small">${esc(i.supplier_part || '')}</span></td><td>${money(i.unit_cost)}</td><td>${S.me?.canManage ? `<button class="linklike" data-st-itemedit="${i.id}">Edit</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">None yet.</td></tr>'}
+        <td>${esc(i.supplier || '')}<br><span class="muted small">${esc(i.supplier_part || '')}</span></td><td>${money(i.unit_cost)}</td><td>${!i.sellable ? '<span class="muted small">Not sold</span>' : i.quoter_error ? '<span class="st-flag bad" title="' + esc(i.quoter_error) + '">Not in Quoter</span>' : i.quoter_id ? '<span class="small">In Quoter</span>' : '<span class="muted small">Sellable</span>'}</td><td>${S.me?.canManage ? `<button class="linklike" data-st-itemedit="${i.id}">Edit</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
     </tbody></table></div>`;
 }
 
@@ -670,8 +674,9 @@ function quoterHtml() {
   const list = (rows, fmt) => `<ul class="st-list small">${rows.map(fmt).join('')}</ul>`;
   return `<section class="card st-ask"><h3 style="margin-top:0">${q.applied ? 'Imported from Quoter' : 'Import from Quoter'}</h3>
     <p>${q.applied ? `${q.added.length} new item${q.added.length === 1 ? '' : 's'} added and ${q.updated.length} updated.${q.linked ? ` ${q.linked} line${q.linked === 1 ? '' : 's'} on work orders now link to a stock item.` : ''}`
-      : `Hardware and critical spares from the file: <strong>${q.added.length} new</strong>, <strong>${q.updated.length} already here</strong> (supplier, cost and codes updated), ${q.skipped.length} left out.`}</p>
-    ${q.applied ? '' : '<p class="muted small">Kind, unit, weight and usual location of items already here are kept. New items are batch items; weights and categories are a first guess from the name, to check in the list below.</p>'}
+      : `Hardware and critical spares from ${S.quoterCsv ? 'the file' : 'Quoter\'s item list'}: <strong>${q.added.length} new</strong>, <strong>${q.updated.length} already here</strong> (supplier, cost and codes updated), ${q.skipped.length} left out.`}</p>
+    ${q.readError ? `<p class="muted small">Quoter couldn't be read just now (${esc(q.readError)}), so this is the item list as the hub last had it.</p>` : ''}
+    ${q.applied ? '' : '<p class="muted small">They\'re all marked sellable and linked to their item in Quoter. Kind, unit, weight and usual location of items already here are kept. New items are batch items; weights and categories are a first guess from the name, to check in the list below.</p>'}
     ${q.skipped.length ? `<details><summary>Left out (${q.skipped.length})</summary>${list(q.skipped, (r) => `<li>${esc(r.name)} <span class="muted">· ${esc(r.why)}</span></li>`)}</details>` : ''}
     ${q.shared.length ? `<details><summary>Codes used by more than one Quoter item (${q.shared.length})</summary><p class="muted small">Each is still added, with its own code. Fix these in Quoter so each part has one code.</p>${list(q.shared, (r) => `<li>${esc(r.name)} <span class="muted">· ${esc(r.code)}</span></li>`)}</details>` : ''}
     ${!q.applied && q.added.length ? `<details><summary>New items (${q.added.length})</summary>${list(q.added, (r) => `<li>${esc(r.name)} <span class="muted">· ${esc(r.code || 'own code')} · ${esc(r.supplier || 'no supplier')} · ${money(r.cost)} · ${esc(r.weight)}</span></li>`)}</details>` : ''}
@@ -681,17 +686,23 @@ function quoterHtml() {
 function setupLocationsHtml() {
   const locs = S.locations?.locations || [];
   const areas = [...new Set(locs.map((l) => l.area).filter(Boolean))];
-  return `${S.me?.canManage ? `<form class="card" data-st-form="locrange"><h3 style="margin-top:0">Add locations</h3>
+  return `${S.me?.canManage ? `<form class="card" data-st-form="rack"><h3 style="margin-top:0">Add a rack</h3>
+      <div class="st-grid"><label>Rack number <input name="rack" type="number" min="1" max="999" value="${(Math.max(0, ...locs.map((l) => Number((/^R(\d+)-S\d+$/.exec(l.code) || [])[1]) || 0)) + 1)}" required></label>
+        <label>Shelves <input name="shelves" type="number" min="1" max="12" value="5" required></label></div>
+      <p class="muted small">A location for each shelf, numbered from the bottom: for rack 1, R1-S1 at the bottom up to R1-S5 at the top, in the area Rack 1. The bottom shelf is low (heavy is fine), the top two high (light only) and the rest middle; each can be changed below.</p>
+      <button class="btn" type="submit">Add the rack</button></form>
+    <details class="card"><summary><strong>Add other locations</strong> <span class="muted small">(a bench, a cage or a quarantine area)</span></summary><form data-st-form="locrange">
       <div class="st-grid"><label>Area <input name="area" placeholder="Racking A" list="st-areas" required></label><label>Code start <input name="prefix" placeholder="A-" required></label>
         <label>How many <input name="count" type="number" min="1" max="200" value="1"></label><label>Numbered from <input name="start" type="number" min="0" value="1"></label>
         <label>Shelf <select name="level"><option value="low">Low (heavy is fine)</option><option value="mid" selected>Middle</option><option value="high">High (light only)</option></select></label>
         <label class="st-check"><input type="checkbox" name="quarantine"> Quarantine area</label></div>
-      <p class="muted small">One location is made with exactly the code given; several are numbered on from it, as A-01, A-02.</p>
-      <button class="btn" type="submit">Add</button></form><datalist id="st-areas">${areas.map((a) => `<option value="${esc(a)}">`).join('')}</datalist>` : ''}
-    <div class="st-table-wrap"><table class="st-table"><thead><tr><th></th><th>Code</th><th>Area</th><th>Shelf</th><th>Items</th><th></th></tr></thead><tbody>
+      <p class="muted small">One location is made with exactly the code given; several are numbered on from it, as A-1, A-2 (A-01 when there are ten or more).</p>
+      <button class="btn" type="submit">Add</button></form></details><datalist id="st-areas">${areas.map((a) => `<option value="${esc(a)}">`).join('')}</datalist>` : ''}
+    <div class="st-table-wrap"><table class="st-table"><thead><tr><th></th><th>Code</th><th>Area</th><th>Shelf</th><th>Items</th><th>Room</th><th></th></tr></thead><tbody>
       ${locs.map((l) => `<tr><td><input type="checkbox" data-st-lpick="locations" value="${l.id}" ${S.labelPick.locations.includes(l.id) ? 'checked' : ''} aria-label="Label for ${esc(l.code)}"></td><td><strong>${esc(l.code)}</strong>${l.quarantine ? ' <span class="st-flag bad">Quarantine</span>' : ''}</td><td>${esc(l.area || '')}</td>
         <td>${S.me?.canManage ? `<select data-st-loclevel="${l.id}">${['low', 'mid', 'high'].map((v) => `<option value="${v}"${l.level === v ? ' selected' : ''}>${v}</option>`).join('')}</select>` : esc(l.level)}</td><td>${l.items}</td>
-        <td>${S.me?.canManage && !l.items ? `<button class="linklike" data-st-locdel="${l.id}">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">None yet.</td></tr>'}
+        <td>${l.full ? `<span class="st-flag warn" title="${esc(l.full_by ? `Marked by ${l.full_by}` : '')}">Full</span> <button class="linklike" data-st-locfull="${l.id}" data-full="0">Has room</button>` : `<button class="linklike" data-st-locfull="${l.id}" data-full="1">Mark full</button>`}</td>
+        <td>${S.me?.canManage && !l.items ? `<button class="linklike" data-st-locdel="${l.id}">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
     </tbody></table></div>
     ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Print labels for the ticked ones</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
 }
@@ -866,7 +877,10 @@ async function onClick(e) {
   if ((b = t('[data-st-restore]'))) return act(b, async () => { await post('need-restore', { id: Number(b.dataset.stRestore) }); H.toast('Restored'); await refresh(); });
   if ((b = t('[data-st-setsub]'))) { S.setupSub = b.dataset.stSetsub; S.editItem = null; S.editPanel = null; return refresh(); }
   if ((b = t('[data-st-itemnew]'))) { S.editItem = {}; return redraw(); }
-  if ((b = t('[data-st-quoterapply]'))) return act(b, async () => { S.quoter = await post('import-quoter', { csv: S.quoterCsv, apply: true }); S.quoterCsv = null; await refresh(); });
+  if ((b = t('[data-st-quoterapply]'))) return act(b, async () => { S.quoter = S.quoterCsv ? await post('import-quoter', { csv: S.quoterCsv, apply: true }) : await post('import-quoter-list', { apply: true }); S.quoterCsv = null; await refresh(); });
+  if ((b = t('[data-st-quoterlist]'))) return act(b, async () => { S.quoterCsv = null; S.quoter = await post('import-quoter-list', {}); redraw(); });
+  if ((b = t('[data-st-toquoter]'))) return act(b, async () => { const r = await post('to-quoter', { id: Number(b.dataset.stToquoter) }); H.toast(r.error ? `Quoter didn't take it: ${r.error}` : r.made ? 'Added to Quoter\'s item list' : 'Updated in Quoter'); await refresh(); });
+  if ((b = t('[data-st-locfull]'))) return act(b, async () => { const r = await post('location-full', { id: Number(b.dataset.stLocfull), full: b.dataset.full === '1' }); H.toast(r.full ? `${r.code} marked full` : `${r.code} has room again`); await refresh(); });
   if ((b = t('[data-st-quoterdone]'))) { S.quoter = null; S.quoterCsv = null; return redraw(); }
   if ((b = t('[data-st-itemedit]'))) { S.editItem = S.items.items.find((i) => i.id === Number(b.dataset.stItemedit)); window.scrollTo(0, 0); return redraw(); }
   if ((b = t('[data-st-itemdel]'))) { if (!confirm('Remove this stock item?')) return; return act(b, async () => { await post('item-remove', { id: Number(b.dataset.stItemdel) }); S.editItem = null; await refresh(); }); }
@@ -894,11 +908,13 @@ async function onSubmit(e) {
   if (kind === 'panel') return act(btn, async () => { await post('panel-apply', { orderId: S.orderId, panelId: Number(fd.panel), count: Number(fd.count) || 1 }); await refresh(); });
   if (kind === 'hold') return act(btn, async () => { if (!fd.itemId) throw new Error('Choose the item first.'); const r = await post('hold', { orderId: S.orderId, itemId: Number(fd.itemId), qty: Number(fd.qty) }); if (r.short) H.toast(`${r.short} more couldn't be held: there isn't enough free.`); await refresh(); });
   if (kind === 'newitem' || kind === 'item') {
-    const body = { ...fd, two_bin: f.querySelector('[name=two_bin]')?.checked };
+    const body = { ...fd, two_bin: f.querySelector('[name=two_bin]')?.checked, sellable: f.querySelector('[name=sellable]')?.checked };
     return act(btn, async () => {
       const r = await post('item', body);
       if (kind === 'newitem') return useItem(r.id);
-      S.editItem = null; H.toast('Saved'); await refresh();
+      S.editItem = null;
+      H.toast(r.quoter?.made ? 'Saved, and added to Quoter\'s item list' : r.quoter?.updated ? 'Saved, and updated in Quoter' : r.quoter?.error ? `Saved, but Quoter didn't take it: ${r.quoter.error}` : 'Saved');
+      await refresh();
     });
   }
   if (kind === 'receive') return act(btn, async () => {
@@ -907,7 +923,7 @@ async function onSubmit(e) {
     const each = st.item.mode === 'serial' ? (st.each || []) : null;
     if (each && !each.length) throw new Error('Scan each one in first.');
     const r = await post('intake', { itemId: st.item.id, location: fd.location, qty: each ? each.length : fd.qty, serials: each ? each.map((u) => u.serial).filter(Boolean) : [],
-      expectedId: fd.expectedId ? Number(fd.expectedId) : null, barcode: st.code || null, makeUsual: f.querySelector('[name=makeUsual]')?.checked,
+      expectedId: fd.expectedId ? Number(fd.expectedId) : null, barcode: st.code || null, makeUsual: f.querySelector('[name=makeUsual]')?.checked, shelfFull: f.querySelector('[name=shelfFull]')?.checked,
       lot: L.lot || L.dateCode || null, expiry: L.expiry || null, poRef: L.po || null });
     S.lastIntake = r; S.intakeStep = null; await refresh();
   });
@@ -932,6 +948,7 @@ async function onSubmit(e) {
   if (kind === 'count') return saveCount(btn);
   if (kind === 'trace') { S.traceQ = { ...fd, expiring: f.querySelector('[name=expiring]').checked ? '1' : '' }; return act(btn, async () => { S.trace = await get(`trace?${new URLSearchParams(Object.entries(S.traceQ).filter(([, v]) => v))}`); redraw(); }); }
   if (kind === 'recall') return act(btn, async () => { S.recall = await get(`recall?${new URLSearchParams(Object.entries(fd).filter(([, v]) => v))}`); redraw(); });
+  if (kind === 'rack') return act(btn, async () => { const r = await post('location', { rack: Number(fd.rack), shelves: Number(fd.shelves) }); H.toast(`Added ${r.codes.join(', ')}`); await refresh(); });
   if (kind === 'locrange') return act(btn, async () => {
     const one = !(Number(fd.count) > 1);
     await post('location', one ? { code: fd.prefix, area: fd.area, level: fd.level, quarantine: f.querySelector('[name=quarantine]').checked } : { ...fd, count: Number(fd.count), start: Number(fd.start) });
@@ -1035,7 +1052,7 @@ function newItemFor(needId, textIn) {
   f.addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'ok') return;
     e.preventDefault();
-    const body = { ...Object.fromEntries(new FormData(f)), two_bin: f.querySelector('[name=two_bin]')?.checked };
+    const body = { ...Object.fromEntries(new FormData(f)), two_bin: f.querySelector('[name=two_bin]')?.checked, sellable: f.querySelector('[name=sellable]')?.checked };
     try {
       const r = await post('item', body);
       await post('need-set', { id: needId, itemId: r.id });

@@ -614,14 +614,17 @@ export async function suggest(env, q) {
   return rows.map(itemBrief);
 }
 
-const ITEM_FIELDS = ['code', 'name', 'description', 'category', 'mode', 'unit', 'weight', 'usual_location', 'supplier', 'supplier_part', 'manufacturer', 'mpn', 'unit_cost', 'lead_days', 'two_bin', 'reorder_qty', 'min_qty', 'shelf_life_days'];
+const ITEM_FIELDS = ['code', 'name', 'description', 'category', 'mode', 'unit', 'weight', 'usual_location', 'supplier', 'supplier_part', 'manufacturer', 'mpn', 'unit_cost', 'lead_days', 'two_bin', 'reorder_qty', 'min_qty', 'shelf_life_days', 'sellable', 'sell_price'];
 function cleanItem(input) {
   const out = {
     code: text(input.code, 60), name: text(input.name, 160), description: text(input.description, 1000), category: text(input.category, 80),
     mode: MODES.includes(input.mode) ? input.mode : 'batch', unit: text(input.unit, 20) || 'each', weight: WEIGHTS.includes(input.weight) ? input.weight : 'light',
     usual_location: num(input.usual_location), supplier: text(input.supplier, 120), supplier_part: text(input.supplier_part, 80), manufacturer: text(input.manufacturer, 120), mpn: text(input.mpn, 80),
     unit_cost: num(input.unit_cost), lead_days: num(input.lead_days), two_bin: input.two_bin ? 1 : 0, reorder_qty: num(input.reorder_qty), min_qty: num(input.min_qty), shelf_life_days: num(input.shelf_life_days),
+    sellable: input.sellable ? 1 : 0, sell_price: num(input.sell_price),
   };
+  // Bins (screws and the like) are consumables, never sold as items.
+  if (out.mode === 'bin') out.sellable = 0;
   if (!out.name) throw bad('Give the item a name.');
   return out;
 }
@@ -630,10 +633,13 @@ export async function itemSave(env, viewer, input) {
   const v = cleanItem(input);
   const aliases = [...new Set((Array.isArray(input.aliases) ? input.aliases : String(input.aliases || '').split(/[\n,]/)).map((a) => String(a).trim()).filter((a) => a.length >= 2))].slice(0, 30);
   let id = num(input.id);
+  let was = null;
+  // Only managers say what's sold through Quoter.
+  if (!canManage(viewer)) { v.sellable = 0; v.sell_price = null; }
   if (id) {
     // Anyone can add a new item while taking stock in; changing one already on record is for managers.
     needManage(viewer);
-    const was = await itemById(env, id);
+    was = await itemById(env, id);
     if (!v.code) v.code = was.code;
     if (await env.DB.prepare('SELECT id FROM stock_items WHERE UPPER(code) = UPPER(?) AND id != ?').bind(v.code, id).first()) throw bad(`An item already has the code ${v.code}.`);
     await env.DB.prepare(`UPDATE stock_items SET ${ITEM_FIELDS.map((f) => `${f} = ?`).join(', ')}, edited_at = ? WHERE id = ?`).bind(...ITEM_FIELDS.map((f) => v[f]), nowIso(), id).run();
@@ -655,7 +661,55 @@ export async function itemSave(env, viewer, input) {
   // Parts lists read before the item existed pick it up now.
   const unmatched = (await env.DB.prepare('SELECT id, text FROM stock_needs WHERE item_id IS NULL').all()).results || [];
   for (const n of unmatched) if ((await matchItem(env, n.text)) === id) await env.DB.prepare('UPDATE stock_needs SET item_id = ? WHERE id = ?').bind(id, n.id).run();
-  return { ok: true, id };
+  // A sellable item goes into Quoter's item list; after that, only a change of its cost or price here changes it there.
+  let quoter = null;
+  if (v.sellable && (!was || !was.sellable || !was.quoter_id || was.unit_cost !== v.unit_cost || was.sell_price !== v.sell_price)) quoter = await toQuoter(env, id).catch((err) => ({ error: err.message }));
+  return { ok: true, id, quoter };
+}
+
+// ---------- items in Quoter ----------
+
+// A sellable stock item into Quoter's item list (UK, in pounds): made there if it isn't yet, found by name or
+// code if it's already there, and its cost and price set there when they've changed here.
+export async function toQuoter(env, itemId) {
+  const it = await itemById(env, itemId);
+  if (!it.sellable) return { skipped: 'not sellable' };
+  const Q = await import('./quoter.js');
+  if (!Q.configured(env) || !Q.viaScalePad(env)) return { skipped: 'Quoter isn\'t connected' };
+  const budget = { left: 8 };
+  const note = async (err) => { await env.DB.prepare('UPDATE stock_items SET quoter_error = ? WHERE id = ?').bind(err ? String(err).slice(0, 300) : null, it.id).run(); };
+  try {
+    let qid = it.quoter_id;
+    if (!qid) {
+      const same = await env.DB.prepare("SELECT id FROM quoter_items WHERE source = 'api' AND (LOWER(name) = LOWER(?) OR (? IS NOT NULL AND UPPER(COALESCE(code, '')) = UPPER(?))) LIMIT 1").bind(it.name, it.mpn || it.code, it.mpn || it.code).first().catch(() => null);
+      qid = same?.id || null;
+    }
+    const money = (v) => (v == null ? undefined : String(Number(v).toFixed(2)));
+    if (!qid) {
+      const cats = await Q.categoryIds(env, budget);
+      const category_id = cats.get('hardware') || [...cats.values()][0];
+      if (!category_id) throw new Error('Quoter has no categories to put it in.');
+      const body = Object.fromEntries(Object.entries({
+        name: it.name, category_id, pricing_scheme: 'per_unit', code: it.mpn || it.code || undefined, manufacturer: it.manufacturer || undefined, supplier: it.supplier || undefined,
+        sku: it.supplier_part || undefined, description: it.description || undefined, cost_decimal: money(it.unit_cost), cost_type: it.unit_cost != null ? 'amount' : undefined,
+        price_decimal: money(it.sell_price), taxable: true,
+      }).filter(([, x]) => x !== undefined));
+      const made = await Q.call(env, '/items', { method: 'POST', budget, body });
+      qid = String((made?.data || made)?.id || '');
+      if (!qid) throw new Error('Quoter made the item but didn\'t say its id.');
+      await env.DB.prepare('UPDATE stock_items SET quoter_id = ?, quoter_error = NULL WHERE id = ?').bind(qid, it.id).run();
+      return { made: true, quoterId: qid };
+    }
+    const body = Object.fromEntries(Object.entries({ cost_decimal: money(it.unit_cost), cost_type: it.unit_cost != null ? 'amount' : undefined, price_decimal: money(it.sell_price) }).filter(([, x]) => x !== undefined));
+    if (Object.keys(body).length) await Q.call(env, `/items/${encodeURIComponent(qid)}`, { method: 'PATCH', budget, body });
+    await env.DB.prepare('UPDATE stock_items SET quoter_id = ?, quoter_error = NULL WHERE id = ?').bind(qid, it.id).run();
+    // The hub's copy of the item list keeps up too.
+    await env.DB.prepare('UPDATE quoter_items SET cost_gbp = COALESCE(?, cost_gbp), price_gbp = COALESCE(?, price_gbp) WHERE id = ?').bind(it.unit_cost, it.sell_price, qid).run().catch(() => null);
+    return { updated: true, quoterId: qid };
+  } catch (err) {
+    await note(err.message);
+    return { error: err.message };
+  }
 }
 
 export async function itemRemove(env, viewer, { id }) {
@@ -706,13 +760,30 @@ export async function locationSave(env, viewer, input) {
   needManage(viewer);
   const level = LEVELS.includes(input.level) ? input.level : 'mid';
   const area = text(input.area, 60);
-  // Several at once: a prefix and how many, such as A-01 to A-12.
+  // A rack: a location for each shelf, R1-S1 at the bottom up to the top, levelled by height.
+  if (num(input.rack) > 0) {
+    const rack = Math.round(num(input.rack));
+    const n = Math.min(12, Math.max(1, Math.round(num(input.shelves, 5))));
+    const added = [];
+    const stmts = [];
+    for (let k = 1; k <= n; k++) {
+      const code = `R${rack}-S${k}`;
+      if (await locationByCode(env, code)) continue;
+      added.push(code);
+      stmts.push(env.DB.prepare('INSERT INTO stock_locations (code, area, name, level, quarantine, active) VALUES (?, ?, ?, ?, 0, 1)').bind(code, `Rack ${rack}`, `Rack ${rack} Shelf ${k}`, shelfLevel(k, n)));
+    }
+    if (!stmts.length) throw bad(`Rack ${rack}'s shelves are already there.`);
+    await env.DB.batch(stmts);
+    return { ok: true, added: added.length, codes: added };
+  }
+  // Several at once: a prefix and how many, such as A-1 to A-12 (numbered as wide as the last one).
   if (num(input.count) > 1 && input.prefix) {
     const n = Math.min(200, num(input.count));
     const start = num(input.start, 1);
+    const width = String(start + n - 1).length;
     const stmts = [];
     for (let k = 0; k < n; k++) {
-      const code = `${String(input.prefix).trim().toUpperCase()}${String(start + k).padStart(2, '0')}`;
+      const code = `${String(input.prefix).trim().toUpperCase()}${String(start + k).padStart(width, '0')}`;
       stmts.push(env.DB.prepare('INSERT OR IGNORE INTO stock_locations (code, area, name, level, quarantine, active) VALUES (?, ?, ?, ?, 0, 1)').bind(code, area, null, level));
     }
     await env.DB.batch(stmts);
@@ -727,6 +798,19 @@ export async function locationSave(env, viewer, input) {
     await env.DB.prepare('INSERT INTO stock_locations (code, area, name, level, quarantine, active) VALUES (?, ?, ?, ?, ?, 1)').bind(...vals).run();
   }
   return { ok: true };
+}
+
+// Shelf 1 is the bottom: low, then middle, with the top two shelves high.
+export const shelfLevel = (k, n) => (k === 1 ? 'low' : k > 2 && k > n - 2 ? 'high' : 'mid');
+
+// Whoever puts stock on a shelf can say it's full, so it isn't suggested for anything new (only to top up
+// what's already on it). It has room again once something is picked from it, or when someone says so.
+export async function locationFull(env, viewer, input) {
+  const loc = input.code ? await locationByCode(env, input.code) : await env.DB.prepare('SELECT * FROM stock_locations WHERE id = ? AND active = 1').bind(num(input.id)).first();
+  if (!loc) throw bad('That location isn\'t on record.');
+  const full = input.full !== false;
+  await env.DB.prepare('UPDATE stock_locations SET full = ?, full_at = ?, full_by = ? WHERE id = ?').bind(full ? 1 : 0, full ? nowIso() : null, full ? whoOf(viewer).name : null, loc.id).run();
+  return { ok: true, code: loc.code, full };
 }
 
 export async function locationRemove(env, viewer, { id }) {
@@ -747,15 +831,18 @@ export async function putaway(env, viewer, itemId) {
   const levelOk = (l) => (item.weight === 'heavy' ? l.level === 'low' : item.weight === 'moderate' ? l.level !== 'high' : true);
   const levelScore = (l) => (item.weight === 'light' ? { high: 0, mid: 1, low: 2 } : { low: 0, mid: 1, high: 2 })[l.level] ?? 1;
   const out = [];
-  const add = (l, why) => { if (l && !out.some((x) => x.id === l.id)) out.push({ id: l.id, code: l.code, area: l.area, level: l.level, why }); };
-  if (item.usual_location) add(locs.find((l) => l.id === item.usual_location), 'Where it usually goes');
-  for (const u of used.filter((x) => x.item_id === item.id)) add(locs.find((l) => l.id === u.location_id), 'Where some already is');
+  const add = (l, why) => { if (l && !out.some((x) => x.id === l.id)) out.push({ id: l.id, code: l.code, area: l.area, level: l.level, full: Boolean(l.full), why }); };
+  const here = new Set(used.filter((x) => x.item_id === item.id).map((u) => u.location_id));
+  // A full shelf only takes more of what's already on it.
+  const usual = locs.find((l) => l.id === item.usual_location);
+  if (usual && (!usual.full || here.has(usual.id))) add(usual, 'Where it usually goes');
+  for (const u of used.filter((x) => x.item_id === item.id)) { const l = locs.find((x) => x.id === u.location_id); add(l, l?.full ? 'Where some already is (shelf marked full)' : 'Where some already is'); }
   const occupied = new Set(used.map((u) => u.location_id));
   const similarAreas = new Set(used.filter((u) => item.category && items.get(u.item_id)?.category === item.category && u.item_id !== item.id).map((u) => locs.find((l) => l.id === u.location_id)?.area).filter(Boolean));
-  const empty = locs.filter((l) => !occupied.has(l.id) && levelOk(l))
+  const empty = locs.filter((l) => !occupied.has(l.id) && !l.full && levelOk(l))
     .sort((a, b) => (similarAreas.has(b.area) - similarAreas.has(a.area)) || levelScore(a) - levelScore(b) || a.code.localeCompare(b.code));
   for (const l of empty.slice(0, 4)) add(l, similarAreas.has(l.area) ? `Empty, near other ${item.category}` : `Empty ${l.level} shelf`);
-  if (!empty.length) for (const l of locs.filter(levelOk).slice(0, 3)) add(l, `${l.level[0].toUpperCase()}${l.level.slice(1)} shelf, shared`);
+  if (!empty.length) for (const l of locs.filter((x) => levelOk(x) && !x.full).slice(0, 3)) add(l, `${l.level[0].toUpperCase()}${l.level.slice(1)} shelf, shared`);
   return { suggestions: out.slice(0, 6), weight: item.weight };
 }
 
@@ -812,14 +899,17 @@ export async function intake(env, viewer, input) {
     stmts.push(env.DB.prepare('INSERT OR IGNORE INTO stock_aliases (code, item_id, kind) VALUES (?, ?, ?)').bind(String(input.barcode).trim().slice(0, 120), item.id, 'barcode'));
   }
   if (input.makeUsual && !item.usual_location) stmts.push(env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, item.id));
-  if (num(input.unitCost) != null && canManage(viewer)) stmts.push(env.DB.prepare('UPDATE stock_items SET unit_cost = ? WHERE id = ?').bind(num(input.unitCost), item.id));
+  const newCost = num(input.unitCost) != null && canManage(viewer) && num(input.unitCost) !== item.unit_cost ? num(input.unitCost) : null;
+  if (newCost != null) stmts.push(env.DB.prepare('UPDATE stock_items SET unit_cost = ? WHERE id = ?').bind(newCost, item.id));
+  if (input.shelfFull) stmts.push(env.DB.prepare('UPDATE stock_locations SET full = 1, full_at = ?, full_by = ? WHERE id = ?').bind(at, whoOf(viewer).name, loc.id));
   await env.DB.batch(stmts);
+  if (newCost != null) await toQuoter(env, item.id).catch(() => null);
   const made = (await env.DB.prepare('SELECT * FROM stock_units WHERE item_id = ? AND received_at = ? ORDER BY id').bind(item.id, at).all()).results || [];
   // Held for the job it was bought for first, then the rest by priority within the team.
   if (exp?.order_id && item.mode !== 'bin') await allocate(env, { orderIds: [exp.order_id], itemIds: [item.id], viewer: SYSTEM });
   await allocate(env, { itemIds: [item.id], viewer: SYSTEM });
   const after = made.length ? (await env.DB.prepare(`SELECT u.*, o.key AS order_key FROM stock_units u LEFT JOIN stock_orders o ON o.id = u.order_id WHERE u.item_id = ? AND u.received_at = ? ORDER BY u.id`).bind(item.id, at).all()).results : [];
-  return { ok: true, lot, poRef: base.po_ref, units: after.map((u) => ({ id: u.id, code: u.code, qty: u.qty, serial: u.serial, lot: u.lot, orderKey: u.order_key || null, status: u.status })), item: itemBrief(item), location: loc.code };
+  return { ok: true, lot, poRef: base.po_ref, shelfFull: Boolean(input.shelfFull), units: after.map((u) => ({ id: u.id, code: u.code, qty: u.qty, serial: u.serial, lot: u.lot, orderKey: u.order_key || null, status: u.status })), item: itemBrief(item), location: loc.code };
 }
 
 // Our batch numbers: B, the date, and a running number for the day (B251125-03).
@@ -1265,6 +1355,8 @@ export async function pick(env, viewer, input) {
   // Something else picked in place of what was held: what was held and isn't needed now goes back.
   await releaseExcess(env, o, item.id);
   if (from) await allocate(env, { orderIds: [from.id], viewer: SYSTEM });
+  // Something's come off the shelf, so it has room again.
+  if (unit.location_id) await env.DB.prepare('UPDATE stock_locations SET full = 0, full_at = NULL, full_by = NULL WHERE id = ? AND full = 1').bind(unit.location_id).run();
   return { ok: true, picked: { item: item.name, qty: q, unit: item.unit, code: unit.code, serial: unit.serial }, remaining: Math.max(0, left - q) };
 }
 
@@ -1868,6 +1960,23 @@ const MODERATE = /enclosure|panel pc|monitor|nas\b|vdu|switch 24|monitoring unit
 
 // Hardware (and critical spares) from a Quoter item export, as stock items. A preview first,
 // then the same file applied. Items already here are matched by name, then by code, and updated.
+// Quoter's item list as the hub already holds it (read from ScalePad), in place of the CSV export.
+export async function importQuoterList(env, viewer, { apply = false } = {}) {
+  needManage(viewer);
+  // Read fresh from Quoter first, unless it was read in the last hour.
+  let fresh = null;
+  if (!apply) {
+    const at = Date.parse((await getState(env, 'quoter_items_at')) || '');
+    const Q = await import('./quoter.js');
+    if (Q.viaScalePad(env) && !(Date.now() - at < 3600_000)) fresh = await Q.syncItems(env, { isAdmin: true }).then(() => true).catch((err) => err.message);
+  }
+  const list = (await env.DB.prepare("SELECT * FROM quoter_items WHERE COALESCE(category, '') NOT LIKE 'Jira%'").all().catch(() => ({ results: [] }))).results || [];
+  if (!list.length) throw bad('The hub hasn\'t read Quoter\'s item list yet: refresh it from the Sales tile\'s Quoter settings first.');
+  const items = list.map((r) => ({ name: r.name || '', cat: r.category || '', sub: r.subcategory || '', desc: plainText(r.description || ''), maker: r.manufacturer || '', code: r.code || '',
+    supplier: r.supplier || '', sku: r.supplier_sku || '', cost: r.cost_gbp, price: r.price_gbp, quoterId: r.source === 'api' ? String(r.id) : null }));
+  return { ...(await importItems(env, viewer, items, apply)), readFresh: fresh === true, readError: typeof fresh === 'string' ? fresh : null };
+}
+
 export async function importQuoter(env, viewer, { csv, apply = false }) {
   needManage(viewer);
   const rows = parseCsv(csv);
@@ -1877,6 +1986,16 @@ export async function importQuoter(env, viewer, { csv, apply = false }) {
   const C = { name: col(/^item name/), cat: col(/^category/), sub: col(/^subcategory/), desc: col(/^description/), maker: col(/^manufacturer/), code: col(/^code$/), supplier: col(/^supplier$/),
     sku: col(/^supplier sku/), cost: col(/^gbp cost \(/), level: col(/^item level/) };
   if (C.name < 0 || C.cat < 0) throw bad('That doesn\'t look like a Quoter item export (no Item Name or Category column).');
+  const items = rows.slice(1).map((r) => {
+    const g = (k) => (C[k] >= 0 ? String(r[C[k]] ?? '').trim() : '');
+    return { name: g('name'), cat: g('cat'), sub: g('sub'), desc: plainText(g('desc')), maker: g('maker'), code: g('code'), supplier: g('supplier'), sku: g('sku'), cost: num(g('cost')), price: null, quoterId: null };
+  });
+  return importItems(env, viewer, items, apply);
+}
+
+// Hardware and critical spares from Quoter into stock: new ones added, ones already here brought up to date.
+// They're all sold through Quoter, so they're marked sellable and linked to their Quoter item where it's known.
+async function importItems(env, viewer, input, apply) {
   const existing = (await env.DB.prepare('SELECT * FROM stock_items').all()).results || [];
   // Items the import added that have never had stock and haven't been edited by hand can still take the import's view of them.
   const everStocked = new Set(((await env.DB.prepare('SELECT DISTINCT item_id FROM stock_units').all()).results || []).map((r) => r.item_id));
@@ -1886,9 +2005,7 @@ export async function importQuoter(env, viewer, { csv, apply = false }) {
   const aliasOwner = new Map(((await env.DB.prepare('SELECT code, item_id FROM stock_aliases').all()).results || []).map((a) => [a.code.toUpperCase(), a.item_id]));
   const out = { added: [], updated: [], skipped: [], shared: [] };
   const seenNames = new Set(); const usedCodes = new Set(byCode.keys());
-  for (const r of rows.slice(1)) {
-    const g = (k) => (C[k] >= 0 ? String(r[C[k]] ?? '').trim() : '');
-    const item = { name: g('name'), cat: g('cat'), sub: g('sub'), desc: plainText(g('desc')), maker: g('maker'), code: g('code'), supplier: g('supplier'), sku: g('sku'), cost: num(g('cost')) };
+  for (const item of input) {
     if (!item.name) continue;
     if (!/^hardware$/i.test(item.cat) && !/critical spares/i.test(item.sub)) continue;
     const skip = SKIP_RULES.find(([test]) => test(item));
@@ -1911,19 +2028,19 @@ export async function importQuoter(env, viewer, { csv, apply = false }) {
       // Things worth £20 or more usually come one to a box, so each is scanned and labelled; cheaper parts come by the box or bag.
       mode: was && !freshQuoter(was) ? was.mode : (item.cost ?? 0) >= 20 ? 'serial' : 'batch', unit: was?.unit || 'each', weight: was?.weight || (/uninterrupt|\bups\b.*battery|battery/i.test(item.name) ? 'heavy' : LIGHT.test(item.name) ? 'light' : HEAVY.test(item.name) ? 'heavy' : MODERATE.test(item.name) ? 'moderate' : 'light'),
       supplier, supplier_part: quoterCodes(item.sku)[0] || (item.sku && !/^(SCE|n\/a)$/i.test(item.sku) ? item.sku.slice(0, 80) : null), manufacturer: /^(OEM)$/i.test(item.maker) ? null : item.maker || null,
-      mpn: quoterCodes(item.code)[0] || null, unit_cost: item.cost ?? was?.unit_cost ?? null,
+      mpn: quoterCodes(item.code)[0] || null, unit_cost: item.cost ?? was?.unit_cost ?? null, sell_price: item.price ?? was?.sell_price ?? null, quoter_id: item.quoterId || was?.quoter_id || null,
     };
     const aliases = codes.filter((c) => c.toUpperCase() !== String(code || '').toUpperCase());
     (was ? out.updated : out.added).push({ name: item.name, code, supplier, cost: values.unit_cost, weight: values.weight, category: values.category, mode: values.mode });
     if (!apply) continue;
     let id = was?.id;
     if (was) {
-      await env.DB.prepare('UPDATE stock_items SET description = COALESCE(?, description), category = ?, supplier = ?, supplier_part = ?, manufacturer = ?, mpn = COALESCE(?, mpn), unit_cost = ?, mode = ?, active = 1 WHERE id = ?')
-        .bind(values.description, values.category, values.supplier, values.supplier_part, values.manufacturer, values.mpn, values.unit_cost, values.mode, id).run();
+      await env.DB.prepare('UPDATE stock_items SET description = COALESCE(?, description), category = ?, supplier = ?, supplier_part = ?, manufacturer = ?, mpn = COALESCE(?, mpn), unit_cost = ?, mode = ?, sell_price = ?, quoter_id = COALESCE(?, quoter_id), sellable = 1, active = 1 WHERE id = ?')
+        .bind(values.description, values.category, values.supplier, values.supplier_part, values.manufacturer, values.mpn, values.unit_cost, values.mode, values.sell_price, values.quoter_id, id).run();
     } else {
-      id = (await env.DB.prepare(`INSERT INTO stock_items (code, name, description, category, mode, unit, weight, supplier, supplier_part, manufacturer, mpn, unit_cost, two_bin, active, created_at, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?) RETURNING id`).bind(values.code, values.name, values.description, values.category, values.mode, values.unit, values.weight, values.supplier,
-        values.supplier_part, values.manufacturer, values.mpn, values.unit_cost, nowIso(), `${whoOf(viewer).name} (Quoter)`).first()).id;
+      id = (await env.DB.prepare(`INSERT INTO stock_items (code, name, description, category, mode, unit, weight, supplier, supplier_part, manufacturer, mpn, unit_cost, sell_price, quoter_id, sellable, two_bin, active, created_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 1, ?, ?) RETURNING id`).bind(values.code, values.name, values.description, values.category, values.mode, values.unit, values.weight, values.supplier,
+        values.supplier_part, values.manufacturer, values.mpn, values.unit_cost, values.sell_price, values.quoter_id, nowIso(), `${whoOf(viewer).name} (Quoter)`).first()).id;
       if (!values.code) await env.DB.prepare('UPDATE stock_items SET code = ? WHERE id = ?').bind(`I${String(id).padStart(5, '0')}`, id).run();
     }
     for (const a of aliases) {
