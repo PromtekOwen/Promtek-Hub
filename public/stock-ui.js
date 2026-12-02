@@ -717,7 +717,7 @@ function setupLocationsHtml() {
           : l.full ? `<span class="st-flag warn" title="${esc(l.full_by ? `Marked by ${l.full_by}` : '')}">Full</span> <button class="linklike" data-st-locfull="${l.id}" data-full="0">Has room</button>` : `<button class="linklike" data-st-locfull="${l.id}" data-full="1">Mark full</button>`}</td>
         <td>${S.me?.canManage && !l.items ? `<button class="linklike" data-st-locdel="${l.id}">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
     </tbody></table></div>
-    ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Print labels for the ticked ones</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
+    ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Labels for the ticked ones (PDF)</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
 }
 
 function setupPanelsHtml() {
@@ -739,9 +739,9 @@ function setupPanelsHtml() {
 
 function setupLabelsHtml() {
   const items = S.items?.items || [];
-  return `<section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Code 128 labels for a label printer or plain paper: stock labels print as stock is taken in, location labels from Locations, and item labels (for bins) here.</p>
+  return `<section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Labels come as a PDF, a 50 × 25 mm page for each label with a Code 128 barcode, to print on the label printer at actual size (not fit to page) or send to whoever prints them. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations go in the same PDF.</p>
     ${items.length ? `<ul class="st-pickl">${items.map((i) => `<li><label class="st-check"><input type="checkbox" data-st-lpick="items" value="${i.id}" ${S.labelPick.items.includes(i.id) ? 'checked' : ''}> ${esc(i.name)} <span class="muted small">${esc(i.code || '')}</span></label></li>`).join('')}</ul>
-      <button class="btn secondary small" data-st-printpicked>Print the ticked labels</button>` : '<p class="muted">No items yet.</p>'}</section>`;
+      <button class="btn secondary small" data-st-printpicked>Labels for the ticked ones (PDF)</button>` : '<p class="muted">No items yet.</p>'}</section>`;
 }
 
 function setupDeletedHtml() {
@@ -1322,34 +1322,14 @@ function beep(good) {
 
 // ---------- labels ----------
 
+// The labels as a PDF, a 50 × 25 mm page each, to open and print on the label printer (at actual size) or send on.
 async function printLabels(sel) {
   const p = new URLSearchParams(Object.entries(sel).filter(([, v]) => v));
   const { labels } = await get(`labels?${p}`);
   if (!labels.length) return H.toast('Tick what to print first.');
-  const w = window.open('', '_blank');
-  if (!w) return H.toast('Allow pop-ups to print labels.');
-  w.document.write(`<!DOCTYPE html><html><head><title>Stock labels</title><style>
-    @page { size: 50mm 25mm; margin: 0; }
-    body { margin: 0; font-family: Helvetica, Arial, sans-serif; }
-    .l { width: 50mm; height: 25mm; box-sizing: border-box; padding: 1.5mm 2mm; page-break-after: always; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
-    .t { font-size: 8pt; font-weight: 700; line-height: 1.1; max-height: 2.3em; overflow: hidden; }
-    .s { font-size: 6.5pt; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    svg { width: 100%; height: 9mm; display: block; }
-    .c { font-size: 8pt; font-family: monospace; text-align: center; letter-spacing: .5px; }
-    @media screen { body { background: #eee; display: flex; flex-wrap: wrap; gap: 4mm; padding: 4mm; } .l { background: #fff; page-break-after: auto; } }
-  </style></head><body>${labels.map((l) => `<div class="l"><div class="t">${esc(l.title)}</div>${code128Svg(l.code)}<div class="c">${esc(l.code)}</div><div class="s">${esc(l.lines.join(' · '))}</div></div>`).join('')}
-  <script>window.onload = () => setTimeout(() => window.print(), 300);<\/script></body></html>`);
-  w.document.close();
+  const { labelsPdf } = await import('./label-pdf.js');
+  const kinds = [sel.locations && 'locations', sel.items && 'items', sel.units && 'stock'].filter(Boolean).join(' and ');
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+  await H.saveFile(labelsPdf(labels), `Stock labels${kinds ? ` (${kinds})` : ''} ${stamp}.pdf`);
 }
 
-// Code 128 (set B), drawn as bars in an SVG.
-const C128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
-export function code128Svg(text) {
-  const s = String(text).replace(/[^\x20-\x7E]/g, '');
-  const codes = [104, ...[...s].map((ch) => ch.charCodeAt(0) - 32)];
-  const check = codes.reduce((sum, c, i) => sum + c * (i || 1), 0) % 103;
-  const pattern = [...codes, check, 106].map((c) => C128[c]).join('');
-  let x = 10; let bars = '';
-  [...pattern].forEach((w, i) => { const n = Number(w); if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${n}" height="40"/>`; x += n; });
-  return `<svg viewBox="0 0 ${x + 10} 40" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${bars}</svg>`;
-}

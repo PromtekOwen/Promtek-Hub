@@ -142,6 +142,7 @@ export const FEATURES = [
   f('stock', 'labels', 'Supplier labels read for part numbers, quantity, lot, serial and PO', '2026-11-25'),
   f('stock', 'eachscan', 'Boxed items scanned in one at a time, each with its own label and batch number', '2026-11-25'),
   f('stock', 'racks', 'Add a rack: a location for each shelf, numbered from the bottom, with its height set', '2026-11-28'),
+  f('stock', 'labelpdf', 'Labels come as a PDF, a page for each 50 × 25 mm label, to print on the label printer or send on', '2026-11-28'),
   f('stock', 'places', 'Racks and bins in the workshop or the closet, each bin holding one item', '2026-11-28'),
   f('stock', 'fullshelves', 'Shelves marked full when stock is put away, so they aren\'t suggested until something is picked from them', '2026-11-28'),
   f('stock', 'quoterlist', 'Items brought in straight from Quoter\'s item list, and sellable items sent to it, with cost and price changes', '2026-11-28'),
