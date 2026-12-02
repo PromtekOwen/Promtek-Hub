@@ -361,8 +361,8 @@ function price(m, fundCash) {
     d.pricePerUnit = d.costPerUnit == null ? null : d.costPerUnit / (1 - ds.margin);
     d.costPerSiteDay = d.costPerHour == null ? null : d.costPerHour * s.siteDayHours;
     d.pricePerSiteDay = d.costPerSiteDay == null ? null : d.costPerSiteDay / (1 - ds.siteMargin);
-    // Tokens are never sold on Projecting jobs, so Projecting has no token price.
-    d.costPerToken = d.costPerUnit == null || d.id === 'projecting' ? null : (d.costPerUnit * s.tokenHours) / s.unitHours;
+    // Tokens are only ever sold on Service jobs, so only Service has a token price.
+    d.costPerToken = d.costPerUnit == null || d.id !== 'service' ? null : (d.costPerUnit * s.tokenHours) / s.unitHours;
     d.pricePerToken = d.costPerToken == null ? null : d.costPerToken / (1 - ds.margin);
     d.plannedUnits = d.capacity.units * ds.plannedUtilisation;
     d.requiredPrice = ds.revenueTarget ? div(ds.revenueTarget, d.plannedUnits) : null;

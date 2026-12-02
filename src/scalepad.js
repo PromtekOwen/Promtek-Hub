@@ -26,6 +26,8 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
     });
     if (r.status === 429) { await sleep(1500); continue; }
     const raw = await r.text().catch(() => '');
+    // ScalePad's own errors (ERR_UNEXPECTED and the like) usually pass: a read is tried again, twice, before it counts.
+    if (r.status >= 500 && method === 'GET' && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
     let data = {};
     try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
     if (!r.ok) {
@@ -34,7 +36,9 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
       const codes = Array.isArray(data?.errors) ? [...new Set(data.errors.map((e) => e.code || e.error_code).filter(Boolean))] : [];
       const reqId = ['x-request-id', 'x-amzn-requestid', 'x-correlation-id', 'cf-ray', 'request-id'].map((h) => r.headers.get(h)).find(Boolean) || '';
       // The whole exchange is kept (the key left out), so the Quoter card can show exactly what was sent and what came back.
-      await recordRefusal(env, { at: new Date().toISOString(), method, path: /^https:\/\//.test(path) ? path : `${BASE}${path}`, status: r.status, request: body, response: raw.slice(0, 4000), requestId: reqId,
+      // Reading a quote that's since been deleted in Quoter isn't a refusal: whatever asked deals with it.
+      const gone = method === 'GET' && r.status === 404 && /^\/quotes\/[^/]+$/.test(path.split('?')[0]);
+      if (!gone) await recordRefusal(env, { at: new Date().toISOString(), method, path: /^https:\/\//.test(path) ? path : `${BASE}${path}`, status: r.status, request: body, response: raw.slice(0, 4000), requestId: reqId,
         headers: Object.fromEntries([...r.headers].filter(([k]) => /request|ray|trace|correlation|server|content-type|www-authenticate/i.test(k)).slice(0, 12)) });
       const said = [errorText(data), codes.length ? `[${codes.join(', ')}]` : '', !errorText(data) && raw && !/^\s*</.test(raw) ? raw.slice(0, 200) : ''].filter(Boolean).join(' ');
       const msg = r.status === 401 ? `ScalePad didn't accept the API key (${what}). Check SCALEPAD_API_KEY is the current key.`

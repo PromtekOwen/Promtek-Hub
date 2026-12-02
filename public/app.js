@@ -1,6 +1,7 @@
 import { MODULES } from './modules.js';
 import { TOURS } from './tours.js';
 import { suggestionsFor, closeDropdown } from './dropdown.js';
+import { listEditorHtml, listEditorClick } from './line-list.js';
 
 // A link from a Jira ticket, /estimate/MES-123, opens that ticket's estimate. The
 // page itself is served for any address, so the link is turned into the page's own here.
@@ -2565,22 +2566,23 @@ function quoterSettingsHtml() {
       <label>Most tokens on one quote<input type="number" min="0" step="1" data-qr-max-tokens value="${st.maxTokens}"></label>
       ${[['invoice', 'Invoicing terms item'], ['storaweigh', 'StoraWeigh token item'], ['kestrel', 'Kestrel token item'], ['site', 'Site visit token item']].map(([k, l]) => `<label>${l}<input list="qr-labour-items" data-qr-token-item="${k}" value="${esc(st.tokenItems[k])}"></label>`).join('')}</div>
     <h3>Condor checklist</h3>
-    <p class="help">The modules and additions to tick on Condor quotes: one item name a line, with a line starting <code>##</code> for each heading. Left blank, it lists every Condor item in the item list by its subcategory.</p>
-    <textarea rows="6" data-qr-condor placeholder="## Modules&#10;Condor Module: Reports">${esc(st.condorList || '')}</textarea>
+    <p class="help">The modules and additions to tick on Condor quotes, under headings. With nothing here, it lists every Condor item in the item list by its subcategory.</p>
+    <datalist id="qr-all-items">${(d.allItems || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+    ${listEditorHtml('condor', 'data-qr-condor', st.condorList || '')}
     <h3>Critical Spares checklist</h3>
-    <p class="help">The spares to tick on Critical Spares quotes, in the same way: item names, one a line, with <code>##</code> headings.</p>
-    <textarea rows="8" data-qr-spares>${esc(st.sparesList || '')}</textarea>
+    <p class="help">The spares to tick on Critical Spares quotes, under headings, by their names in the item list.</p>
+    ${listEditorHtml('spares', 'data-qr-spares', st.sparesList || '')}
     <h3>Item options</h3>
-    <p class="help">Options chosen for an item on the quote, added to its cost and price (pounds), one a line: <code>Item &gt; Option group &gt; Option | SKU | cost | price</code>, in pounds, optionally followed by <code>| rand cost | rand price</code>. Without rand figures, Africa quotes convert at the item's own rand-to-pound ratio in the item list. The first option in each group is chosen to start with.</p>
-    <textarea rows="8" data-qr-options>${esc(st.itemOptions || '')}</textarea>
+    <p class="help">Options chosen for an item on the quote, added to its cost and price. Without rand figures, Africa quotes convert at the item's own rand-to-pound ratio in the item list. The first option in each group is chosen to start with.</p>
+    ${listEditorHtml('options', 'data-qr-options', st.itemOptions || '')}
     <h3>Item links</h3>
     <p class="help">Price Check opens an item's page on its supplier's website. These hardware items have no supplier, or a supplier with no website below, so paste each one's page here. Links can also be added from a quote.</p>
     ${(d.itemLinks || []).length ? `<details class="q-item-links"><summary>${n(d.itemLinks.length)} items, ${n(d.itemLinks.filter((i) => i.url).length)} with a link</summary>
       ${d.itemLinks.map((i) => `<label><span>${esc(i.name)} <small class="muted">${esc([i.code, i.supplier || 'no supplier'].filter(Boolean).join(' · '))}</small></span>
         <input type="url" data-qr-item-link="${esc(i.key)}" value="${esc(i.url)}" placeholder="https://…"></label>`).join('')}</details>` : '<p class="muted">None: every hardware item has a supplier with a website.</p>'}
     <h3>Supplier websites</h3>
-    <p class="help">Where Price Check looks for an item on its supplier's website, one a line: <code>Supplier | search address with {part} | ex VAT or inc VAT</code>. The supplier is matched to the item's supplier by name, and the item's supplier code (or part number) goes in place of <code>{part}</code>. An item can be given its exact page instead, above or from its Price Check on a quote. The page opens in your own browser, so suppliers' sites show it as usual.</p>
-    <textarea rows="8" data-qr-sites>${esc(st.supplierSites || '')}</textarea>
+    <p class="help">Where Price Check looks for an item on its supplier's website. The supplier is matched to the item's supplier by name, and the item's supplier code (or part number) goes in place of <code>{part}</code> in the search address. An item can be given its exact page instead, above or from its Price Check on a quote. The page opens in your own browser, so suppliers' sites show it as usual.</p>
+    ${listEditorHtml('sites', 'data-qr-sites', st.supplierSites || '')}
     <h3>Business Case</h3>
     <p class="help">Paste each template's Business Case as it is in Quoter, including the line <code>${esc(d.marker)}</code>. The quote's Business Case from the hub goes in its place, and the rest is kept.</p>
     ${titles.map((t) => `<label>${esc(t)}<textarea rows="6" data-qr-case="${esc(t)}">${esc(st.businessCase[t] || '')}</textarea></label>`).join('')}
@@ -2594,6 +2596,7 @@ function quoterSettingsHtml() {
 }
 
 async function quoterSettingsClick(event) {
+  if (listEditorClick(event)) return true;
   const t = (sel) => event.target.closest(sel);
   if (t('[data-qh-sample]')) {
     const btn = t('[data-qh-sample]'); btn.disabled = true; btn.textContent = 'Asking ScalePad…';
@@ -7404,10 +7407,14 @@ async function quoteHtml() {
         `<button class="seg${q.team === t ? ' on' : ''}" data-q-team="${t}">${t}</button>`).join('')}</span>
         ${q.team === 'Service' ? `<button class="chip${q.spares ? ' on' : ''}" data-q-spares>Critical Spares</button>` : ''}</div>`
     : q.team ? `<p class="muted" style="margin:.4rem 0 0">Promtek team: ${esc(q.team)}</p>` : '';
+  const editingCats = quoteData.canEdit && !q.epic_key && !quoteData.quoter?.built && !quoteData.quoter?.pending;
+  const cats = quoteData.sections.map((x) => x.discipline);
+  const catRow = editingCats ? `<div class="q-team-row"><span class="muted">Categories</span><span class="chips">${['software', 'hardware', 'engineering', 'condor'].map((d) =>
+      `<button class="chip${cats.includes(d) ? ' on' : ''}" data-q-cat="${d}" aria-pressed="${cats.includes(d)}">${qDisc(d)}</button>`).join('')}</span></div>` : '';
   return `<div class="card"><p style="margin:0"><strong>${esc(q.title)}</strong><br>
       <span class="muted">${esc(q.customer || q.project_key)}${waitingForProject ? ' (new potential customer)' : ''}. Quote ${jira}. ${status}.</span>
       ${q.psc_key ? `<br><span class="muted">From ${jiraLink(q.psc_key)} in PSC.</span>` : ''}</p>
-      ${teamRow}${linkRow}
+      ${teamRow}${catRow}${linkRow}
       ${q.jira_error && !q.quote_key ? `<p class="help">${esc(q.jira_error)}. Everything here is saved; it goes to Jira when it can.</p>` : ''}
       ${q.handoff_error ? `<p class="help">The order's figures are waiting to go into Jira: ${esc(q.handoff_error)}</p>` : ''}
       ${actions}<div class="result" id="q-status-result" role="status"></div></div>
@@ -8395,6 +8402,19 @@ async function quotesClick(event) {
   }
   const nt = t('[data-q-new-team]');
   if (nt) { quoteNew.team = nt.dataset.qNewTeam; view.querySelectorAll('[data-q-new-team]').forEach((b) => b.classList.toggle('on', b === nt)); return true; }
+  const qc = t('[data-q-cat]');
+  if (qc) {
+    const d = qc.dataset.qCat;
+    const sec = quoteData.sections.find((x) => x.discipline === d);
+    const lines = (quoteData.lines || []).filter((l) => l.grp === d).length;
+    if (sec && (sec.likely_hours != null || lines) && !confirm(`Take ${qDisc(d)} off this quote? Its estimate${lines ? ` and its ${lines} line${lines === 1 ? '' : 's'}` : ''} go with it.`)) return true;
+    try {
+      await api('/api/quotes/category', { method: 'POST', body: JSON.stringify({ id: quoteData.quote.id, discipline: d, on: !sec }) });
+      toast(sec ? `${qDisc(d)} taken off` : `${qDisc(d)} added`);
+      return render();
+    } catch (err) { toast(err.message); }
+    return true;
+  }
   const qt = t('[data-q-team]');
   if (qt) {
     try {
@@ -9212,9 +9232,9 @@ async function mesPscHtml() {
   const open = items.filter((x) => !x.done).length;
   return `<div class="row con-tools"><span class="segment">${[[false, `Open (${open})`], [true, 'Done']].map(([k, l]) =>
       `<button class="seg${mesPscDone === k ? ' on' : ''}" data-mes-psc-done="${k ? 1 : 0}">${l}</button>`).join('')}</span></div>
-    <p class="help">Service items the service team found were Condor problems. Each is copied to MES as a Bug and linked to its PSC with Sync To and Sync From.</p>
+    <p class="help">Service items the service team found were for Condor. Each is copied to MES as a Bug or a Service Request and linked to its PSC with Sync To and Sync From.</p>
     <ul class="list mes-psc">${list.map((x) => `<li>
-        <span class="title">${x.mes ? mesLink(x.mes) : '<span class="muted">Not in MES yet</span>'} ${esc(x.summary || '')}</span>
+        <span class="title">${x.mes ? mesLink(x.mes) : '<span class="muted">Not in MES yet</span>'} ${esc(x.summary || '')} <span class="pill">${x.type === 'Service Request' ? 'Request' : 'Bug'}</span></span>
         <span class="sub">${x.customer ? `${esc(x.customer)} · ` : ''}from ${mesLink(x.psc)}${x.original ? ` (${mesLink(x.original)})` : ''}, sent by ${esc(x.by || 'the service team')} ${agoText(x.at)}
           · ${esc(x.status)}${x.assignee ? ` · ${esc(x.assignee)}` : ''}${x.error ? ` <span class="bad">${esc(x.error)}</span>` : ''}</span>
         ${x.mes && !x.done ? `<span class="xp"><button class="btn secondary" data-mes-estimate="${esc(x.mes)}" data-from="psc">Estimate</button></span>` : ''}</li>`).join('')
@@ -14830,7 +14850,7 @@ function pscNewCapture() {
   const v = (sel) => f.querySelector(sel)?.value ?? '';
   pscNew.orgName = v('#psc-new-org'); pscNew.type = v('#psc-new-type'); pscNew.summary = v('#psc-new-summary');
   pscNew.description = v('#psc-new-description'); pscNew.assigneeId = v('#psc-new-assignee');
-  pscNew.condor = Boolean(f.querySelector('#psc-new-condor')?.checked);
+  pscNew.condor = f.querySelector('#psc-new-condor')?.value || '';
 }
 
 function pscNewAddFiles(list) {
@@ -14870,7 +14890,7 @@ async function pscNewHtml() {
           <button class="icon-btn" data-psc-new-unpic="${i}" aria-label="Remove ${esc(f.file.name || 'this picture')}">✕</button></figure>`).join('')}
           <label class="psc-new-add">＋ Add pictures<input type="file" id="psc-new-files" accept="image/*" multiple hidden></label></div>
       </div>
-      <label class="inline-check"><input type="checkbox" id="psc-new-condor"${n.condor ? ' checked' : ''}> Condor: send it straight to Condor Dev as a Bug in MES</label>
+      <label>Condor<select id="psc-new-condor">${[['', 'Not for Condor Dev'], ['bug', 'Send to Condor Dev as a Bug'], ['request', 'Send to Condor Dev as a Request (Service Request in MES)']].map(([v, l]) => `<option value="${v}"${(n.condor || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <p class="help">It's raised in the customer's project, under their PSC & Snag List (a Service Request under their Service item), with you as the reporter.</p>
       <div class="row"><button class="btn" data-psc-new-go="1">Raise in Jira</button><button class="linklike" data-psc-new-cancel="1">Cancel</button></div>
     </section>`;
@@ -14893,7 +14913,7 @@ async function pscNewClick(t) {
   if (n.summary.trim().length < 3) { toast('Give it a summary'); view.querySelector('#psc-new-summary')?.focus(); return true; }
   const fd = new FormData();
   fd.append('projectKey', org.key); fd.append('type', n.type); fd.append('summary', n.summary); fd.append('description', n.description);
-  fd.append('assigneeId', n.assigneeId || ''); if (n.condor) fd.append('condor', '1');
+  fd.append('assigneeId', n.assigneeId || ''); if (n.condor) fd.append('condor', n.condor);
   for (const f of n.files) fd.append('files', f.file, f.file.name || 'picture.png');
   go.disabled = true; go.textContent = 'Raising…';
   try {
@@ -16277,8 +16297,10 @@ async function pscHandHtml(d) {
   if (h.kind === 'condor') {
     return `<div class="psc-hand card-inset">
         <h3>Send to Condor Dev</h3>
-        <p>A copy is made in MES as a Bug, with this summary and description, linked to ${esc(d.key)} as Sync To and Sync From. It then shows in Condor Dev's PSC tab and leaves this list.</p>
-        <div class="row"><button class="btn" data-psc-hand-go="1">Send to Condor Dev</button><button class="linklike" data-psc-hand="">Cancel</button></div></div>`;
+        <p>Is it a Bug, or a Request?</p>
+        <span class="segment" role="group" aria-label="Bug or Request"><button class="seg${h.mesType === 'bug' ? ' on' : ''}" data-psc-hand-mes="bug">Bug</button><button class="seg${h.mesType === 'request' ? ' on' : ''}" data-psc-hand-mes="request">Request</button></span>
+        <p class="help">${h.mesType === 'request' ? 'A copy is made in MES as a Service Request' : h.mesType === 'bug' ? 'A copy is made in MES as a Bug' : 'A copy is made in MES'}, with this summary and description, linked to ${esc(d.key)} as Sync To and Sync From. It then shows in Condor Dev's PSC tab and leaves this list.</p>
+        <div class="row"><button class="btn" data-psc-hand-go="1"${h.mesType ? '' : ' disabled'}>Send to Condor Dev</button><button class="linklike" data-psc-hand="">Cancel</button></div></div>`;
   }
   const onBoard = d.project === 'PSC';
   if (onBoard && !pscCustomers) pscCustomers = (await api('/api/quotes/customers').catch(() => ({ customers: [] }))).customers;
@@ -16327,6 +16349,8 @@ async function pscHandClick(t) {
   if (c) { pscHand.prospectMode = false; pscHand.projectKey = c.dataset.pscHandCustomer; pscHand.customer = c.dataset.name; render(); return true; }
   const disc = t('[data-psc-hand-disc]');
   if (disc) { const x = disc.dataset.pscHandDisc; pscHand.disciplines = pscHand.disciplines.includes(x) ? pscHand.disciplines.filter((y) => y !== x) : [...pscHand.disciplines, x]; render(); return true; }
+  const mes = t('[data-psc-hand-mes]');
+  if (mes) { pscHand.mesType = mes.dataset.pscHandMes; render(); return true; }
   const team = t('[data-psc-hand-team]');
   if (team) { pscHand.team = team.dataset.pscHandTeam; render(); return true; }
   const go = t('[data-psc-hand-go]');
@@ -16335,10 +16359,10 @@ async function pscHandClick(t) {
     const h = pscHand;
     try {
       const r = h.kind === 'condor'
-        ? await api('/api/psc/condor', { method: 'POST', body: JSON.stringify({ key: h.key }) })
+        ? await api('/api/psc/condor', { method: 'POST', body: JSON.stringify({ key: h.key, type: h.mesType }) })
         : await api('/api/psc/quote', { method: 'POST', body: JSON.stringify({ key: h.key, disciplines: h.disciplines, team: h.team || suggestTeam(h.disciplines),
           projectKey: h.prospectMode ? '' : h.projectKey, customer: h.customer, prospect: h.prospectMode ? h.prospect : '' }) });
-      toast(!r.saved ? r.message : h.kind === 'condor' ? `Sent to Condor Dev as ${r.target}` : r.target ? `${h.key} is now quote ${r.target}` : r.prospectId ? `${h.prospect} added to Prospects` : `Quote started for ${h.prospect}`);
+      toast(!r.saved ? r.message : h.kind === 'condor' ? `Sent to Condor Dev as ${r.target || (h.mesType === 'request' ? 'a Request' : 'a Bug')}` : r.target ? `${h.key} is now quote ${r.target}` : r.prospectId ? `${h.prospect} added to Prospects` : `Quote started for ${h.prospect}`);
       pscHand = null; pscOpen = null; pscFetchedAt = 0;
       return render();
     } catch (err) {
@@ -16471,7 +16495,7 @@ async function pscClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (t('.jv') && await jvClick(event)) return true;
   if (t('.psc-new') && await pscNewClick(t)) return true;
-  if (t('[data-psc-new]')) { pscNew = { orgName: '', type: '', summary: '', description: '', assigneeId: null, condor: false, files: [] }; window.scrollTo(0, 0); return render(); }
+  if (t('[data-psc-new]')) { pscNew = { orgName: '', type: '', summary: '', description: '', assigneeId: null, condor: '', files: [] }; window.scrollTo(0, 0); return render(); }
   if (t('a') || t('select') || t('input') || t('textarea')) return false;
   if (await pscResolveClick(t)) return true;
   if (await pscHandClick(t)) return true;
@@ -16857,7 +16881,8 @@ function maybeTour(route) {
   if (PRACTICE || me?.viewingAs || !toursSeen || toursSeen.has(seenKey(route)) || tour || !tourDef(route) || settingsOpen) return;
   setTimeout(() => {
     if (tour || toursSeen.has(seenKey(route)) || currentRoute() !== route || settingsOpen) return;
-    if (document.querySelector('.modal-backdrop') || accountDialog.open) return;
+    // Not over a pop-up that needs answering first, such as connecting Jira on a first sign-in.
+    if (document.querySelector('.modal-backdrop, dialog[open]')) return;
     offerTour(route);
   }, 450);
 }
@@ -17095,7 +17120,7 @@ function practiceBar() {
 // the steps and the page stay in step. Clicks the hub makes itself go through.
 function tourGate(event) {
   if (!tour || !event.isTrusted) return;
-  if (event.target.closest?.('.tour-card, .practice-bar')) return;
+  if (event.target.closest?.('.tour-card, .practice-bar, dialog[open]')) return;
   // A drop-down only opens from a field the step allowed, so choosing in it is allowed too.
   if (event.target.closest?.('.dd-panel')) return;
   const step = tour.steps[tour.i];
@@ -18486,7 +18511,7 @@ let cameByNav = false;          // the next draw follows going to a page, not so
 // how to open it again when coming forward or back to it.
 const SUB_VIEWS = {
   '#/psc': { open: () => pscOpen || (pscNew ? 'new' : null), close: () => { pscOpen = null; pscNew = null; },
-    reopen: (v) => { if (v === 'new') pscNew = { orgName: '', type: '', summary: '', description: '', assigneeId: null, condor: false, files: [] }; else pscOpen = v; } },
+    reopen: (v) => { if (v === 'new') pscNew = { orgName: '', type: '', summary: '', description: '', assigneeId: null, condor: '', files: [] }; else pscOpen = v; } },
   '#/training': { open: () => (trOpen && !['new-talk', 'new-policy', 'edit-policy', 'course', 'member'].includes(trOpen) ? trOpen : null),
     close: () => { trOpen = null; trDraft = null; }, reopen: (v) => { trOpen = v; if (v.startsWith('policy-')) trTab = 'policy'; } },
   '#/ims': { open: () => imsOpen || imsMeetingOpen || (imsNew ? 'new' : null) || (imsCleanup ? 'cleanup' : null) || (imsDrill ? `drill|${imsDrill.id}|${imsDrill.title}` : null)

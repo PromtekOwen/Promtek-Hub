@@ -677,7 +677,7 @@ No tier is covered on Christmas Eve, Christmas Day, Boxing Day, New Year's Eve o
 **Not support work: Quote and Condor.** Each open item has two buttons, on its card in the Triage and Open lists (next to I'm on it) and on the item itself; from a card they open the item with the quote or Condor step ready. Run `schema-053.sql` in the D1 console before using them.
 - **Quote** turns it into a quote, with its categories and Promtek team chosen first. In a customer's project, the item's issue type is changed to Quote and it's moved under that project's Quote List; where Jira won't change the type (a different workflow, say), a new Quote is made there instead and linked to it. Either way the quote joins the Sales tile, with the PSC's description, for the sales team.
 - On the PSC board (no Organization), the customer is chosen first, and **New Potential Customer** at the top of the list takes a name instead. They go to **Prospects** in the Sales tile (see Part 21), with the PSC's summary and description as what they're interested in and its reporter as the contact. The PSC board item gets an internal comment saying so, and leaves the PSC tile.
-- **Condor** copies it to the MES project as a Bug, with its summary and description, linked to the PSC with the Sync To / Sync From link type (the PSC Syncs To the Bug). It then shows in Condor Dev's **PSC** tab, with the Bug's status, until the Bug is done.
+- **Condor** asks whether it's a **Bug** or a **Request**, then copies it to the MES project as a Bug or a Service Request (the MES project needs a Service Request issue type), with its summary and description, linked to the PSC with the Sync To / Sync From link type (the PSC Syncs To the MES ticket). It then shows in Condor Dev's **PSC** tab, with the ticket's status, until it's done.
 - Once either has gone through, the item, and its PSC board original, leave the PSC tile. If Jira refuses, the hub keeps it, tries again every few minutes, and emails admins after three tries.
 
 **Raised in the last 24 hours.** On Triage and Open, items raised in the last 24 hours are listed first, newest first, under their own heading. The rest follow in the order below (or the Sort chosen).
@@ -696,7 +696,7 @@ No tier is covered on Christmas Eve, Christmas Day, Boxing Day, New Year's Eve o
 - **Assignee**: anyone in the hub, you to start with, or unassigned.
 - **Summary** and **Description**: blank lines start a new paragraph.
 - **Pictures**: up to 10, 10 MB each. Choose them, drop them on the form or paste a screenshot. They're attached to the ticket.
-- **Condor**: sends it straight to Condor Dev as a Bug in MES, as the Condor button does.
+- **Condor**: sends it straight to Condor Dev as a Bug or a Request, as the Condor button does.
 
 The customer is known, so it's raised in the customer's own project, under its PSC & Snag List (a Service Request under its Service item), not on the PSC board. The PSC board is for what customers raise themselves, through the portal or by email. The person raising it is the reporter. Where Jira won't let the hub set the reporter, the hub's account raises it and their name goes at the end of the description; where it won't take the list, it's raised without and the lists job moves it under later. It shows in the tile straight away, opened. Every PSC raised is in the audit log.
 
@@ -1313,7 +1313,7 @@ Building quotes (**Send to Quoter** in the Quote builder, **Make it in Quoter** 
 
 ## Part 22: Condor Dev
 
-**PSC tab.** Service items the service team sent over with the Condor button in PSC: each one's Bug in MES, the customer, the PSC it came from, who sent it and the Bug's status. Open lists the ones not yet done, with Estimate to estimate them.
+**PSC tab.** Service items the service team sent over with the Condor button in PSC: each one's Bug or Service Request in MES, the customer, the PSC it came from, who sent it and the Bug's status. Open lists the ones not yet done, with Estimate to estimate them.
 
 The Condor Dev tile is shown to the Condor team and to admins.
 

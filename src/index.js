@@ -1028,6 +1028,12 @@ async function route(request, env, url, user) {
         changes: [{ label: 'Customer', before: r.was || '', after: `${r.customer} (${r.project})` }] });
       return json(r);
     }
+    if (method === 'POST' && pathname === '/api/quotes/category') {
+      const r = await Quotes.setCategory(env, user, body);
+      if (r.changed) await Audit.record(env, user, { area: 'Quotes', action: body.on ? 'Category added' : 'Category removed', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey,
+        changes: [{ label: 'Category', before: body.on ? '' : body.discipline, after: body.on ? body.discipline : '' }] });
+      return json(r);
+    }
     if (method === 'POST' && pathname === '/api/quotes/team') {
       const r = await Quotes.setTeam(env, user, body);
       await Audit.record(env, user, { area: 'Quotes', action: 'Promtek Team changed', subjectType: 'quote', subjectId: String(body.id), changes: [{ label: 'Team', before: '', after: body.team }] });
@@ -1092,6 +1098,7 @@ async function route(request, env, url, user) {
           lastAccepted: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastAccepted(env) : null, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
           items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
           labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
+          allItems: ((await env.DB.prepare('SELECT DISTINCT name FROM quoter_items ORDER BY name LIMIT 5000').all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
           itemLinks: await Quotes.itemLinks(env) });
       }
       if (method === 'POST' && sub === 'item-link') {

@@ -117,9 +117,10 @@ export async function create(env, viewer, form) {
   await record(env, viewer, { area: 'PSC', action: 'raised a PSC', subjectType: 'psc', subjectId: key, label: key,
     changes: [{ label: 'Customer', before: '', after: project.name }, { label: 'Summary', before: '', after: summary }] }).catch(() => {});
 
-  if (get('condor') === '1') {
+  const condorType = { 1: 'bug', bug: 'bug', request: 'request' }[get('condor')];
+  if (condorType) {
     try {
-      const r = await (await import('./psc-handoff.js')).toCondor(env, viewer, { key });
+      const r = await (await import('./psc-handoff.js')).toCondor(env, viewer, { key, type: condorType });
       out.condor = r.target || null;
       if (!r.target) out.condorProblem = r.message || 'It waits to go to Condor Dev; the hub tries again.';
     } catch (err) { out.condorProblem = `It wasn't sent to Condor Dev: ${err.message}`; }

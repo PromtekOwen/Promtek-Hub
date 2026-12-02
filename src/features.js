@@ -188,6 +188,9 @@ export const FEATURES = [
   f('quotes', 'quotersections', 'Send to Quoter puts the lines in Quoter in a section for each part of the quote, at the hub\'s prices, with the Business Case and Delivery Process in the cover letter', '2026-11-28'),
   f('quotes', 'quoterremake', 'Developers can make a quote or contract quote again in Quoter, for testing and fixing', '2026-11-28'),
   f('quotes', 'quoterside', 'The quote builder shows its pricing and Send to Quoter at the side, as the Contract builder does', '2026-11-28'),
+  f('psc', 'condorbugrequest', 'Sending a PSC to Condor Dev asks whether it\'s a Bug or a Request: a Request goes to MES as a Service Request', '2026-11-28'),
+  f('quotes', 'quotecategories', 'Categories can be added to or taken off a quote after it\'s made', '2026-11-28'),
+  f('quotes', 'settingslists', 'The checklists, item options and supplier websites in quote settings are lists with Edit and Delete on each entry', '2026-11-28'),
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 

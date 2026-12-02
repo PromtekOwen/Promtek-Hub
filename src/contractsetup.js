@@ -801,7 +801,10 @@ export async function quoterNumber(env, viewer, { id }) {
   if (!d.quoter_id) return { number: d.quote_number || null };
   const Q = await import('./quoter.js');
   if (!Q.viaScalePad(env)) return { number: d.quote_number || null };
-  const q = await Q.call(env, `/quotes/${encodeURIComponent(d.quoter_id)}`, { budget: { left: 2 } }).then((r) => r?.data || r).catch(() => null);
+  let gone = false;
+  const q = await Q.call(env, `/quotes/${encodeURIComponent(d.quoter_id)}`, { budget: { left: 4 } }).then((r) => r?.data || r).catch((err) => { gone = err.upstream === 404; return null; });
+  // Deleted in Quoter: the draft says so, so it can be made again.
+  if (gone) return { number: d.quote_number || null, gone: true };
   const number = q ? String(q.custom_number || q.quote_number || q.number || '').trim() || null : null;
   const published = q && q.draft === false;
   if (number && (published || q.quote_number || q.custom_number) && number !== d.quote_number) {

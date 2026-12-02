@@ -177,6 +177,31 @@ export async function setTeam(env, viewer, input) {
   return { ok: true, jiraUpdated };
 }
 
+// A category added to a quote after it was made, or taken off it with everything in it: its estimate, its
+// lines and any estimates still waiting to be given. A quote keeps at least one.
+export async function setCategory(env, viewer, input) {
+  const q = await editableQuote(env, viewer, input.id);
+  const d = String(input.discipline || '');
+  if (!DISCIPLINE_ORDER.includes(d)) throw new Error('Choose Software, Hardware, Site visit or Condor.');
+  const { results } = await env.DB.prepare('SELECT discipline FROM quote_sections WHERE quote_id = ?').bind(q.id).all();
+  const has = results.some((r) => r.discipline === d);
+  const now = new Date().toISOString();
+  if (input.on) {
+    if (has) return { ok: true, changed: false };
+    await env.DB.prepare('INSERT INTO quote_sections (quote_id, discipline, counts, chips, updated_at) VALUES (?, ?, ?, ?, ?)').bind(q.id, d, '{}', '[]', now).run();
+  } else {
+    if (!has) return { ok: true, changed: false };
+    if (results.length <= 1) throw new Error('A quote needs at least one category.');
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM quote_sections WHERE quote_id = ? AND discipline = ?').bind(q.id, d),
+      env.DB.prepare('DELETE FROM quote_lines WHERE quote_id = ? AND grp = ?').bind(q.id, d),
+      env.DB.prepare("DELETE FROM quote_requests WHERE quote_id = ? AND discipline = ? AND status = 'pending'").bind(q.id, d),
+    ]);
+  }
+  await env.DB.prepare('UPDATE quotes SET updated_at = ? WHERE id = ?').bind(now, q.id).run();
+  return { ok: true, changed: true, quoteKey: q.quote_key };
+}
+
 export async function retryJira(env, id) {
   const q = await env.DB.prepare('SELECT * FROM quotes WHERE id = ?').bind(Number(id)).first();
   // A new potential customer's quote waits for their project in Jira.

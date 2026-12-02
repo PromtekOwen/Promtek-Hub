@@ -252,7 +252,10 @@ async function onClick(e) {
     H.render();
     // Made in Quoter and not numbered yet: Quoter is asked whether it's been published.
     if (d.quoterId && !d.quoteNumber && !d.quoterBusy) {
-      post('quoter-number', { id: d.id }).then((r) => { if (r.number && S.draftId === d.id && !S.quoteNumber) { S.quoteNumber = r.number; d.quoteNumber = r.number; H.render(); } }).catch(() => {});
+      post('quoter-number', { id: d.id }).then((r) => {
+        if (r.gone && S.draftId === d.id) H.toast(`This draft's quote is no longer in Quoter${S.data.canRemake ? ': Make it again in Quoter to start it afresh' : ''}.`);
+        if (r.number && S.draftId === d.id && !S.quoteNumber) { S.quoteNumber = r.number; d.quoteNumber = r.number; H.render(); }
+      }).catch(() => {});
     }
     return;
   }

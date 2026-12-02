@@ -421,7 +421,7 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   try {
     for (;;) {
       // A full read goes newest-created first, so it can stop at the quotes made before tracking starts.
-      const q = new URLSearchParams({ sort: full ? '-created_at' : '-updated_at', page_size: '100', ...(cursor ? { cursor } : {}) });
+      const q = new URLSearchParams({ sort: full ? '-created_at' : '-updated_at', page_size: String(st.pageSize || 100), ...(cursor ? { cursor } : {}) });
       const data = await SP.sp(env, `/quotes?${q}`, { budget });
       const { rows, next, total } = SP.page(data);
       // Only quotes made since tracking began are read, so the count here is roughly how many there are to read.
@@ -454,6 +454,8 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
     st.error = null;
   } catch (err) {
     if (!err.outOfCalls) st.error = String(err.message).slice(0, 300);
+    // ScalePad failing on its own side over a page of 100 quotes: smaller pages from then on.
+    if (err.upstream >= 500 && (st.pageSize || 100) > 25) st.pageSize = Math.max(25, Math.floor((st.pageSize || 100) / 2));
   }
   // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first
   // (once a check has finished, so it isn't slowed down).

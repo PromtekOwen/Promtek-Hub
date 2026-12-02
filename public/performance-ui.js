@@ -231,7 +231,7 @@ function overviewHtml() {
       <p class="muted small" style="margin-top:0">Cost includes each department's share of Sales, Operations${f.inPrice && f.basis !== 'none' ? ' and the rewards fund' : ''}. Price is cost plus the department's margin.</p>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>Cost per Unit</th><th>Price per Unit</th><th>Price per site day</th><th>Price per token</th><th>Units a year</th><th>Units a month</th><th>Break-even Units</th></tr></thead>
       <tbody>${sell.map((x) => `<tr><td><button class="linklike" data-pf-tab="${x.id}">${esc(x.name)}</button></td><td>${money(x.costPerUnit, 2)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td>
-        <td>${money(x.pricePerSiteDay, 2)}</td><td>${x.id === 'projecting' ? '<span class="muted">—</span>' : money(x.pricePerToken, 2)}</td><td>${num(x.capacity.units, 0)}</td><td>${num(x.capacity.units / 12, 1)}</td><td>${num(x.breakEvenUnits, 0)}</td></tr>`).join('')}</tbody></table></div></div>
+        <td>${money(x.pricePerSiteDay, 2)}</td><td>${x.id !== 'service' ? '<span class="muted">—</span>' : money(x.pricePerToken, 2)}</td><td>${num(x.capacity.units, 0)}</td><td>${num(x.capacity.units / 12, 1)}</td><td>${num(x.breakEvenUnits, 0)}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="card"><h2 style="margin-top:0">Costs a year</h2>
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th>Department</th><th>People</th><th>Staff cost</th><th>Overheads</th><th>Direct costs</th><th>Share of Sales and Operations</th><th>Rewards fund</th><th>Full cost</th></tr></thead>
       <tbody>${d.departments.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.counted}${x.missing ? ` <span class="muted small">(+${x.missing} without salary)</span>` : ''}</td><td>${money(x.headcountCost)}</td><td>${money(x.overheads)}</td><td>${money(x.directCosts)}</td>
@@ -342,7 +342,7 @@ function deptHtml(x) {
       <div class="st-table-wrap"><table class="st-table pf-num"><thead><tr><th></th><th>Cost</th><th>Margin</th><th>Price</th></tr></thead><tbody>
         <tr><td>Per Unit</td><td>${money(x.costPerUnit, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerUnit, 2)}</b>${warnPrice(x)}</td></tr>
         <tr><td>Per site day</td><td>${money(x.costPerSiteDay, 2)}</td><td>${pct(x.settings.siteMargin)}</td><td><b>${money(x.pricePerSiteDay, 2)}</b></td></tr>
-        ${x.id === 'projecting' ? '' : `<tr><td>Per token</td><td>${money(x.costPerToken, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerToken, 2)}</b></td></tr>`}
+        ${x.id !== 'service' ? '' : `<tr><td>Per token</td><td>${money(x.costPerToken, 2)}</td><td>${pct(x.settings.margin)}</td><td><b>${money(x.pricePerToken, 2)}</b></td></tr>`}
         <tr><td>Per hour (average)</td><td>${money(x.costPerHour, 2)}</td><td></td><td></td></tr>
       </tbody></table></div>
       <p class="muted small">Full cost ${money(x.fullCost)} a year: staff ${money(x.headcountCost)}, overheads ${money(x.overheads)}, Sales and Operations ${money(x.sharedShare)}${x.fundShare ? `, rewards fund ${money(x.fundShare)} (${money(x.fundPerUnit, 2)} per Unit)` : ''}. Direct costs of ${money(x.directCosts)} are left out of the Unit price, as hardware and licences are quoted on their own.

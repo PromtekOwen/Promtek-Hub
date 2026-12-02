@@ -13,7 +13,9 @@ import { raiseAlert, getState, setState } from './sync.js';
 import { mustSee, rowFor, context, describe, changed, adfText, organizations, setOrg } from './psc.js';
 
 const MES_PROJECT = 'MES';
-const MES_TYPE = 'Bug';
+// Condor items go to MES as a Bug, or as a Service Request where the customer is asking for something.
+const MES_TYPES = { bug: 'Bug', request: 'Service Request' };
+export const mesType = (h) => { try { return MES_TYPES[JSON.parse(h.payload || '{}').mesType] || 'Bug'; } catch { return 'Bug'; } };
 const LINK_KEY = 'psc_sync_link_type';
 const MAX_TRIES = 10;
 const ALERT_AFTER = 3;
@@ -72,7 +74,7 @@ async function doCondor(env, h) {
   if (!target) {
     const issue = await jira(env, `/rest/api/3/issue/${encodeURIComponent(h.issue_key)}?fields=summary,description`);
     const note = `Raised as ${h.issue_key}${h.customer ? ` for ${h.customer}` : ''}, and sent to Condor Dev from the PSC tile by ${h.created_name || 'the service team'}.`;
-    const fields = { project: { key: MES_PROJECT }, issuetype: { name: MES_TYPE }, summary: issue?.fields?.summary || h.summary || h.issue_key, description: withNote(issue?.fields?.description, note) };
+    const fields = { project: { key: MES_PROJECT }, issuetype: { name: mesType(h) }, summary: issue?.fields?.summary || h.summary || h.issue_key, description: withNote(issue?.fields?.description, note) };
     let created;
     try {
       created = await jira(env, '/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
@@ -88,13 +90,14 @@ async function doCondor(env, h) {
   return target;
 }
 
-export async function toCondor(env, viewer, { key }) {
+export async function toCondor(env, viewer, { key, type }) {
   mustSee(viewer);
+  if (!MES_TYPES[type]) throw refuse('Choose whether it\'s a Bug or a Request.');
   const row = await rowFor(env, key);
   const before = await existing(env, row.issue_key);
   const d = await shownItem(env, row.issue_key);
   const h = { issue_key: row.issue_key, source_key: d.sourceKey, kind: 'condor', summary: row.summary, customer: d.customer || null, project_key: row.project_key,
-    created_by: viewer.accountId || viewer.email, created_name: viewer.employee?.name || viewer.email };
+    created_by: viewer.accountId || viewer.email, created_name: viewer.employee?.name || viewer.email, payload: { mesType: type } };
   if (!before || before.kind !== 'condor' || !before.target_key) await saveHandoff(env, h);
   return attempt(env, { ...(await env.DB.prepare('SELECT * FROM psc_handoffs WHERE issue_key = ?').bind(row.issue_key).first()) });
 }
@@ -221,7 +224,7 @@ async function attempt(env, h) {
     await env.DB.prepare('UPDATE psc_handoffs SET attempts = ?, error = ? WHERE issue_key = ?').bind(attempts, String(err.message).slice(0, 400), h.issue_key).run();
     if (attempts === ALERT_AFTER) {
       await raiseAlert(env, { kind: 'psc-handoff', dedupe: `psc-handoff:${h.issue_key}`, subject: `${h.issue_key} couldn't be ${h.kind === 'condor' ? 'sent to Condor Dev' : h.kind === 'prospect' ? 'noted as sent to Prospects' : 'turned into a quote'}`,
-        body: `${h.created_name || 'Someone'} asked for ${h.issue_key} (${h.summary || ''}) to be ${h.kind === 'condor' ? 'copied to MES as a Bug' : 'turned into a quote'}, and Jira refused:\n\n${err.message}\n\nThe hub keeps trying.` });
+        body: `${h.created_name || 'Someone'} asked for ${h.issue_key} (${h.summary || ''}) to be ${h.kind === 'condor' ? `copied to MES as a ${mesType(h)}` : 'turned into a quote'}, and Jira refused:\n\n${err.message}\n\nThe hub keeps trying.` });
     }
     await changed(env);
     return { ok: true, saved: false, message: `Jira didn't take it just now (${String(err.message).slice(0, 160)}). The hub keeps it and tries again.` };
@@ -273,7 +276,7 @@ export async function condorList(env) {
     items: results.map((h) => ({
       psc: h.issue_key, original: h.source_key, mes: h.target_key, summary: h.summary, customer: h.customer, by: h.created_name, at: h.created_at,
       status: h.status === 'done' ? (h.mes_status || 'Sent') : 'Waiting to go to MES', done: Boolean(h.mes_done), waiting: h.status !== 'done', error: h.status === 'done' ? null : h.error,
-      assignee: h.mes_assignee || null,
+      assignee: h.mes_assignee || null, type: mesType(h),
     })),
   };
 }
