@@ -57,6 +57,16 @@ export async function activeJobs(env) {
         epic_assignee: epic.fields?.assignee?.accountId || null, epic_staff: staffOf(epic), dates: datesOf(item), epic_dates: datesOf(epic) });
     }
   }
+  // Each order's status and its Documentation Check Phase, so the list can say what an order is waiting on.
+  const orderInfo = new Map();
+  for (const e of epics) orderInfo.set(e.key, { status: e.fields?.status?.name || null, statusCat: e.fields?.status?.statusCategory?.key || null, docPhase: [] });
+  for (const [epicId, items] of children) {
+    const epic = byId.get(epicId);
+    for (const i of items.filter((x) => String(x.fields?.issuetype?.name || '').toLowerCase() === 'documentation check phase')) {
+      orderInfo.get(epic.key)?.docPhase.push({ id: String(i.id), key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || null,
+        statusCat: i.fields?.status?.statusCategory?.key || null, assignee: i.fields?.assignee?.accountId || null });
+    }
+  }
   const legacy = [];
   for (const [epicId, items] of children) {
     if (items.some((i) => disciplineOf(i))) continue;
@@ -76,7 +86,7 @@ export async function activeJobs(env) {
   }
   // Noted for the documents each category needs, so they can be chased after it's finished.
   try { await (await import('./docs.js')).noteCategories(env, categories); } catch (err) { console.warn('Job documents not noted:', err.message); }
-  return { categories, legacy };
+  return { categories, legacy, orderInfo };
 }
 
 export async function activeCategories(env) {
@@ -113,7 +123,7 @@ async function overridesFor(env, ids) {
 }
 
 export async function listActive(env, viewer, { scope = 'mine' } = {}) {
-  const { categories: cats, legacy } = await activeJobs(env);
+  const { categories: cats, legacy, orderInfo } = await activeJobs(env);
   const ids = cats.map((c) => c.issue_id);
   const overrides = await overridesFor(env, ids);
   const { results: pending } = await env.DB.prepare(
@@ -141,7 +151,8 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
     if (!orders.has(x.epic_key)) {
       const region = country.regionOf(x.epic_key);
       orders.set(x.epic_key, { key: x.epic_key, summary: x.order_summary, customer: x.project_name, team: x.team, legacy, categories: [],
-        region, involved: country.involved.has(x.epic_key), start: x.epic_dates?.start || null, due: x.epic_dates?.due || null });
+        region, involved: country.involved.has(x.epic_key), start: x.epic_dates?.start || null, due: x.epic_dates?.due || null,
+        status: orderInfo?.get(x.epic_key)?.status || null, statusCat: orderInfo?.get(x.epic_key)?.statusCat || null, docPhase: orderInfo?.get(x.epic_key)?.docPhase || [] });
     }
     return orders.get(x.epic_key);
   };
@@ -209,7 +220,7 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
     others.sort((a, b) => directory[a].name.localeCompare(directory[b].name));
     return { ...o, assignee: ref(p.assignee), people: others, involvedPeople: involvedBy.get(o.key) || [] };
   });
-  return { scope, orders: list, people: directory, reasons: DISPUTE_REASONS, canSetDifficulty: Boolean(viewer.isLead), canDocNeeds: (await import('./docs.js')).canNeeds(viewer), country: viewer.country || 'uk',
+  return { scope, orders: list, people: directory, reasons: DISPUTE_REASONS, canSetDifficulty: Boolean(viewer.isLead), canSetDates: canSetDates(viewer), canDocNeeds: (await import('./docs.js')).canNeeds(viewer), country: viewer.country || 'uk',
     bothCountries: !country.only };
 }
 
@@ -237,13 +248,15 @@ export async function subtasksOf(env, keys) {
 }
 
 // Only sub-tasks in the customer projects are moved from here.
+// What can be moved on from the Jobs tile: a category's sub-tasks, and an order's Documentation Check Phase.
 async function subtaskOnly(env, key) {
   const k = String(key || '').toUpperCase();
   if (!KEY.test(k) || BLOCKED_PROJECTS.includes(k.split('-')[0])) throw new Error('That isn\'t a sub-task on a job.');
-  const issue = await getIssue(env, k, ['issuetype', 'summary', 'status']);
+  const issue = await getIssue(env, k, ['issuetype', 'summary', 'status', 'parent']);
   if (!issue) throw Object.assign(new Error('That sub-task has gone from Jira.'), { status: 404 });
-  if (!issue.fields?.issuetype?.subtask) throw new Error('That isn\'t a sub-task on a job.');
-  return { k, issue };
+  const docPhase = String(issue.fields?.issuetype?.name || '').toLowerCase() === 'documentation check phase';
+  if (!issue.fields?.issuetype?.subtask && !docPhase) throw new Error('That isn\'t a sub-task on a job.');
+  return { k, issue, docPhase };
 }
 
 export async function transitionsOf(env, key, viewer = null) {
@@ -252,15 +265,38 @@ export async function transitionsOf(env, key, viewer = null) {
   return { transitions: transitions.filter((t) => statusAllowed(viewer, t.to?.name || t.name)).map((t) => ({ id: String(t.id), name: t.name, to: t.to?.name || t.name, cat: t.to?.statusCategory?.key || null })) };
 }
 
+// An order's due or start date, set from the Jobs timeline when it has neither: team leads, management,
+// admins and developers. It's written to the order's Epic in Jira, as them.
+export const canSetDates = (v) => Boolean(v?.isLead || v?.isAdmin || v?.can?.developer || v?.groups?.includes('management'));
+export async function setOrderDate(env, viewer, { key, field, date }) {
+  if (!canSetDates(viewer)) throw Object.assign(new Error('Team leads, management, admins and developers set order dates.'), { status: 403 });
+  const k = String(key || '').toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k)) throw new Error('That isn\'t an order.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) || !Number.isFinite(Date.parse(date))) throw new Error('Choose a date.');
+  if (!['due', 'start'].includes(field)) throw new Error('Choose a due date or a start date.');
+  const sf = field === 'start' ? await (await import('./stock.js')).startField(env) : 'duedate';
+  if (!sf) throw new Error('Jira has no Start date field to set.');
+  const issue = await getIssue(env, k, ['summary', 'issuetype', sf]);
+  if (!/epic/i.test(issue?.fields?.issuetype?.name || '')) throw new Error(`${k} isn't an order.`);
+  await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}`, { method: 'PUT', body: JSON.stringify({ fields: { [sf]: date } }) });
+  await record(env, viewer, { area: 'Jobs', action: field === 'due' ? 'set an order\'s due date' : 'set an order\'s start date', subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`.trim(),
+    changes: [{ label: field === 'due' ? 'Due date' : 'Start date', before: issue.fields?.[sf] || '', after: date }] }).catch(() => {});
+  return { ok: true, key: k, field, date };
+}
+
 export async function transition(env, viewer, { key, id }) {
-  const { k, issue } = await subtaskOnly(env, key);
+  const { k, issue, docPhase } = await subtaskOnly(env, key);
   const { transitions = [] } = (await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}/transitions`)) || {};
   const t = transitions.find((x) => String(x.id) === String(id) && statusAllowed(viewer, x.to?.name || x.name));
   if (!t) throw new Error('Jira doesn\'t offer that move from where it is now.');
-  if (t.to?.statusCategory?.key === 'done') await (await import('./docs.js')).mustAllowDone(env, k);
+  if (t.to?.statusCategory?.key === 'done') {
+    const Docs = await import('./docs.js');
+    if (docPhase) await Docs.mustAllowOrderDone(env, issue.fields?.parent?.key || '');
+    else await Docs.mustAllowDone(env, k);
+  }
   await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: String(t.id) } }) });
   const to = t.to?.name || t.name;
-  await record(env, viewer, { area: 'Jobs', action: 'moved a sub-task', subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`.trim(),
+  await record(env, viewer, { area: 'Jobs', action: docPhase ? 'moved a Documentation Check Phase' : 'moved a sub-task', subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`.trim(),
     changes: [{ label: 'Status', before: issue.fields?.status?.name || '', after: to }] }).catch(() => {});
   return { ok: true, status: to, cat: t.to?.statusCategory?.key || null };
 }

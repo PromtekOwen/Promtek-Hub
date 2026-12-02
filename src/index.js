@@ -1120,6 +1120,7 @@ async function route(request, env, url, user) {
     }
     if (method === 'GET' && pathname === '/api/jobs') return json(await Disputes.listActive(env, user, { scope: url.searchParams.get('scope') || 'mine' }));
     if (method === 'GET' && pathname === '/api/jobs/category') return json(await Disputes.categoryDetail(env, url.searchParams.get('id')));
+    if (method === 'POST' && pathname === '/api/jobs/order-date') return json(await Disputes.setOrderDate(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/dispute') return json(await Disputes.raiseDispute(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/dispute-withdraw') return json(await Disputes.withdrawDispute(env, user, body.id));
     if (method === 'POST' && pathname === '/api/jobs/dispute-decide') return json(await Disputes.decideDispute(env, user, body));

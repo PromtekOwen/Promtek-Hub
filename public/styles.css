@@ -3577,3 +3577,9 @@ details.sub-fold > summary h3 { margin: 0; }
 .jt-nodate { position: sticky; left: calc(var(--jt-label) + .5rem); font-size: .75rem; color: var(--muted); line-height: 1.9rem; padding-left: .5rem; }
 .jt-undated { margin-top: .6rem; font-size: .9rem; }
 @media (max-width: 640px) { .jt-card { --jt-label: 7.5rem; } }
+.jt-setdate { padding: .5rem 0; border-bottom: 1px solid var(--line); } .jt-setdate:last-child { border-bottom: 0; } .jt-setdate-row { margin: .4rem 0 0; align-items: flex-end; gap: .5rem; } .jt-setdate-row label { margin: 0; }
+.job-docphase { margin: .5rem 0 0; padding: .5rem .75rem; border: 1px dashed var(--line); border-radius: 12px; }
+.job-docphase.waiting { border: 1px solid #c9b3f3; background: color-mix(in srgb, #7B4FD6 7%, transparent); }
+.job-doc-wait { margin: 0 0 .4rem; }
+.job-doc-left { margin: .4rem 0 0; display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+.job-docphase .job-sub-list { margin: 0; padding: 0; list-style: none; }

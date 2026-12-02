@@ -820,6 +820,15 @@ export async function mustAllowDone(env, issueKeyOrId) {
   throw refuse(`${c.category_key}'s documents aren't finished yet: ${docs.map((x) => x.name).join(', ')}. Finish them in Jobs first.`, 409);
 }
 
+// An order's Documentation Check Phase can't be done while any of its categories' documents aren't finished.
+export async function mustAllowOrderDone(env, epicKey) {
+  const cats = (await env.DB.prepare('SELECT category_id, category_key FROM doc_categories WHERE epic_key = ?').bind(String(epicKey)).all().catch(() => ({ results: [] }))).results || [];
+  if (!cats.length) return;
+  const out = await outstandingFor(env, cats.map((c) => c.category_id));
+  const left = cats.filter((c) => out.get(String(c.category_id))?.length).map((c) => `${c.category_key} (${out.get(String(c.category_id)).map((x) => x.name).join(', ')})`);
+  if (left.length) throw refuse(`${epicKey}'s documents aren't finished yet: ${left.join('; ')}. Finish them in Jobs first.`, 409);
+}
+
 // ---------- filing in Google Drive ----------
 
 export async function driveView(env, viewer) {

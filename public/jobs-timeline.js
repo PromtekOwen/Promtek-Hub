@@ -75,14 +75,29 @@ function stagesOf(it, subs, weights) {
   return list.map((s, k) => ({ name: (s.type || s.summary || '').replace(/^New /, ''), share: w[k] / sum, done: s.statusCat === 'done', key: s.key }));
 }
 
-export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 'weeks', team = '', jiraBase = '' } = {}) {
+// An order with no dates: a due date to work back from, or a start date to work forward from.
+function setDateHtml(o, items, jiraBase) {
+  return `<li class="jt-setdate"><div><a href="${esc(jiraBase)}/browse/${esc(o.key)}" target="_blank" rel="noopener"><strong>${esc(o.key)}</strong></a> ${esc(o.summary || '')} <span class="muted">· ${esc(o.customer || '')} · ${items.map((i) => esc(NAMES[i.c.discipline])).join(', ')}</span></div>
+    <div class="row jt-setdate-row"><label>Date <input type="date" data-jt-date="${esc(o.key)}"></label>
+      <button class="btn secondary small" data-jt-setdate="${esc(o.key)}" data-field="due">Set as due date</button><button class="btn secondary small" data-jt-setdate="${esc(o.key)}" data-field="start">Set as start date</button></div></li>`;
+}
+
+export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 'weeks', team = '', jiraBase = '', canSetDates = false } = {}) {
   const planned = orders.filter((o) => !o.legacy).map((o) => ({ o, s: schedule(o) })).filter((x) => x.s.items.length);
   const dated = planned.filter((x) => x.s.dated.length);
   const undated = planned.flatMap((x) => x.s.undated.map((i) => ({ o: x.o, i })));
   if (!planned.length) return '';
   const today = dayOf(new Date().toISOString());
+  const undatedHtml = (open) => {
+    if (!undated.length) return '';
+    const byOrder = [...new Map(undated.map(({ o }) => [o.key, o])).values()];
+    const list = canSetDates
+      ? `<p class="help">Give an order a due date to work back from (the site visit finishing then, the rest before it) or a start date to work forward from. It's set on the order in Jira.</p><ul class="list plain">${byOrder.map((o) => setDateHtml(o, undated.filter((u) => u.o === o).map((u) => u.i), jiraBase)).join('')}</ul>`
+      : `<ul class="list plain">${undated.map(({ o, i }) => `<li><a href="${esc(jiraBase)}/browse/${esc(i.c.key)}" target="_blank" rel="noopener">${esc(i.c.key)}</a> ${esc(NAMES[i.c.discipline])} <span class="muted">· ${esc(o.key)} ${esc(o.customer || '')}</span></li>`).join('')}</ul>`;
+    return `<details class="jt-undated"${open ? ' open' : ''}><summary>Not on the timeline (${byOrder.length} order${byOrder.length === 1 ? '' : 's'}): no start or due date on the categories or the order</summary>${list}</details>`;
+  };
   if (!dated.length) {
-    return `<section class="card jt-card"><h3 style="margin-top:0">${esc(team)} timeline</h3><p class="muted">None of these orders or their categories has a start or due date in Jira yet, so there's nothing to place.</p></section>`;
+    return `<section class="card jt-card"><h3 style="margin-top:0">${esc(team)} timeline</h3><p class="muted">None of these orders or their categories has a start or due date in Jira yet, so there's nothing to place.</p>${undatedHtml(true)}</section>`;
   }
   const starts = dated.flatMap((x) => x.s.dated.map((i) => i.start));
   const ends = dated.flatMap((x) => x.s.dated.map((i) => i.end));
@@ -145,7 +160,7 @@ export function timelineHtml(orders, { subs = new Map(), weights = null, zoom = 
       <div class="jt-row jt-loadrow"><div class="jt-label muted small">Jobs at once</div><div class="jt-track jt-load" style="width:${width}px">${loadBars}${todayLine}</div></div>
       ${rows}
     </div>
-    ${undated.length ? `<details class="jt-undated"><summary>Not on the timeline (${undated.length}): no start or due date on the category or its order</summary><ul class="list plain">${undated.map(({ o, i }) => `<li><a href="${esc(jiraBase)}/browse/${esc(i.c.key)}" target="_blank" rel="noopener">${esc(i.c.key)}</a> ${esc(NAMES[i.c.discipline])} <span class="muted">· ${esc(o.key)} ${esc(o.customer || '')}</span></li>`).join('')}</ul></details>` : ''}
+    ${undatedHtml(false)}
   </section>`;
 }
 

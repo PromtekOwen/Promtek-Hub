@@ -6778,6 +6778,33 @@ function jobsCategoryRow(c) {
   </li>`;
 }
 
+// The order's Documentation Check Phase: its status (which can be moved on here), the documents its
+// categories still need, and, once every category is done, that this is what the order is waiting on.
+function jobsDocPhaseHtml(o) {
+  const phases = o.docPhase || [];
+  const cats = (o.categories || []).filter((c) => !c.legacy);
+  if (!phases.length && !cats.length) return '';
+  const needs = cats.map((c) => ({ c, d: c.docs || { needed: 0, done: 0 } })).filter((x) => x.d.needed);
+  const needed = needs.reduce((t, x) => t + x.d.needed, 0);
+  const issued = needs.reduce((t, x) => t + Math.min(x.d.done, x.d.needed), 0);
+  const allDone = cats.length > 0 && cats.every((c) => c.done);
+  const phaseOpen = phases.some((p) => p.statusCat !== 'done');
+  if (!phases.length && !needed) return '';
+  const waiting = allDone && phaseOpen
+    ? `<p class="job-doc-wait"><strong>Every category is done: this order is waiting on its Documentation Check Phase.</strong> ${needed > issued ? `${needed - issued} document${needed - issued === 1 ? '' : 's'} still to finish, below.` : needed ? 'Its documents are all finished, so the phase can be moved on.' : 'No documents were set for its categories, so the phase can be moved on once checked.'}</p>` : '';
+  const rows = phases.map((p) => `<li class="job-sub${p.statusCat === 'done' ? ' done' : ''}">
+      <span class="job-sub-name"><a href="${esc(me.jiraBaseUrl)}/browse/${esc(p.key)}" target="_blank" rel="noopener">${esc(p.key)}</a> ${esc(p.summary || 'Documentation Check Phase')}</span>
+      <span class="job-sub-time">${needed ? `Documents ${n(issued)} of ${n(needed)} finished` : 'No documents set'}</span>
+      <span class="job-sub-status"><button class="status-chip s-${esc(p.statusCat || 'new')}" data-jobs-sub-move="${esc(p.key)}" aria-haspopup="true">${esc(p.status || 'Status')} <span aria-hidden="true">▾</span></button></span>
+      <div class="job-sub-moves" data-jobs-moves="${esc(p.key)}" hidden></div></li>`).join('');
+  const left = needs.filter((x) => x.d.done < x.d.needed).map((x) => `<a class="chip-btn job-docs docs-due" href="#/docs?cat=${encodeURIComponent(x.c.id)}">${esc(DISCIPLINE_NAMES[x.c.discipline] || x.c.key)}: ${n(x.d.done)}/${n(x.d.needed)}</a>`).join(' ');
+  return `<div class="job-docphase${allDone && phaseOpen ? ' waiting' : ''}" data-jobs-docphase="${esc(o.key)}">
+    ${waiting}
+    ${phases.length ? `<ul class="job-sub-list">${rows}</ul>` : `<p class="muted small" style="margin:.2rem 0">No Documentation Check Phase on this order. Documents ${n(issued)} of ${n(needed)} finished.</p>`}
+    ${left ? `<p class="job-doc-left"><span class="muted">Still to finish:</span> ${left}</p>` : ''}
+  </div>`;
+}
+
 // Its documents: how many are issued of those it needs.
 function jobsDocChip(c) {
   const d = c.docs || { needed: 0, done: 0 };
@@ -6790,7 +6817,7 @@ function jobsDocChip(c) {
 let jobsTimelineOrders = null;
 function jobsTimeline(orders) {
   jobsTimelineOrders = orders;
-  return timelineHtml(orders, { subs: jobsSubs, weights: jobsWeights, zoom: jobsZoom, team: jobsFilter.team, jiraBase: me.jiraBaseUrl });
+  return timelineHtml(orders, { subs: jobsSubs, weights: jobsWeights, zoom: jobsZoom, team: jobsFilter.team, jiraBase: me.jiraBaseUrl, canSetDates: Boolean(jobsData?.canSetDates) });
 }
 // Drawn again once the stages are in, or the scale changes; kept scrolled to where it was.
 function jobsTimelineRefresh({ toToday = false } = {}) {
@@ -6998,10 +7025,11 @@ async function jobsHomeHtml() {
     .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee)) : null;
   const orders = shown.map((o) => `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
       <div class="job-order-top">
-        <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>
+        <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
           <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span></p>
       </div>
       <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
+      ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
       ${involveHtml('job', o.key, o.region, { involved: o.involved, people: o.involvedPeople })}
       <span hidden>${(o.people || []).concat(o.assignee ? [o.assignee] : [], o.categories.flatMap((c) => [c.assignee, ...(c.people || [])])).filter(Boolean).map((id) => esc(data.people?.[id]?.name || '')).join(' ')}</span></div>`).join('');
   const filtered = jobsFilter.customer || jobsFilter.assignee || jobsFilter.status || jobsFilter.team || jobsFilter.category;
@@ -7094,6 +7122,21 @@ async function jobsDecideHtml() {
 async function jobsClick(event) {
   const zoom = event.target.closest?.('[data-jt-zoom]');
   if (zoom) { jobsZoom = zoom.dataset.jtZoom; jobsTimelineRefresh({ toToday: true }); return true; }
+  const setDate = event.target.closest?.('[data-jt-setdate]');
+  if (setDate) {
+    const key = setDate.dataset.jtSetdate; const field = setDate.dataset.field;
+    const date = view.querySelector(`[data-jt-date="${CSS.escape(key)}"]`)?.value;
+    if (!date) { toast('Choose the date first.'); return true; }
+    setDate.disabled = true;
+    try {
+      await api('/api/jobs/order-date', { method: 'POST', body: JSON.stringify({ key, field, date }) });
+      // Placed straight away: back from a due date, forward from a start date.
+      for (const o of jobsData?.orders || []) if (o.key === key) o[field] = date;
+      toast(`${key} ${field === 'due' ? 'is due' : 'starts'} ${shortDate(date)}`);
+      jobsTimelineRefresh({ toToday: true });
+    } catch (err) { toast(err.message); setDate.disabled = false; }
+    return true;
+  }
   const t = (sel) => event.target.closest(sel);
   if (t('[data-jobs-scope]')) { jobsScope = t('[data-jobs-scope]').dataset.jobsScope; return render(); }
   if (t('[data-jobs-dispute]')) { jobsView = { kind: 'dispute', id: t('[data-jobs-dispute]').dataset.jobsDispute }; jobsDraft = null; window.scrollTo(0, 0); return render(); }
@@ -7134,6 +7177,15 @@ async function jobsClick(event) {
     try {
       const r = await api('/api/jobs/transition', { method: 'POST', body: JSON.stringify({ key, id: to.dataset.jobsSubTo }) });
       for (const list of jobsSubs.values()) for (const x of list) if (x.key === key) { x.status = r.status; x.statusCat = r.cat; }
+      // An order's Documentation Check Phase: its block is drawn again with the new status.
+      const phaseBox = to.closest('[data-jobs-docphase]');
+      if (phaseBox) {
+        const o = (jobsData?.orders || []).find((x) => x.key === phaseBox.dataset.jobsDocphase);
+        for (const p of o?.docPhase || []) if (p.key === key) { p.status = r.status; p.statusCat = r.cat; }
+        if (o) phaseBox.outerHTML = jobsDocPhaseHtml(o);
+        toast(`${key} moved to ${r.status}`);
+        return true;
+      }
       const slot = to.closest('[data-jobs-subs]');
       if (slot) {
         slot.innerHTML = jobsSubsHtml(slot.dataset.jobsSubs); slot.querySelector('details')?.setAttribute('open', '');
