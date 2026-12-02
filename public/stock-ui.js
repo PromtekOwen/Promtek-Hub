@@ -103,7 +103,7 @@ async function load() {
     if (t === 'dash') { [S.dash, S.time] = await Promise.all([get('dashboard'), get('time')]); }
     if (t === 'setup') {
       [S.settings, S.locations, S.panels] = await Promise.all([get('settings'), get('locations'), get('panels')]);
-      if (S.setupSub === 'items' || S.setupSub === 'panels') S.items = await get('items');
+      if (S.setupSub === 'items' || S.setupSub === 'panels' || S.setupSub === 'locations') S.items = await get('items');
       if (S.setupSub === 'deleted') S.deleted = await get('needs-deleted');
     }
   } catch (err) { S.error = err.message; }
@@ -686,11 +686,22 @@ function quoterHtml() {
 function setupLocationsHtml() {
   const locs = S.locations?.locations || [];
   const areas = [...new Set(locs.map((l) => l.area).filter(Boolean))];
-  return `${S.me?.canManage ? `<form class="card" data-st-form="rack"><h3 style="margin-top:0">Add a rack</h3>
-      <div class="st-grid"><label>Rack number <input name="rack" type="number" min="1" max="999" value="${(Math.max(0, ...locs.map((l) => Number((/^R(\d+)-S\d+$/.exec(l.code) || [])[1]) || 0)) + 1)}" required></label>
+  const nextRack = (place) => Math.max(0, ...locs.filter((l) => l.place === place).map((l) => Number((/^[WC]R(\d+)-S\d+$/i.exec(l.code) || [])[1]) || 0)) + 1;
+  const placeSel = (name) => `<label>Where <select name="${name}" data-st-placesel>${['Workshop', 'Closet'].map((p) => `<option${(S.placeChoice || 'Workshop') === p ? ' selected' : ''}>${p}</option>`).join('')}</select></label>`;
+  const unplaced = [...new Set(locs.filter((l) => /^R\d+-S\d+$/i.test(l.code)).map((l) => Number(/^R(\d+)/i.exec(l.code)[1])))].sort((a, b) => a - b);
+  const binItems = (S.items?.items || []).filter((i) => i.active !== 0);
+  return `${S.me?.canManage && unplaced.length ? `<section class="card st-ask"><h3 style="margin-top:0">Where are these racks?</h3>
+      <p>Racks added before the workshop and the closet were set apart. Saying where each is gives its shelves the place's letter (R1-S1 becomes WR1-S1 or CR1-S1), so print their labels again afterwards.</p>
+      ${unplaced.map((r) => `<p class="row"><strong>Rack ${r}</strong> <button class="btn secondary" data-st-placerack="${r}" data-place="Workshop">Workshop</button><button class="btn secondary" data-st-placerack="${r}" data-place="Closet">Closet</button></p>`).join('')}</section>` : ''}
+    ${S.me?.canManage ? `<div class="st-addlocs"><form class="card" data-st-form="rack"><h3 style="margin-top:0">Add a rack</h3>
+      <div class="st-grid">${placeSel('place')}<label>Rack number <input name="rack" type="number" min="1" max="999" value="${nextRack(S.placeChoice || 'Workshop')}" required></label>
         <label>Shelves <input name="shelves" type="number" min="1" max="12" value="5" required></label></div>
-      <p class="muted small">A location for each shelf, numbered from the bottom: for rack 1, R1-S1 at the bottom up to R1-S5 at the top, in the area Rack 1. The bottom shelf is low (heavy is fine), the top two high (light only) and the rest middle; each can be changed below.</p>
+      <p class="muted small">A location for each shelf, numbered from the bottom: Workshop rack 1 is WR1-S1 at the bottom up to WR1-S5 at the top (CR1-S1 in the closet). The bottom shelf is low (heavy is fine), the top two high (light only) and the rest middle; each can be changed below.</p>
       <button class="btn" type="submit">Add the rack</button></form>
+    <form class="card" data-st-form="bins"><h3 style="margin-top:0">Add bins</h3>
+      <div class="st-grid">${placeSel('place')}<label>How many <input name="bins" type="number" min="1" max="100" value="8" required></label></div>
+      <p class="muted small">Numbered on from the last: Closet bins are CB1, CB2 and so on, Workshop bins WB1, WB2. Each bin holds one item: choose it below, or it's the first item put in it.</p>
+      <button class="btn" type="submit">Add the bins</button></form></div>
     <details class="card"><summary><strong>Add other locations</strong> <span class="muted small">(a bench, a cage or a quarantine area)</span></summary><form data-st-form="locrange">
       <div class="st-grid"><label>Area <input name="area" placeholder="Racking A" list="st-areas" required></label><label>Code start <input name="prefix" placeholder="A-" required></label>
         <label>How many <input name="count" type="number" min="1" max="200" value="1"></label><label>Numbered from <input name="start" type="number" min="0" value="1"></label>
@@ -698,10 +709,12 @@ function setupLocationsHtml() {
         <label class="st-check"><input type="checkbox" name="quarantine"> Quarantine area</label></div>
       <p class="muted small">One location is made with exactly the code given; several are numbered on from it, as A-1, A-2 (A-01 when there are ten or more).</p>
       <button class="btn" type="submit">Add</button></form></details><datalist id="st-areas">${areas.map((a) => `<option value="${esc(a)}">`).join('')}</datalist>` : ''}
-    <div class="st-table-wrap"><table class="st-table"><thead><tr><th></th><th>Code</th><th>Area</th><th>Shelf</th><th>Items</th><th>Room</th><th></th></tr></thead><tbody>
+    <div class="st-table-wrap"><table class="st-table"><thead><tr><th></th><th>Code</th><th>Area</th><th>Shelf</th><th>Items</th><th>Room or item</th><th></th></tr></thead><tbody>
       ${locs.map((l) => `<tr><td><input type="checkbox" data-st-lpick="locations" value="${l.id}" ${S.labelPick.locations.includes(l.id) ? 'checked' : ''} aria-label="Label for ${esc(l.code)}"></td><td><strong>${esc(l.code)}</strong>${l.quarantine ? ' <span class="st-flag bad">Quarantine</span>' : ''}</td><td>${esc(l.area || '')}</td>
         <td>${S.me?.canManage ? `<select data-st-loclevel="${l.id}">${['low', 'mid', 'high'].map((v) => `<option value="${v}"${l.level === v ? ' selected' : ''}>${v}</option>`).join('')}</select>` : esc(l.level)}</td><td>${l.items}</td>
-        <td>${l.full ? `<span class="st-flag warn" title="${esc(l.full_by ? `Marked by ${l.full_by}` : '')}">Full</span> <button class="linklike" data-st-locfull="${l.id}" data-full="0">Has room</button>` : `<button class="linklike" data-st-locfull="${l.id}" data-full="1">Mark full</button>`}</td>
+        <td>${l.kind === 'bin'
+          ? (S.me?.canManage ? `<select data-st-binfor="${l.id}" aria-label="Item for ${esc(l.code)}"><option value="">Unallocated</option>${binItems.map((i) => `<option value="${i.id}"${l.bin_item === i.id ? ' selected' : ''}>${esc(i.code ? `${i.code} · ${i.name}` : i.name)}</option>`).join('')}</select>` : esc(l.binItemCode || l.binItemName || 'Unallocated'))
+          : l.full ? `<span class="st-flag warn" title="${esc(l.full_by ? `Marked by ${l.full_by}` : '')}">Full</span> <button class="linklike" data-st-locfull="${l.id}" data-full="0">Has room</button>` : `<button class="linklike" data-st-locfull="${l.id}" data-full="1">Mark full</button>`}</td>
         <td>${S.me?.canManage && !l.items ? `<button class="linklike" data-st-locdel="${l.id}">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
     </tbody></table></div>
     ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Print labels for the ticked ones</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
@@ -880,6 +893,11 @@ async function onClick(e) {
   if ((b = t('[data-st-quoterapply]'))) return act(b, async () => { S.quoter = S.quoterCsv ? await post('import-quoter', { csv: S.quoterCsv, apply: true }) : await post('import-quoter-list', { apply: true }); S.quoterCsv = null; await refresh(); });
   if ((b = t('[data-st-quoterlist]'))) return act(b, async () => { S.quoterCsv = null; S.quoter = await post('import-quoter-list', {}); redraw(); });
   if ((b = t('[data-st-toquoter]'))) return act(b, async () => { const r = await post('to-quoter', { id: Number(b.dataset.stToquoter) }); H.toast(r.error ? `Quoter didn't take it: ${r.error}` : r.made ? 'Added to Quoter\'s item list' : 'Updated in Quoter'); await refresh(); });
+  if ((b = t('[data-st-placerack]'))) return act(b, async () => {
+    const r = await post('locations-place', { rack: Number(b.dataset.stPlacerack), place: b.dataset.place });
+    S.labelPick.locations = [...new Set([...S.labelPick.locations, ...r.ids])];
+    H.toast(`Rack ${b.dataset.stPlacerack} is in the ${b.dataset.place.toLowerCase()}: its shelves are ticked for new labels`); await refresh();
+  });
   if ((b = t('[data-st-locfull]'))) return act(b, async () => { const r = await post('location-full', { id: Number(b.dataset.stLocfull), full: b.dataset.full === '1' }); H.toast(r.full ? `${r.code} marked full` : `${r.code} has room again`); await refresh(); });
   if ((b = t('[data-st-quoterdone]'))) { S.quoter = null; S.quoterCsv = null; return redraw(); }
   if ((b = t('[data-st-itemedit]'))) { S.editItem = S.items.items.find((i) => i.id === Number(b.dataset.stItemedit)); window.scrollTo(0, 0); return redraw(); }
@@ -948,7 +966,8 @@ async function onSubmit(e) {
   if (kind === 'count') return saveCount(btn);
   if (kind === 'trace') { S.traceQ = { ...fd, expiring: f.querySelector('[name=expiring]').checked ? '1' : '' }; return act(btn, async () => { S.trace = await get(`trace?${new URLSearchParams(Object.entries(S.traceQ).filter(([, v]) => v))}`); redraw(); }); }
   if (kind === 'recall') return act(btn, async () => { S.recall = await get(`recall?${new URLSearchParams(Object.entries(fd).filter(([, v]) => v))}`); redraw(); });
-  if (kind === 'rack') return act(btn, async () => { const r = await post('location', { rack: Number(fd.rack), shelves: Number(fd.shelves) }); H.toast(`Added ${r.codes.join(', ')}`); await refresh(); });
+  if (kind === 'rack') return act(btn, async () => { const r = await post('location', { rack: Number(fd.rack), shelves: Number(fd.shelves), place: fd.place }); H.toast(`Added ${r.codes.join(', ')}`); await refresh(); });
+  if (kind === 'bins') return act(btn, async () => { const r = await post('location', { bins: Number(fd.bins), place: fd.place }); H.toast(`Added ${r.codes[0]} to ${r.codes[r.codes.length - 1]}`); await refresh(); });
   if (kind === 'locrange') return act(btn, async () => {
     const one = !(Number(fd.count) > 1);
     await post('location', one ? { code: fd.prefix, area: fd.area, level: fd.level, quarantine: f.querySelector('[name=quarantine]').checked } : { ...fd, count: Number(fd.count), start: Number(fd.start) });
@@ -1000,6 +1019,13 @@ async function onChange(e) {
     S.labelPick[el.dataset.stLpick] = el.checked ? [...new Set([...list, id])] : list.filter((x) => x !== id);
     return;
   }
+  if (el.matches('[data-st-placesel]')) {
+    S.placeChoice = el.value;
+    const rack = el.closest('form')?.querySelector('[name=rack]');
+    if (rack) { const locs = S.locations?.locations || []; rack.value = Math.max(0, ...locs.filter((l) => l.place === el.value).map((l) => Number((/^[WC]R(\d+)-S\d+$/i.exec(l.code) || [])[1]) || 0)) + 1; }
+    return;
+  }
+  if (el.dataset.stBinfor) return act(null, async () => { await post('bin-for', { id: Number(el.dataset.stBinfor), itemId: el.value ? Number(el.value) : null }); H.toast('Saved'); await refresh(); });
   if (el.dataset.stLoclevel) {
     const l = S.locations.locations.find((x) => x.id === Number(el.dataset.stLoclevel));
     return act(null, async () => { await post('location', { id: l.id, code: l.code, area: l.area, name: l.name, level: el.value, quarantine: l.quarantine }); H.toast(`${l.code} is a ${el.value} shelf`); });

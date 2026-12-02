@@ -1289,7 +1289,7 @@ async function route(request, env, url, user) {
         priority: S.setPriority, 'take-from': S.takeFrom, reassign: S.reassign, hold: S.hold, 'order-status': S.setOrderStatus,
         pick: S.pick, return: S.giveBack, quarantine: S.quarantine, 'quarantine-release': S.releaseQuarantine, relocate: S.relocate,
         complete: S.complete, reopen: S.reopen, plan: S.planSave, 'plan-remove': S.planRemove, 'check-start': S.checkStart, 'check-count': S.checkCount,
-        'check-finish': S.checkFinish, 'import-quoter': S.importQuoter, 'import-quoter-list': S.importQuoterList, 'location-full': S.locationFull, 'to-quoter': (e, u, b) => { if (!S.canManage(u)) throw Object.assign(new Error('A team lead, management or a developer does that.'), { status: 403 }); return S.toQuoter(e, b.id); }, 'need-restore': S.needRestore, 'check-apply': S.checkApply, 'time-hide': S.timeHide, settings: S.setSettings, recheck: S.recheckOrders,
+        'check-finish': S.checkFinish, 'import-quoter': S.importQuoter, 'import-quoter-list': S.importQuoterList, 'location-full': S.locationFull, 'locations-place': S.locationsPlace, 'bin-for': S.binFor, 'to-quoter': (e, u, b) => { if (!S.canManage(u)) throw Object.assign(new Error('A team lead, management or a developer does that.'), { status: 403 }); return S.toQuoter(e, b.id); }, 'need-restore': S.needRestore, 'check-apply': S.checkApply, 'time-hide': S.timeHide, settings: S.setSettings, recheck: S.recheckOrders,
       };
       if (post[sub]) {
         const body = await request.json().catch(() => ({}));

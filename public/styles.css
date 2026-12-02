@@ -3532,3 +3532,4 @@ details.sub-fold > summary h3 { margin: 0; }
 .ll-unsaved { margin-top: 0; }
 @media (max-width: 640px) { .ll-row { flex-wrap: wrap; } .ll-acts { width: 100%; justify-content: flex-end; } }
 .ll-acts .btn { padding: .3rem .75rem; font-size: .85rem; min-height: 0; }
+.st-addlocs { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; margin-bottom: 1rem; } .st-addlocs .card { margin: 0; }

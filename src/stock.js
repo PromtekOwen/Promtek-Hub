@@ -750,31 +750,54 @@ export async function itemsList(env, viewer, { q = '' } = {}) {
 }
 
 export async function locations(env) {
-  const locs = (await env.DB.prepare('SELECT * FROM stock_locations WHERE active = 1 ORDER BY area, code').all()).results || [];
+  const locs = (await env.DB.prepare("SELECT * FROM stock_locations WHERE active = 1 ORDER BY COALESCE(place, 'zz'), CASE kind WHEN 'bin' THEN 1 ELSE 0 END, area, code").all()).results || [];
+  locs.sort((a, b) => String(a.place || 'zz').localeCompare(String(b.place || 'zz')) || (a.kind === 'bin') - (b.kind === 'bin') || String(a.area || '').localeCompare(String(b.area || ''), undefined, { numeric: true }) || a.code.localeCompare(b.code, undefined, { numeric: true }));
   const counts = (await env.DB.prepare("SELECT location_id, COUNT(DISTINCT item_id) AS items, SUM(qty) AS qty FROM stock_units WHERE status IN ('available', 'reserved', 'quarantine') GROUP BY location_id").all()).results || [];
   const by = new Map(counts.map((c) => [c.location_id, c]));
-  return { locations: locs.map((l) => ({ ...l, items: by.get(l.id)?.items || 0 })) };
+  const names = new Map(((await env.DB.prepare('SELECT id, name, code FROM stock_items WHERE id IN (SELECT bin_item FROM stock_locations WHERE bin_item IS NOT NULL)').all()).results || []).map((i) => [i.id, i]));
+  return { locations: locs.map((l) => ({ ...l, items: by.get(l.id)?.items || 0, binItemName: l.bin_item ? names.get(l.bin_item)?.name || null : null, binItemCode: l.bin_item ? names.get(l.bin_item)?.code || null : null })) };
 }
 
 export async function locationSave(env, viewer, input) {
   needManage(viewer);
   const level = LEVELS.includes(input.level) ? input.level : 'mid';
   const area = text(input.area, 60);
-  // A rack: a location for each shelf, R1-S1 at the bottom up to the top, levelled by height.
+  // A rack in the workshop or the closet: a location for each shelf, WR1-S1 (CR1-S1 in the closet) at the
+  // bottom up to the top, levelled by height.
   if (num(input.rack) > 0) {
+    const place = placeOf(input.place);
     const rack = Math.round(num(input.rack));
     const n = Math.min(12, Math.max(1, Math.round(num(input.shelves, 5))));
     const added = [];
     const stmts = [];
     for (let k = 1; k <= n; k++) {
-      const code = `R${rack}-S${k}`;
+      const code = `${place[0]}R${rack}-S${k}`;
       if (await locationByCode(env, code)) continue;
       added.push(code);
-      stmts.push(env.DB.prepare('INSERT INTO stock_locations (code, area, name, level, quarantine, active) VALUES (?, ?, ?, ?, 0, 1)').bind(code, `Rack ${rack}`, `Rack ${rack} Shelf ${k}`, shelfLevel(k, n)));
+      stmts.push(env.DB.prepare("INSERT INTO stock_locations (code, area, name, level, quarantine, active, place, kind) VALUES (?, ?, ?, ?, 0, 1, ?, 'shelf')")
+        .bind(code, `${place} Rack ${rack}`, `${place} Rack ${rack} Shelf ${k}`, shelfLevel(k, n), place));
     }
-    if (!stmts.length) throw bad(`Rack ${rack}'s shelves are already there.`);
+    if (!stmts.length) throw bad(`${place} rack ${rack}'s shelves are already there.`);
     await env.DB.batch(stmts);
     return { ok: true, added: added.length, codes: added };
+  }
+  // Bins in the workshop or the closet, numbered on from the last: WB1, WB2 (CB1, CB2 in the closet). Each
+  // holds one item, chosen when it's added or the first time something is put in it.
+  if (num(input.bins) > 0) {
+    const place = placeOf(input.place);
+    const prefix = `${place[0]}B`;
+    const n = Math.min(100, Math.round(num(input.bins)));
+    const have = ((await env.DB.prepare('SELECT code FROM stock_locations WHERE UPPER(code) LIKE ?').bind(`${prefix}%`).all()).results || [])
+      .map((r) => Number(new RegExp(`^${prefix}(\\d+)$`, 'i').exec(r.code)?.[1] || 0));
+    const from = Math.max(0, ...have) + 1;
+    const codes = [];
+    const stmts = [];
+    for (let k = from; k < from + n; k++) {
+      codes.push(`${prefix}${k}`);
+      stmts.push(env.DB.prepare("INSERT INTO stock_locations (code, area, name, level, quarantine, active, place, kind) VALUES (?, ?, ?, 'mid', 0, 1, ?, 'bin')").bind(`${prefix}${k}`, `${place} Bins`, `${place} Bin ${k}`, place));
+    }
+    await env.DB.batch(stmts);
+    return { ok: true, added: n, codes };
   }
   // Several at once: a prefix and how many, such as A-1 to A-12 (numbered as wide as the last one).
   if (num(input.count) > 1 && input.prefix) {
@@ -797,6 +820,44 @@ export async function locationSave(env, viewer, input) {
     if (await locationByCode(env, code)) throw bad(`There's already a location ${code}.`);
     await env.DB.prepare('INSERT INTO stock_locations (code, area, name, level, quarantine, active) VALUES (?, ?, ?, ?, ?, 1)').bind(...vals).run();
   }
+  return { ok: true };
+}
+
+const PLACES = ['Workshop', 'Closet'];
+const placeOf = (v) => PLACES.find((p) => p.toLowerCase() === String(v || '').toLowerCase()) || 'Workshop';
+
+// Racks made before there were places (R1-S1) moved into the workshop or the closet: their codes and names
+// take the place's letter (WR1-S1), so their labels need printing again.
+export async function locationsPlace(env, viewer, input) {
+  needManage(viewer);
+  const place = placeOf(input.place);
+  const rack = Math.round(num(input.rack));
+  const rows = ((await env.DB.prepare('SELECT * FROM stock_locations WHERE active = 1').all()).results || []).filter((l) => new RegExp(`^R${rack}-S\\d+$`, 'i').test(l.code));
+  if (!rows.length) throw bad(`There's no rack ${rack} without a place.`);
+  const stmts = [];
+  for (const l of rows) {
+    const code = `${place[0]}${l.code.toUpperCase()}`;
+    if (await locationByCode(env, code)) throw bad(`There's already a ${code}.`);
+    const k = /S(\d+)$/i.exec(l.code)[1];
+    stmts.push(env.DB.prepare('UPDATE stock_locations SET code = ?, area = ?, name = ?, place = ? WHERE id = ?').bind(code, `${place} Rack ${rack}`, `${place} Rack ${rack} Shelf ${k}`, place, l.id));
+  }
+  await env.DB.batch(stmts);
+  return { ok: true, moved: rows.length, ids: rows.map((l) => l.id) };
+}
+
+// Which item a bin is for (or none, so it's free for the next item put in it).
+export async function binFor(env, viewer, input) {
+  needManage(viewer);
+  const loc = await env.DB.prepare("SELECT * FROM stock_locations WHERE id = ? AND kind = 'bin'").bind(num(input.id)).first();
+  if (!loc) throw bad('That isn\'t a bin.');
+  const itemId = num(input.itemId);
+  if (itemId) {
+    await itemById(env, itemId);
+    const held = await env.DB.prepare("SELECT COUNT(*) AS n FROM stock_units WHERE location_id = ? AND item_id != ? AND status IN ('available', 'reserved', 'quarantine')").bind(loc.id, itemId).first();
+    if (held?.n) throw bad(`${loc.code} still has something else in it. Move that out first.`);
+  }
+  await env.DB.prepare('UPDATE stock_locations SET bin_item = ? WHERE id = ?').bind(itemId || null, loc.id).run();
+  if (itemId) await env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, itemId).run();
   return { ok: true };
 }
 
@@ -831,8 +892,12 @@ export async function putaway(env, viewer, itemId) {
   const levelOk = (l) => (item.weight === 'heavy' ? l.level === 'low' : item.weight === 'moderate' ? l.level !== 'high' : true);
   const levelScore = (l) => (item.weight === 'light' ? { high: 0, mid: 1, low: 2 } : { low: 0, mid: 1, high: 2 })[l.level] ?? 1;
   const out = [];
-  const add = (l, why) => { if (l && !out.some((x) => x.id === l.id)) out.push({ id: l.id, code: l.code, area: l.area, level: l.level, full: Boolean(l.full), why }); };
+  const add = (l, why) => { if (l && !out.some((x) => x.id === l.id)) out.push({ id: l.id, code: l.code, area: l.area, level: l.level, full: Boolean(l.full), kind: l.kind || 'shelf', why }); };
   const here = new Set(used.filter((x) => x.item_id === item.id).map((u) => u.location_id));
+  // An item's own bin comes first; other items' bins are never suggested, and empty bins only for bin items.
+  for (const l of locs.filter((x) => x.kind === 'bin' && x.bin_item === item.id)) add(l, 'Its bin');
+  const others = new Set(locs.filter((x) => x.kind === 'bin' && (x.bin_item ? x.bin_item !== item.id : item.mode !== 'bin')).map((x) => x.id));
+  for (let k = locs.length - 1; k >= 0; k--) if (others.has(locs[k].id)) locs.splice(k, 1);
   // A full shelf only takes more of what's already on it.
   const usual = locs.find((l) => l.id === item.usual_location);
   if (usual && (!usual.full || here.has(usual.id))) add(usual, 'Where it usually goes');
@@ -840,8 +905,8 @@ export async function putaway(env, viewer, itemId) {
   const occupied = new Set(used.map((u) => u.location_id));
   const similarAreas = new Set(used.filter((u) => item.category && items.get(u.item_id)?.category === item.category && u.item_id !== item.id).map((u) => locs.find((l) => l.id === u.location_id)?.area).filter(Boolean));
   const empty = locs.filter((l) => !occupied.has(l.id) && !l.full && levelOk(l))
-    .sort((a, b) => (similarAreas.has(b.area) - similarAreas.has(a.area)) || levelScore(a) - levelScore(b) || a.code.localeCompare(b.code));
-  for (const l of empty.slice(0, 4)) add(l, similarAreas.has(l.area) ? `Empty, near other ${item.category}` : `Empty ${l.level} shelf`);
+    .sort((a, b) => (item.mode === 'bin' ? (b.kind === 'bin') - (a.kind === 'bin') : 0) || (similarAreas.has(b.area) - similarAreas.has(a.area)) || levelScore(a) - levelScore(b) || a.code.localeCompare(b.code));
+  for (const l of empty.slice(0, 4)) add(l, l.kind === 'bin' ? 'Empty bin' : similarAreas.has(l.area) ? `Empty, near other ${item.category}` : `Empty ${l.level} shelf`);
   if (!empty.length) for (const l of locs.filter((x) => levelOk(x) && !x.full).slice(0, 3)) add(l, `${l.level[0].toUpperCase()}${l.level.slice(1)} shelf, shared`);
   return { suggestions: out.slice(0, 6), weight: item.weight };
 }
@@ -854,6 +919,8 @@ export async function intake(env, viewer, input) {
   const item = await itemById(env, input.itemId);
   const loc = await locationByCode(env, input.location);
   if (!loc) throw bad('Scan the location it\'s going into.');
+  // A bin holds one item: the one it's for, or whatever goes in it first.
+  if (loc.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
   const exp = num(input.expectedId) ? await env.DB.prepare('SELECT * FROM stock_expected WHERE id = ?').bind(num(input.expectedId)).first() : null;
   if (exp && exp.item_id !== item.id) throw bad('That delivery was for a different item.');
   const serials = item.mode === 'serial' ? [...new Set((Array.isArray(input.serials) ? input.serials : String(input.serials || '').split(/[\n,]/)).map((s) => String(s ?? '').trim()).filter(Boolean))] : [];
@@ -898,6 +965,7 @@ export async function intake(env, viewer, input) {
   if (input.barcode && !item.code?.toUpperCase().includes(String(input.barcode).toUpperCase())) {
     stmts.push(env.DB.prepare('INSERT OR IGNORE INTO stock_aliases (code, item_id, kind) VALUES (?, ?, ?)').bind(String(input.barcode).trim().slice(0, 120), item.id, 'barcode'));
   }
+  if (loc.kind === 'bin' && !loc.bin_item) stmts.push(env.DB.prepare('UPDATE stock_locations SET bin_item = ? WHERE id = ?').bind(item.id, loc.id));
   if (input.makeUsual && !item.usual_location) stmts.push(env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, item.id));
   const newCost = num(input.unitCost) != null && canManage(viewer) && num(input.unitCost) !== item.unit_cost ? num(input.unitCost) : null;
   if (newCost != null) stmts.push(env.DB.prepare('UPDATE stock_items SET unit_cost = ? WHERE id = ?').bind(newCost, item.id));
