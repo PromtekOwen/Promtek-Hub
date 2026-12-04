@@ -108,6 +108,7 @@ export const FEATURES = [
   f('jobs', 'docsettings', 'Settings for team leads: the kinds of document, which are usual for each kind of category, and new kinds built from chosen fields', '2026-11-21'),
   f('jobs', 'timeline', 'A team\'s timeline on All: each order\'s categories by their estimates and dates, the site visit after the rest, and where jobs overlap or leave gaps', '2026-11-28'),
   f('jobs', 'timelinedates', 'Orders with no dates can be given a due or start date from the timeline, set on the order in Jira', '2026-11-28'),
+  f('jobs', 'countryfilter', 'Jobs and Quick tasks can be filtered to the UK or South Africa by anyone who sees both', '2026-11-28'),
   f('jobs', 'timelinelive', 'The timeline runs unfinished work on from today, shows what\'s overdue in red, and each bar\'s dates can be changed from it', '2026-11-28'),
   f('jobs', 'docphase', 'Each order shows its status, and its Documentation Check Phase with the documents still to finish, which can be moved on from the list', '2026-11-28'),
   f('jobs', 'docdrafts', 'Delete drafts, and work on anyone\'s draft together, live', '2026-11-22'),

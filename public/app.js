@@ -1016,20 +1016,31 @@ const QT_KINDS = {
   expectedMonth: { one: 'quote needs an expected acceptance month', many: 'quotes need an expected acceptance month', title: 'Quotes with no expected acceptance month',
     help: 'Pending quotes for your teams with no expected acceptance month: the month the order is expected, so it shows in the pipeline.' },
 };
-const qtCount = () => (homeTasks?.targetEnd?.length || 0) + (homeTasks?.expectedMonth?.length || 0);
+// UK or South Africa, for whoever has tasks from both; remembered on this device.
+let qtCountry = (() => { try { return localStorage.getItem('hub-qt-country') || ''; } catch { return ''; } })();
+const qtRegionOf = (kind, x) => (kind === 'targetEnd' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
+const qtRegions = () => [...new Set(Object.keys(QT_KINDS).flatMap((k) => (homeTasks?.[k] || []).map((x) => qtRegionOf(k, x))).filter(Boolean))];
+const qtList = (kind) => {
+  const all = homeTasks?.[kind] || [];
+  const country = qtRegions().length > 1 ? qtCountry : '';
+  return country ? all.filter((x) => qtRegionOf(kind, x) === country) : all;
+};
+const qtCount = () => qtList('targetEnd').length + qtList('expectedMonth').length;
+const qtCountryHtml = () => (qtRegions().length > 1
+  ? `<span class="segment qt-country" role="group" aria-label="Country">${[['', 'Both'], ['uk', 'UK'], ['sa', 'South Africa']].map(([k, l]) => `<button class="seg${qtCountry === k ? ' on' : ''}" data-qt-country="${k}">${l}</button>`).join('')}</span>` : '');
 const qtMoney = (v, cur) => (v == null ? '' : `${cur === 'ZAR' || cur === 'sa' ? 'R' : '£'}${Math.round(v).toLocaleString('en-GB')}`);
 
 function quickTasksSlideHtml() {
-  const rows = Object.entries(QT_KINDS).filter(([k]) => homeTasks[k]?.length).map(([k, d]) => {
-    const list = homeTasks[k];
+  const rows = Object.entries(QT_KINDS).filter(([k]) => qtList(k).length).map(([k, d]) => {
+    const list = qtList(k);
     return `<li><button class="qt-row" data-qt-open="${k}"><strong>${list.length}</strong><span>${list.length === 1 ? d.one : d.many}</span><span class="qt-go" aria-hidden="true">›</span></button></li>`;
   });
-  return rows.length ? `<ul class="qt-list">${rows.join('')}</ul>` : '<p class="feed-empty">Nothing to fill in for your teams right now.</p>';
+  return `${qtCountryHtml()}${rows.length ? `<ul class="qt-list">${rows.join('')}</ul>` : `<p class="feed-empty">Nothing to fill in for your teams${qtCountry && qtRegions().length > 1 ? ` in ${qtCountry === 'sa' ? 'South Africa' : 'the UK'}` : ''} right now.</p>`}`;
 }
 
 function quickTasksOpen(kind) {
   const d = QT_KINDS[kind];
-  const list = homeTasks?.[kind] || [];
+  const list = qtList(kind);
   const row = (x) => kind === 'targetEnd'
     ? `<tr data-qt-row="${esc(x.key)}"><td><strong>${esc(x.order)}</strong><small class="muted">${esc(x.org || '')}${x.title ? ` · ${esc(x.title)}` : ''}</small></td>
         <td>${esc(x.terms || '')}<small class="muted">${esc(x.key)}</small></td><td class="num">${qtMoney(x.value, x.region)}</td>
@@ -1040,7 +1051,7 @@ function quickTasksOpen(kind) {
   const host = document.createElement('div');
   host.className = 'modal-backdrop';
   host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title">
-      <h2 id="qt-title" style="margin-top:0">${esc(d.title)}</h2>
+      <h2 id="qt-title" style="margin-top:0">${esc(d.title)}${qtCountry && qtRegions().length > 1 ? ` <span class="muted">(${qtCountry === 'sa' ? 'South Africa' : 'UK'})</span>` : ''}</h2>
       <p class="help">${esc(d.help)} Each one saves as soon as it's entered.</p>
       <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Expected month</th>'}<th></th></tr></thead>
       <tbody>${list.map(row).join('') || '<tr><td colspan="5" class="muted">None left.</td></tr>'}</tbody></table></div>
@@ -1073,7 +1084,9 @@ function homeSlides() {
   const f = homeFeed;
   const slides = [{ id: 'you', label: 'You', html: levelSlideHtml() }];
   if (!f) return slides;
-  if (qtFor() && homeTasks && qtCount() > 0) slides.push({ id: 'tasks', label: 'Quick tasks', count: qtCount(), html: quickTasksSlideHtml() });
+  // Shown while there's anything in either country, so the country choice can always be changed back.
+  const qtAny = Object.keys(QT_KINDS).some((k) => homeTasks?.[k]?.length);
+  if (qtFor() && homeTasks && qtAny) slides.push({ id: 'tasks', label: 'Quick tasks', count: qtCount(), html: quickTasksSlideHtml() });
   // One at a time on a phone, two side by side in height on a wider screen.
   const room = matchMedia('(max-width: 480px)').matches ? 1 : 2;
   const alerts = f.alerts.slice(0, room).map((a) => feedItemHtml(a)).join('');
@@ -1265,6 +1278,12 @@ document.addEventListener('click', (event) => {
   if (t('[data-feed-pause]')) { homeStopped = !homeStopped; return homeFeedMount(); }
   if (t('[data-feed-all]')) return homeFeedAll(t('[data-feed-all]').dataset.feedAll);
   if (t('[data-qt-open]')) return quickTasksOpen(t('[data-qt-open]').dataset.qtOpen);
+  if (t('[data-qt-country]')) {
+    qtCountry = t('[data-qt-country]').dataset.qtCountry;
+    try { localStorage.setItem('hub-qt-country', qtCountry); } catch { /* remembered for this visit only */ }
+    homeFeedMount();
+    return true;
+  }
   if (t('[data-qt-close]')) { t('[data-qt-close]').closest('.modal-backdrop').remove(); return; }
   if (t('[data-feed-dismiss]')) return homeFeedDismiss(t('[data-feed-dismiss]').dataset.feedDismiss);
   if (t('[data-feed-read]')) return homeFeedRead(t('[data-feed-read]').closest('li'));
@@ -6723,7 +6742,7 @@ function scoreRow(key, label, value, { quoted, name = 'jobs-score' } = {}) {
 
 const jobsCatInfo = new Map();   // category key -> what its sub-tasks need: discipline, estimate, older order or not
 let jobsWeights = null;           // the agreed weightings for sharing a category's time across its sub-tasks
-let jobsFilter = { customer: '', assignee: '', status: '', team: '', category: '' };
+let jobsFilter = { customer: '', assignee: '', status: '', team: '', category: '', country: '' };
 let jobsReuse = false;            // a filter changed: draw from the list already loaded
 let jobsZoom = 'weeks';           // the team timeline's scale
 let jobsLoadedAt = 0;
@@ -7001,7 +7020,7 @@ async function jobsHomeHtml() {
   jobsReuse = false;
   const scopes = [['mine', 'Mine'], ['team', 'My team'], ['all', 'All']];
   const names = jobsNames(data);
-  const customers = [...new Set(data.orders.map((o) => o.customer || 'No customer'))].sort();
+  const customers = [...new Set(data.orders.filter((o) => !jobsFilter.country || o.region === jobsFilter.country).map((o) => o.customer || 'No customer'))].sort();
   const statuses = [...new Set(data.orders.flatMap((o) => o.categories.map((c) => c.status).filter(Boolean)))].sort();
   const assignees = jobsAssigneeOptions(data, names);
   if (jobsFilter.customer && !customers.includes(jobsFilter.customer)) jobsFilter.customer = '';
@@ -7011,8 +7030,13 @@ async function jobsHomeHtml() {
     .sort((a, b) => (a === 'legacy') - (b === 'legacy') || String(DISCIPLINE_NAMES[a] || a).localeCompare(String(DISCIPLINE_NAMES[b] || b)));
   if (jobsFilter.team && !teams.includes(jobsFilter.team)) jobsFilter.team = '';
   if (jobsFilter.category && !kinds.includes(jobsFilter.category)) jobsFilter.category = '';
+  // UK or South Africa, for whoever sees orders from both.
+  const regions = [...new Set(data.orders.map((o) => o.region).filter(Boolean))];
+  if (jobsFilter.country && !regions.includes(jobsFilter.country)) jobsFilter.country = '';
+  const countryOk = (o) => !jobsFilter.country || o.region === jobsFilter.country;
   const catOk = (c) => (!jobsFilter.status || c.status === jobsFilter.status) && (!jobsFilter.category || (c.legacy ? 'legacy' : c.discipline) === jobsFilter.category);
   const shown = data.orders
+    .filter(countryOk)
     .filter((o) => !jobsFilter.customer || (o.customer || 'No customer') === jobsFilter.customer)
     .filter((o) => !jobsFilter.team || o.team === jobsFilter.team)
     .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee))
@@ -7021,6 +7045,7 @@ async function jobsHomeHtml() {
   // On All, picking a team shows its orders on a timeline, whole (whatever the category and status filters).
   const timelineOrders = jobsScope === 'all' && jobsFilter.team ? data.orders
     .filter((o) => o.team === jobsFilter.team && !o.legacy)
+    .filter(countryOk)
     .filter((o) => !jobsFilter.customer || (o.customer || 'No customer') === jobsFilter.customer)
     .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee)) : null;
   const orders = shown.map((o) => `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
@@ -7032,7 +7057,7 @@ async function jobsHomeHtml() {
       ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
       ${involveHtml('job', o.key, o.region, { involved: o.involved, people: o.involvedPeople })}
       <span hidden>${(o.people || []).concat(o.assignee ? [o.assignee] : [], o.categories.flatMap((c) => [c.assignee, ...(c.people || [])])).filter(Boolean).map((id) => esc(data.people?.[id]?.name || '')).join(' ')}</span></div>`).join('');
-  const filtered = jobsFilter.customer || jobsFilter.assignee || jobsFilter.status || jobsFilter.team || jobsFilter.category;
+  const filtered = jobsFilter.customer || jobsFilter.assignee || jobsFilter.status || jobsFilter.team || jobsFilter.category || jobsFilter.country;
   const empty = filtered
     ? '<div class="card"><p style="margin:0">Nothing open matches these filters.</p></div>'
     : jobsScope === 'mine'
@@ -7046,6 +7071,7 @@ async function jobsHomeHtml() {
     <h2>Open jobs</h2>
     <div class="row jobs-tools"><span class="segment">${scopes.map(([k, l]) =>
       `<button class="seg${jobsScope === k ? ' on' : ''}" data-jobs-scope="${k}">${l}</button>`).join('')}</span>
+      ${regions.length > 1 ? select('country', 'Country', 'UK and South Africa', [['uk', 'UK'], ['sa', 'South Africa']].filter(([k]) => regions.includes(k))) : ''}
       ${select('customer', 'Customer', 'All customers', customers.map((c) => [c, c]))}
       ${teams.length > 1 ? select('team', 'Team', 'Every team', teams.map((x) => [x, x])) : ''}
       ${select('category', 'Category', 'Every category', kinds.map((k) => [k, k === 'legacy' ? 'Older orders\' items' : DISCIPLINE_NAMES[k] || k]))}

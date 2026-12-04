@@ -3594,3 +3594,4 @@ button.jt-bar { border: 0; padding: 0; cursor: pointer; font: inherit; font-size
 .jt-box-x { margin-left: auto; font-size: 1.2rem; line-height: 1; }
 .jt-box-dates { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
 .jt-box-dates label { margin: 0; font-size: .85rem; }
+.qt-country { margin: 0 0 .6rem; }

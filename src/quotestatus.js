@@ -591,7 +591,7 @@ export async function needingMonth(env, viewer) {
   const only = P.onlyCountry ? P.onlyCountry(viewer, 'quotes') : null;
   const quotes = results.filter((r) => !r.dup_of && !r.stale && !r.not_sent && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
     .sort((a, b) => (b.one_time || 0) - (a.one_time || 0))
-    .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
+    .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, region: countryOf(r), team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
   return { quotes, teams: all ? Object.keys(TEAMS) : mine };
 }
 
