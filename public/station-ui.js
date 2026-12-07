@@ -27,22 +27,21 @@ export function isStationDevice() {
 
 const printer = { running: false, busy: false, last: null, error: null, printed: 0, size: null };
 
-// One job: its labels as a PDF at the label size, printed from a hidden frame.
+// One job: its labels drawn as a page at the label size, printed from a hidden frame of the hub's own.
 async function printJob(job, size) {
-  const { labelsPdf } = await import('./label-pdf.js');
-  const url = URL.createObjectURL(labelsPdf(job.labels, size));
+  const { labelsHtml } = await import('./label-pdf.js');
   const frame = document.createElement('iframe');
   frame.className = 'station-print-frame';
   frame.title = 'Printing';
-  document.body.appendChild(frame);
   try {
-    await new Promise((resolve, reject) => { frame.onload = resolve; frame.onerror = reject; frame.src = url; setTimeout(resolve, 4000); });
-    await sleep(600);
+    await new Promise((resolve) => { frame.onload = resolve; frame.srcdoc = labelsHtml(job.labels, size); document.body.appendChild(frame); setTimeout(resolve, 4000); });
+    await frame.contentDocument?.fonts?.ready;
+    await sleep(300);
     frame.contentWindow.focus();
     frame.contentWindow.print();
-    await sleep(2500);
+    await sleep(1500);
   } finally {
-    setTimeout(() => { frame.remove(); URL.revokeObjectURL(url); }, 30_000);
+    setTimeout(() => frame.remove(), 30_000);
   }
 }
 

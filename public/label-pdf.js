@@ -55,11 +55,12 @@ const n = (v) => Number(v.toFixed(2));
 
 // Sizes in points: the title big enough to read from a step away, the code under the bars, a detail line at the foot.
 let T = 14; let TL = 15.5; let C = 11; let D = 9;
-function pageContent(label) {
+// One label laid out in points, from the bottom left: its text and its bars.
+function layout(label) {
   const padX = 3 * MM; const padY = 2.5 * MM;
   const inner = W - padX * 2;
-  const out = [];
-  const text = (s, font, size, x, y) => out.push(`BT /${font} ${size} Tf ${n(x)} ${n(y)} Td ${pdfStr(s)} Tj ET`);
+  const texts = [];
+  const text = (s, font, size, x, y, grey) => texts.push({ s, font, size, x, y, grey });
   // The title, at the top in bold, on up to two lines.
   const title = twoLines(label.title, T, true, inner);
   const first = H - padY - T * 0.75;
@@ -73,24 +74,56 @@ function pageContent(label) {
   const module = inner / width;
   const barTop = first - (title.length - 1) * TL - T * 0.3 - 4;
   const barBottom = Math.max(codeBase + C, barTop - 18 * MM);
-  out.push('0 g');
-  for (const [x, w] of bars) out.push(`${n(padX + x * module)} ${n(barBottom)} ${n(w * module)} ${n(barTop - barBottom)} re`);
-  out.push('f');
+  const rects = bars.map(([x, w]) => [padX + x * module, barBottom, w * module, barTop - barBottom]);
   const code = String(label.code);
   text(code, 'F3', C, (W - code.length * 0.6 * C) / 2, codeBase);
-  if (detail) { out.push('0.2 g'); text(fit(detail, D, false, inner), 'F1', D, padX, detailBase); }
+  if (detail) text(fit(detail, D, false, inner), 'F1', D, padX, detailBase, true);
+  return { texts, rects };
+}
+
+function pageContent(label) {
+  const { texts, rects } = layout(label);
+  const out = ['0 g'];
+  for (const [x, y, w, h] of rects) out.push(`${n(x)} ${n(y)} ${n(w)} ${n(h)} re`);
+  out.push('f');
+  for (const t of texts) out.push(`${t.grey ? '0.2 g ' : ''}BT /${t.font} ${t.size} Tf ${n(t.x)} ${n(t.y)} Td ${pdfStr(t.s)} Tj ET`);
   return out.join('\n');
 }
 
-// The labels as a PDF file, at a size given as across the roll × along it (mm).
-export function labelsPdf(labels, size = { across: 44, length: 97 }) {
+// Sets the label's size and the type in proportion to it; says whether the print is turned onto the page.
+function sizeUp(size) {
   const across = Number(size?.across) || 44; const along = Number(size?.length) || 97;
   W = Math.max(across, along) * MM; H = Math.min(across, along) * MM;
   // Type in proportion to the label's height; 40 mm tall is the size it was drawn for.
   const k = Math.max(0.55, Math.min(1.6, H / (40 * MM)));
   T = Math.round(14 * k * 10) / 10; TL = Math.round(15.5 * k * 10) / 10; C = Math.round(11 * k * 10) / 10; D = Math.round(9 * k * 10) / 10;
   // Narrower across the roll than along it: the page is the label as it feeds, and the print is turned onto it.
-  const turned = across < along;
+  return { across, along, turned: across < along };
+}
+
+const xml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const FONTS = { F1: 'font-family="Helvetica, Arial, sans-serif"', F2: 'font-family="Helvetica, Arial, sans-serif" font-weight="700"', F3: 'font-family="Courier New, Courier, monospace"' };
+
+// The labels as a web page to print, a page per label at the label's size: the same drawing as the PDF.
+export function labelsHtml(labels, size = { across: 44, length: 97 }) {
+  const { across, along, turned } = sizeUp(size);
+  const pageWmm = turned ? across : along; const pageHmm = turned ? along : across;
+  const pageW = turned ? H : W; const pageH = turned ? W : H;
+  const pages = labels.map((label) => {
+    const { texts, rects } = layout(label);
+    const body = [
+      `<path d="${rects.map(([x, y, w, h]) => `M${n(x)} ${n(H - y - h)}h${n(w)}v${n(h)}h${n(-w)}z`).join('')}" fill="#000"/>`,
+      ...texts.map((t) => `<text x="${n(t.x)}" y="${n(H - t.y)}" font-size="${t.size}" ${FONTS[t.font]} fill="${t.grey ? '#333' : '#000'}">${xml(t.s)}</text>`),
+    ].join('');
+    const g = turned ? `<g transform="translate(${n(H)} 0) rotate(90)">${body}</g>` : body;
+    return `<div class="pg"><svg xmlns="http://www.w3.org/2000/svg" width="${pageWmm}mm" height="${pageHmm}mm" viewBox="0 0 ${n(pageW)} ${n(pageH)}">${g}</svg></div>`;
+  });
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Labels</title><style>@page{size:${pageWmm}mm ${pageHmm}mm;margin:0}html,body{margin:0;padding:0}.pg{width:${pageWmm}mm;height:${pageHmm}mm;overflow:hidden;break-after:page;page-break-after:always}.pg:last-child{break-after:auto;page-break-after:auto}svg{display:block}</style></head><body>${pages.join('')}</body></html>`;
+}
+
+// The labels as a PDF file, at a size given as across the roll × along it (mm).
+export function labelsPdf(labels, size = { across: 44, length: 97 }) {
+  const { turned } = sizeUp(size);
   const pageW = turned ? H : W; const pageH = turned ? W : H;
   const objects = [];
   const add = (body) => { objects.push(body); return objects.length; };
