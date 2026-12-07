@@ -103,7 +103,7 @@ async function load() {
     if (t === 'dash') { [S.dash, S.time] = await Promise.all([get('dashboard'), get('time')]); }
     if (t === 'setup') {
       [S.settings, S.locations, S.panels] = await Promise.all([get('settings'), get('locations'), get('panels')]);
-      if (S.setupSub === 'items' || S.setupSub === 'panels' || S.setupSub === 'locations') S.items = await get('items');
+      if (S.setupSub === 'items' || S.setupSub === 'panels' || S.setupSub === 'locations' || S.setupSub === 'labels') S.items = await get('items');
       if (S.setupSub === 'deleted') S.deleted = await get('needs-deleted');
     }
   } catch (err) { S.error = err.message; }
@@ -717,7 +717,7 @@ function setupLocationsHtml() {
           : l.full ? `<span class="st-flag warn" title="${esc(l.full_by ? `Marked by ${l.full_by}` : '')}">Full</span> <button class="linklike" data-st-locfull="${l.id}" data-full="0">Has room</button>` : `<button class="linklike" data-st-locfull="${l.id}" data-full="1">Mark full</button>`}</td>
         <td>${S.me?.canManage && !l.items ? `<button class="linklike" data-st-locdel="${l.id}">Remove</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
     </tbody></table></div>
-    ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Labels for the ticked ones (PDF)</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
+    ${locs.length ? `<p class="row"><button class="btn secondary small" data-st-printpicked>Print the ticked labels</button><button class="linklike" data-st-pickall>Tick all</button></p>` : ''}`;
 }
 
 function setupPanelsHtml() {
@@ -739,9 +739,20 @@ function setupPanelsHtml() {
 
 function setupLabelsHtml() {
   const items = S.items?.items || [];
-  return `<section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Labels come as a PDF, a 90 × 40 mm page for each label with a Code 128 barcode, to print on the label printer at actual size (not fit to page) or send to whoever prints them. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations go in the same PDF.</p>
+  const size = S.settings?.labelSize || { across: 44, length: 97 };
+  const st = S.settings?.station || {};
+  const seen = st.at ? new Date(st.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+  return `<section class="card"><h3 style="margin-top:0">Label printer</h3>
+    <p>${st.online ? '<span class="good">The workshop station is on</span>: labels go straight to the workshop printer.' : `<span class="muted">The workshop station is off${seen ? ` (last on ${esc(seen)})` : ''}</span>: labels come as a PDF instead.`}</p>
+    <p class="muted small">The workshop station is the shared tablet sign-in opened on the workshop PC, which prints to the label printer as its default printer. Labels from anyone's phone, tablet or computer print there within a few seconds.</p>
+    ${S.me?.canManage ? `<form data-st-form="labelsize" class="st-grid"><label>Width across the roll (mm) <input name="across" type="number" min="15" max="120" step="0.5" value="${size.across}" required></label>
+      <label>Length (mm) <input name="length" type="number" min="15" max="300" step="0.5" value="${size.length}" required></label>
+      <div class="row" style="grid-column:1/-1;margin:0"><button class="btn secondary small" type="submit">Save the size</button><button class="btn secondary small" type="button" data-st-printtest>Print a test label</button></div></form>`
+      : `<p class="small">Labels are ${size.across} mm across × ${size.length} mm long.</p>`}
+  </section>
+  <section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Each label has a Code 128 barcode and reads along its length. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations print together. A PDF, when that's how they come, is a page for each label: print it at actual size (not fit to page).</p>
     ${items.length ? `<ul class="st-pickl">${items.map((i) => `<li><label class="st-check"><input type="checkbox" data-st-lpick="items" value="${i.id}" ${S.labelPick.items.includes(i.id) ? 'checked' : ''}> ${esc(i.name)} <span class="muted small">${esc(i.code || '')}</span></label></li>`).join('')}</ul>
-      <button class="btn secondary small" data-st-printpicked>Labels for the ticked ones (PDF)</button>` : '<p class="muted">No items yet.</p>'}</section>`;
+      <button class="btn secondary small" data-st-printpicked>Print the ticked labels</button>` : '<p class="muted">No items yet.</p>'}</section>`;
 }
 
 function setupDeletedHtml() {
@@ -904,6 +915,7 @@ async function onClick(e) {
   if ((b = t('[data-st-itemdel]'))) { if (!confirm('Remove this stock item?')) return; return act(b, async () => { await post('item-remove', { id: Number(b.dataset.stItemdel) }); S.editItem = null; await refresh(); }); }
   if ((b = t('[data-st-locdel]'))) return act(b, async () => { await post('location-remove', { id: Number(b.dataset.stLocdel) }); await refresh(); });
   if ((b = t('[data-st-pickall]'))) { S.labelPick.locations = (S.locations?.locations || []).map((l) => l.id); return redraw(); }
+  if ((b = t('[data-st-printtest]'))) return act(b, async () => { const r = await post('print-test', {}); H.toast(r.station?.online ? 'Test label sent to the workshop printer' : 'Test label queued: it prints when the workshop station is on'); if (r.station?.online) watchPrint(r.id, null); });
   if ((b = t('[data-st-printpicked]'))) return printLabels({ locations: S.labelPick.locations.join(','), items: S.labelPick.items.join(',') });
   if ((b = t('[data-st-panelnew]'))) { S.editPanel = { name: '', notes: '', items: [] }; return redraw(); }
   if ((b = t('[data-st-paneledit]'))) { const p = S.panels.panels.find((x) => x.id === Number(b.dataset.stPaneledit)); S.editPanel = { ...p, items: p.items.map((i) => ({ ...i })) }; return redraw(); }
@@ -966,6 +978,7 @@ async function onSubmit(e) {
   if (kind === 'count') return saveCount(btn);
   if (kind === 'trace') { S.traceQ = { ...fd, expiring: f.querySelector('[name=expiring]').checked ? '1' : '' }; return act(btn, async () => { S.trace = await get(`trace?${new URLSearchParams(Object.entries(S.traceQ).filter(([, v]) => v))}`); redraw(); }); }
   if (kind === 'recall') return act(btn, async () => { S.recall = await get(`recall?${new URLSearchParams(Object.entries(fd).filter(([, v]) => v))}`); redraw(); });
+  if (kind === 'labelsize') return act(btn, async () => { S.settings = await post('settings', { labelSize: { across: Number(fd.across), length: Number(fd.length) } }); H.toast(`Labels set to ${S.settings.labelSize.across} × ${S.settings.labelSize.length} mm`); redraw(); });
   if (kind === 'rack') return act(btn, async () => { const r = await post('location', { rack: Number(fd.rack), shelves: Number(fd.shelves), place: fd.place }); H.toast(`Added ${r.codes.join(', ')}`); await refresh(); });
   if (kind === 'bins') return act(btn, async () => { const r = await post('location', { bins: Number(fd.bins), place: fd.place }); H.toast(`Added ${r.codes[0]} to ${r.codes[r.codes.length - 1]}`); await refresh(); });
   if (kind === 'locrange') return act(btn, async () => {
@@ -1323,13 +1336,41 @@ function beep(good) {
 // ---------- labels ----------
 
 // The labels as a PDF, a 90 × 40 mm page each, to open and print on the label printer (at actual size) or send on.
-async function printLabels(sel) {
-  const p = new URLSearchParams(Object.entries(sel).filter(([, v]) => v));
-  const { labels } = await get(`labels?${p}`);
+// Labels to the workshop printer, through the workshop station, when it's on; otherwise as a PDF.
+async function printLabels(sel, { pdf = false } = {}) {
+  const clean = Object.fromEntries(Object.entries(sel).filter(([, v]) => v));
+  if (!pdf) {
+    try {
+      const r = await post('print', clean);
+      if (r.queued) { H.toast(`Sent ${r.count} label${r.count === 1 ? '' : 's'} to the workshop printer`); watchPrint(r.id, clean); return; }
+      if (r.labels) return savePdf(r.labels, r.size, clean, true);
+    } catch (err) { if (err.status !== 404) return H.toast(err.message); }
+  }
+  const { labels, size } = await get(`labels?${new URLSearchParams(clean)}`);
   if (!labels.length) return H.toast('Tick what to print first.');
+  return savePdf(labels, size, clean, false);
+}
+async function savePdf(labels, size, sel, stationOff) {
   const { labelsPdf } = await import('./label-pdf.js');
   const kinds = [sel.locations && 'locations', sel.items && 'items', sel.units && 'stock'].filter(Boolean).join(' and ');
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-  await H.saveFile(labelsPdf(labels), `Stock labels${kinds ? ` (${kinds})` : ''} ${stamp}.pdf`);
+  if (stationOff) H.toast('The workshop station isn\'t on, so here they are as a PDF.');
+  await H.saveFile(labelsPdf(labels, size), `Stock labels${kinds ? ` (${kinds})` : ''} ${stamp}.pdf`);
+}
+// Whether it's printed: a word when it has, or if it hasn't after a minute, with the PDF offered instead.
+function watchPrint(id, sel) {
+  const started = Date.now();
+  const tick = async () => {
+    let j = null;
+    try { j = await get(`print-job?id=${id}`); } catch { /* try again */ }
+    if (j?.status === 'printed') return H.toast(`Printed ${j.count} label${j.count === 1 ? '' : 's'}`);
+    if (j?.status === 'failed') return H.toast(`The workshop printer didn't print them: ${j.error || 'no reason given'}`);
+    if (Date.now() - started > 60_000) {
+      if (sel && confirm(`The labels haven't printed yet${j?.station?.online ? '' : ': the workshop station looks to be off'}. They'll print when it's back. Download them as a PDF as well?`)) printLabels(sel, { pdf: true });
+      return;
+    }
+    setTimeout(tick, 3000);
+  };
+  setTimeout(tick, 2500);
 }
 

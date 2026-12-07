@@ -1935,12 +1935,15 @@ export async function timeHide(env, viewer, { orderKey, date }) {
 // ---------- settings ----------
 
 export async function settings(env, viewer) {
-  return { jiraMoves: (await getState(env, 'stock_jira_moves')) === 'on', lastSync: await getState(env, 'stock_sync_at'), canManage: canManage(viewer), canLead: canLead(viewer), xero: false };
+  const St = await import('./station.js');
+  return { jiraMoves: (await getState(env, 'stock_jira_moves')) === 'on', lastSync: await getState(env, 'stock_sync_at'), canManage: canManage(viewer), canLead: canLead(viewer), xero: false,
+    labelSize: await St.labelSize(env), station: await St.stationSeen(env) };
 }
 
 export async function setSettings(env, viewer, input) {
   needManage(viewer);
   if (input.jiraMoves !== undefined) await setState(env, 'stock_jira_moves', input.jiraMoves ? 'on' : 'off');
+  if (input.labelSize) await (await import('./station.js')).setLabelSize(env, input.labelSize);
   return settings(env, viewer);
 }
 
@@ -1972,7 +1975,7 @@ export async function labels(env, viewer, { units = [], locations = [], items = 
     list.push({ code: l.code, title: locTitle(l), lines: lines.filter(Boolean) });
   }
   for (const id of ids(items)) { const i = it.get(id); if (i) list.push({ code: i.code, title: i.name, lines: [i.mode === 'bin' ? 'Bin item' : null, i.supplier_part].filter(Boolean) }); }
-  return { labels: list };
+  return { labels: list, size: await (await import("./station.js")).labelSize(env) };
 }
 
 // ---------- importing items from Quoter ----------

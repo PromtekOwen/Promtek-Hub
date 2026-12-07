@@ -138,6 +138,8 @@ export default {
           return withCookie({ ok: true, name: r.name }, r.cookie);
         }
         if (p === '/api/tablet/lock' && request.method === 'POST') { await Tablet.lock(env, request); return withCookie({ ok: true }, Tablet.clearCookie()); }
+        // The same account on the workshop PC: the stock board and the label printer's queue, with nobody signed in.
+        if (p.startsWith('/api/station/') && request.headers.get('x-hub-station') === '1') return json(await (await import('./station.js')).route(env, request, url));
         const session = await Tablet.sessionOf(env, request);
         real = session ? await tabletViewer(env, session.accountId) : null;
         if (!real) {
@@ -1279,6 +1281,7 @@ async function route(request, env, url, user) {
         settings: () => S.settings(env, user),
         'needs-deleted': () => S.needsDeleted(env, user),
         labels: () => S.labels(env, user, { units: q('units'), locations: q('locations'), items: q('items') }),
+        'print-job': async () => (await import('./station.js')).jobStatus(env, user, q('id')),
       };
       if (get[sub]) return json(S.forViewer(user, await get[sub]()));
     }
@@ -1290,7 +1293,7 @@ async function route(request, env, url, user) {
         priority: S.setPriority, 'take-from': S.takeFrom, reassign: S.reassign, hold: S.hold, 'order-status': S.setOrderStatus,
         pick: S.pick, return: S.giveBack, quarantine: S.quarantine, 'quarantine-release': S.releaseQuarantine, relocate: S.relocate,
         complete: S.complete, reopen: S.reopen, plan: S.planSave, 'plan-remove': S.planRemove, 'check-start': S.checkStart, 'check-count': S.checkCount,
-        'check-finish': S.checkFinish, 'import-quoter': S.importQuoter, 'import-quoter-list': S.importQuoterList, 'location-full': S.locationFull, 'locations-place': S.locationsPlace, 'bin-for': S.binFor, 'to-quoter': (e, u, b) => { if (!S.canManage(u)) throw Object.assign(new Error('A team lead, management or a developer does that.'), { status: 403 }); return S.toQuoter(e, b.id); }, 'need-restore': S.needRestore, 'check-apply': S.checkApply, 'time-hide': S.timeHide, settings: S.setSettings, recheck: S.recheckOrders,
+        'check-finish': S.checkFinish, 'import-quoter': S.importQuoter, 'import-quoter-list': S.importQuoterList, 'location-full': S.locationFull, 'locations-place': S.locationsPlace, 'bin-for': S.binFor, 'to-quoter': (e, u, b) => { if (!S.canManage(u)) throw Object.assign(new Error('A team lead, management or a developer does that.'), { status: 403 }); return S.toQuoter(e, b.id); }, 'need-restore': S.needRestore, print: async (e, u, b) => (await import('./station.js')).sendLabels(e, u, b), 'print-test': async (e, u) => { if (!S.canManage(u)) throw Object.assign(new Error('A team lead, management or a developer does that.'), { status: 403 }); return (await import('./station.js')).testLabel(e, u); }, 'check-apply': S.checkApply, 'time-hide': S.timeHide, settings: S.setSettings, recheck: S.recheckOrders,
       };
       if (post[sub]) {
         const body = await request.json().catch(() => ({}));

@@ -3595,3 +3595,28 @@ button.jt-bar { border: 0; padding: 0; cursor: pointer; font: inherit; font-size
 .jt-box-dates { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
 .jt-box-dates label { margin: 0; font-size: .85rem; }
 .qt-country { margin: 0 0 .6rem; }
+
+/* The workshop station: the stock board on the workshop PC */
+.station-print-frame { position: fixed; right: 0; bottom: 0; width: 2px; height: 2px; border: 0; opacity: 0; pointer-events: none; }
+body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
+.station { display: grid; gap: 1rem; }
+.station-top { display: flex; gap: .75rem; align-items: stretch; flex-wrap: wrap; }
+.station-scan { flex: 1 1 28rem; display: flex; gap: .5rem; margin: 0; }
+.station-scan input { flex: 1; font-size: 1.15rem; padding: .7rem .9rem; }
+.station-printer { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; padding: .7rem 1rem; border-radius: 14px; background: color-mix(in srgb, var(--good, #1F9D6A) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--good, #1F9D6A) 30%, transparent); }
+.station-printer.bad { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+.station-printer button { margin-left: auto; }
+.station-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: 1rem; }
+.station-panel { margin: 0; }
+.station-panel.wide { grid-column: 1 / -1; }
+.station-panel h2 { margin: 0 0 .5rem; font-size: 1.15rem; display: flex; align-items: center; gap: .5rem; }
+.station-panel.good h2 { color: var(--good, #1F9D6A); }
+.station-panel.warn h2 { color: #B7791F; }
+.station-count { font-size: .85rem; font-weight: 700; padding: .1rem .55rem; border-radius: 999px; background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+.station-panel ul, .station-found ul { list-style: none; margin: 0; padding: 0; }
+.station-panel li, .station-found li { padding: .35rem 0; border-bottom: 1px solid var(--line); font-size: 1rem; }
+.station-panel li:last-child, .station-found li:last-child { border-bottom: 0; }
+.station-qty { float: right; font-weight: 700; }
+.station-found { margin: 0; border: 2px solid var(--blue); }
+.station-found h2 { margin: 0 0 .4rem; }
+.station-foot { text-align: center; margin: 0; }

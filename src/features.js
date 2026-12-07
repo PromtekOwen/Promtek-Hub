@@ -202,6 +202,9 @@ export const FEATURES = [
   f('quotes', 'quotecategories', 'Categories can be added to or taken off a quote after it\'s made', '2026-11-28'),
   f('quotes', 'settingslists', 'The checklists, item options and supplier websites in quote settings are lists with Edit and Delete on each entry', '2026-11-28'),
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),
+  f('stock', 'workshopstation', 'The workshop PC, signed in as the tablet account, is a Workshop station: a board of what\'s due, ready to pick, running low and moved today, with a scan box for any code', '2026-11-28'),
+  f('stock', 'printqueue', 'Labels print on the workshop label printer from any phone, tablet or computer while the workshop station is on, and come as a PDF when it isn\'t', '2026-11-28'),
+  f('stock', 'labelsize', 'The label size is set in Stock settings, 44 × 97 mm to start with for the WAGO printer\'s labels, with a test label button', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 
   // Capacity

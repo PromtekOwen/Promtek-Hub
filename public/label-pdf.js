@@ -1,9 +1,11 @@
-// Stock labels as a PDF: one 90 × 40 mm page a label, with its Code 128 barcode drawn as bars, so it prints
+// Stock labels as a PDF: one page a label, at the labels' size (the workshop's WAGO printer: 44 mm across
+// the roll, 97 mm long, so the label reads along its length and the page is turned to feed narrow side first), with its Code 128 barcode drawn as bars, so it prints
 // at the right size on a label printer from any PDF reader, or can be sent to someone else to print.
 
 const MM = 72 / 25.4;
-const W = 90 * MM;
-const H = 40 * MM;
+// The label's own shape, read along its longer side.
+let W = 97 * MM;
+let H = 44 * MM;
 
 // Code 128 (set B) bar widths for each symbol, then the stop pattern.
 const C128 = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
@@ -52,7 +54,7 @@ function twoLines(text, size, bold, max) {
 const n = (v) => Number(v.toFixed(2));
 
 // Sizes in points: the title big enough to read from a step away, the code under the bars, a detail line at the foot.
-const T = 14; const TL = 15.5; const C = 11; const D = 9;
+let T = 14; let TL = 15.5; let C = 11; let D = 9;
 function pageContent(label) {
   const padX = 3 * MM; const padY = 2.5 * MM;
   const inner = W - padX * 2;
@@ -80,8 +82,16 @@ function pageContent(label) {
   return out.join('\n');
 }
 
-// The labels as a PDF file.
-export function labelsPdf(labels) {
+// The labels as a PDF file, at a size given as across the roll × along it (mm).
+export function labelsPdf(labels, size = { across: 44, length: 97 }) {
+  const across = Number(size?.across) || 44; const along = Number(size?.length) || 97;
+  W = Math.max(across, along) * MM; H = Math.min(across, along) * MM;
+  // Type in proportion to the label's height; 40 mm tall is the size it was drawn for.
+  const k = Math.max(0.55, Math.min(1.6, H / (40 * MM)));
+  T = Math.round(14 * k * 10) / 10; TL = Math.round(15.5 * k * 10) / 10; C = Math.round(11 * k * 10) / 10; D = Math.round(9 * k * 10) / 10;
+  // Narrower across the roll than along it: the page is the label as it feeds, and the print is turned onto it.
+  const turned = across < along;
+  const pageW = turned ? H : W; const pageH = turned ? W : H;
   const objects = [];
   const add = (body) => { objects.push(body); return objects.length; };
   const catalog = add(null);
@@ -91,9 +101,9 @@ export function labelsPdf(labels) {
     add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>')];
   const kids = [];
   for (const l of labels) {
-    const content = pageContent(l);
+    const content = turned ? `q 0 -1 1 0 0 ${n(pageH)} cm\n${pageContent(l)}\nQ` : pageContent(l);
     const contentId = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-    kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${n(W)} ${n(H)}] /Resources << /Font << /F1 ${fonts[0]} 0 R /F2 ${fonts[1]} 0 R /F3 ${fonts[2]} 0 R >> >> /Contents ${contentId} 0 R >>`));
+    kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${n(pageW)} ${n(pageH)}] /Resources << /Font << /F1 ${fonts[0]} 0 R /F2 ${fonts[1]} 0 R /F3 ${fonts[2]} 0 R >> >> /Contents ${contentId} 0 R >>`));
   }
   objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R /ViewerPreferences << /PrintScaling /None >> >>`;
   objects[pagesId - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;

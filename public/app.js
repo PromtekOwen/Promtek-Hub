@@ -3,6 +3,7 @@ import { TOURS } from './tours.js';
 import { suggestionsFor, closeDropdown } from './dropdown.js';
 import { listEditorHtml, listEditorClick } from './line-list.js';
 import { timelineHtml, scrollToToday, schedule as jtSchedule, barBoxHtml } from './jobs-timeline.js';
+import { isStationDevice, mountStation, startPrinting } from './station-ui.js';
 
 // A link from a Jira ticket, /estimate/MES-123, opens that ticket's estimate. The
 // page itself is served for any address, so the link is turned into the page's own here.
@@ -158,9 +159,11 @@ async function serverApi(path, options = {}) {
   }
   const data = await res.json().catch(() => ({}));
   // On the shared tablet, someone's time ran out: back to choosing who's using it.
-  if (data.tabletLocked && !tabletPicking) {
+  if (data.tabletLocked && !tabletPicking && !stationShowing) {
     // Someone mid-way through something: asked for their PIN again, with everything left as it was.
     if (me?.tablet && !me.tablet.locked) { tabletResume(); throw new Error('Enter your PIN to carry on, then try that again.'); }
+    // The same sign-in on the workshop PC: the stock board, until someone chooses to use the hub.
+    if (STATION_DEVICE) { stationShow(); throw new Error(data.error); }
     tabletPicker(); throw new Error(data.error);
   }
   if (!res.ok) { const err = new Error(data.error || `Something went wrong (${res.status}).`); err.data = data; err.status = res.status; throw err; }
@@ -194,7 +197,14 @@ function jiraConnectPrompt() {
 }
 
 // ---------- the shared tablet ----------
-// Signed in as the tablet's own account; whoever is using it taps their name and PIN.
+// Signed in as the tablet's own account; whoever is using it taps their name and PIN. On a computer
+// (the workshop PC) the same sign-in is the workshop station: the stock board and the label printer.
+const STATION_DEVICE = isStationDevice();
+let stationShowing = false;
+function stationShow() {
+  stationShowing = true;
+  mountStation(view, band, { onUseHub: () => { stationShowing = false; tabletPicker(); } });
+}
 let tabletPicking = false;
 let tabletPick = null;      // { people, chosen, pin, error, busy }
 let tabletIdle = null;
@@ -229,7 +239,7 @@ function tabletDraw() {
   band.innerHTML = `<h1>${t.chosen ? `Hello, ${esc(t.chosen.name.split(' ')[0])}` : 'Who\'s using the tablet?'}</h1><p class="sub">${t.chosen ? 'Enter your PIN' : 'Tap your name'}</p>`;
   const face = (p) => (p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : `<span>${esc(p.name.split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase())}</span>`);
   if (!t.chosen) {
-    view.innerHTML = `<div class="tablet-people">${t.people.map((p) => `<button class="tablet-person${p.hasPin ? '' : ' no-pin'}" data-tablet-person="${esc(p.id)}"><span class="tablet-face">${face(p)}</span><b>${esc(p.name)}</b>${p.hasPin ? '' : '<small>No PIN yet</small>'}</button>`).join('')
+    view.innerHTML = `${STATION_DEVICE ? '<p style="text-align:center"><button class="btn secondary" data-tablet-board="1">Back to the workshop board</button></p>' : ''}<div class="tablet-people">${t.people.map((p) => `<button class="tablet-person${p.hasPin ? '' : ' no-pin'}" data-tablet-person="${esc(p.id)}"><span class="tablet-face">${face(p)}</span><b>${esc(p.name)}</b>${p.hasPin ? '' : '<small>No PIN yet</small>'}</button>`).join('')
       || '<p class="muted">Nobody is in the list yet.</p>'}</div>
       ${t.error ? `<p class="bad" style="text-align:center">${esc(t.error)}</p>` : ''}`;
     return;
@@ -278,6 +288,7 @@ view.addEventListener('click', (event) => {
   const t = tabletPick;
   // Full screen on the first tap, where the browser allows it.
   if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  if (event.target.closest('[data-tablet-board]')) { location.hash = '#/'; location.reload(); return; }
   const person = event.target.closest('[data-tablet-person]');
   if (person) { t.chosen = t.people.find((p) => p.id === person.dataset.tabletPerson); t.pin = ''; t.error = ''; return tabletDraw(); }
   if (t.chosen && !t.chosen.hasPin && !event.target.closest('[data-tablet-back]')) return;
@@ -306,6 +317,8 @@ let tabletResuming = null;   // { pin, error, busy, dlg }
 let tabletPingAt = 0;
 function tabletInUse() {
   document.body.classList.add('tablet-mode');
+  // On the workshop PC, labels keep printing while someone uses the hub there.
+  if (STATION_DEVICE) startPrinting();
   const bar = document.querySelector('.appbar');
   if (bar && !bar.querySelector('[data-tablet-switch]')) {
     const b = document.createElement('button');
@@ -20024,7 +20037,7 @@ async function start() {
     me = await api('/api/me');
     if (me.tablet?.locked) return tabletPicker();
   } catch (err) {
-    if (tabletPicking) return;
+    if (tabletPicking || stationShowing) return;
     band.innerHTML = '<h1>Promtek Hub</h1>';
     view.innerHTML = `<div class="card notice error"><p><strong>Couldn't load the hub.</strong></p><p>${esc(err.message)}</p></div>`;
     return;
