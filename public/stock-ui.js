@@ -14,7 +14,7 @@ const S = {
   trace: null, traceQ: {}, unit: null, recall: null,
   dash: null, time: null,
   setupSub: 'items', locations: null, panels: null, editItem: null, editPanel: null, settings: null, labelPick: { units: [], locations: [], items: [] },
-  binAsk: null, busy: false,
+  binAsk: null, busy: false, waiting: null, out: null,
 };
 const QUEUE_KEY = 'hub.stock.queue';
 
@@ -46,7 +46,10 @@ function labelTables() {
     }
   }
 }
-const here = () => location.hash.startsWith('#/stock');
+// On the workshop station the tile is shown on its own, whatever the address says.
+let standaloneOn = false;
+export function standalone(on) { standaloneOn = Boolean(on); if (on) { S.me = null; S.tab = 'intake'; S.intakeStep = null; S.out = null; S.outDone = null; S.lastIntake = null; } }
+const here = () => standaloneOn || location.hash.startsWith('#/stock');
 const esc = (s) => H.esc(s);
 const get = (path) => H.api(`/api/stock/${path}`);
 const post = (path, body) => H.api(`/api/stock/${path}`, { method: 'POST', body: JSON.stringify(body || {}) });
@@ -60,7 +63,7 @@ const stateTag = (s) => `<span class="st-state ${s}" title="${STATE[s]?.[1] || '
 const prio = (p) => `<span class="st-prio ${String(p || '').toLowerCase()}">${esc(p)}</span>`;
 const ACTIONS = { receive: 'Taken in', reserve: 'Held for a job', pick: 'Picked', 'bin-take': 'Taken from bin', 'bin-return': 'Returned to bin', return: 'Brought back', consume: 'Used (Hardware complete)',
   release: 'Released', reassign: 'Moved to another job', quarantine: 'Quarantined', 'write-off': 'Written off', issue: 'Problem reported', relocate: 'Moved', 'count-adjust': 'Count adjusted',
-  'return-override': 'Brought back after Hardware complete', ordered: 'Ordered', priority: 'Priority', complete: 'Hardware complete', reopen: 'Reopened', 'order-status': 'Work order status' };
+  'return-override': 'Brought back after Hardware complete', putaway: 'Put away', internal: 'Taken for our own use', ordered: 'Ordered', priority: 'Priority', complete: 'Hardware complete', reopen: 'Reopened', 'order-status': 'Work order status' };
 const STATUS = { available: 'Free', reserved: 'Held', picked: 'Picked', consumed: 'Used', quarantine: 'Quarantine', gone: 'Gone' };
 
 const TABS = [['orders', 'Work orders'], ['intake', 'Intake'], ['stock', 'Stock'], ['checks', 'Checks'], ['trace', 'Trace'], ['dash', 'Dashboard']];
@@ -92,7 +95,7 @@ async function load() {
       if (S.orderId) S.order = await get(`order?id=${S.orderId}`);
       else S.orders = await get(`orders?status=${S.orderFilter}`);
     }
-    if (t === 'intake') S.expected = await get('expected');
+    if (t === 'intake') [S.expected, S.waiting] = await Promise.all([get('expected'), get('waiting')]);
     if (t === 'stock') {
       if (S.stockSub === 'items') { S.items = await get(`items?q=${encodeURIComponent(S.itemQuery)}`); if (S.item) S.item = await itemDetail(S.item.id); }
       if (S.stockSub === 'buy') S.buy = await get('buy');
@@ -119,6 +122,7 @@ function html() {
     ${q.length ? `<div class="card notice st-queue"><p style="margin:0"><strong>${q.length} scan${q.length === 1 ? '' : 's'} waiting to send.</strong> They go as soon as there's signal. <button class="linklike" data-st-flush>Send now</button></p></div>` : ''}
     ${err}
     ${({ orders: ordersHtml, intake: intakeHtml, stock: stockHtml, checks: checksHtml, trace: traceHtml, dash: dashHtml, setup: setupHtml })[S.tab]()}
+    <button class="log-fab st-scan-fab" type="button" data-st-scanout aria-label="Scan stock out">${CAM_ICON}<span>Scan out</span></button>
   </div>`;
 }
 
@@ -273,8 +277,10 @@ function intakeHtml() {
     body = `${S.lastIntake ? lastIntakeHtml() : ''}
       <section class="card"><h3>Scan what's arrived</h3>${scanBox('intake', 'Scan the barcode on the item or its box')}
         <p class="muted small">No barcode? <button class="linklike" data-st-manual>Enter the item by hand</button></p></section>
+      ${waitingHtml()}
       <section class="card"><h3>Expected ${dueNow.length ? 'now' : 'deliveries'}</h3>${expectedTable(dueNow.length ? dueNow : exp, true)}</section>`;
   } else if (st.kind === 'manual') body = manualHtml(st);
+  else if (st.kind === 'put') body = putHtml(st);
   else if (st.kind === 'item') body = receiveHtml(st);
   else if (st.kind === 'issue') body = issueHtml(st);
   else if (st.kind === 'unit' || st.kind === 'location') body = scannedHtml(st);
@@ -292,6 +298,7 @@ function expectedTable(list, receive = false) {
 
 function lastIntakeHtml() {
   const r = S.lastIntake;
+  if (r.put) return `<section class="card st-done"><p style="margin:0"><strong>${qty(r.qty)} ${esc(r.item.unit || '')} of ${esc(r.item.name)}</strong> put away in <strong>${esc(r.location)}</strong>.</p><p style="margin:.5rem 0 0"><button class="linklike" data-st-dismiss>Done</button></p></section>`;
   return `<section class="card st-done"><p style="margin:0"><strong>${qty(r.units.reduce((s, u) => s + u.qty, 0))} ${esc(r.item.unit)} of ${esc(r.item.name)}</strong> into ${esc(r.location)}${r.lot ? `, batch <strong>${esc(r.lot)}</strong>` : ''}${r.poRef ? ` from ${esc(r.poRef)}` : ''}.
     ${[...new Set(r.units.filter((u) => u.orderKey).map((u) => u.orderKey))].map((k) => `Held for ${esc(k)}.`).join(' ')}</p>
     <p style="margin:.5rem 0 0"><button class="btn secondary small" data-st-printunits="${r.units.map((u) => u.id).join(',')}">Print ${r.units.length === 1 ? 'its label' : `${r.units.length} labels`}</button>
@@ -310,16 +317,16 @@ const itemFields = (i = {}, { compact = false } = {}) => `
     <label>Supplier part no. <input name="supplier_part" value="${esc(i.supplier_part || '')}"></label>
     <label>Manufacturer <input name="manufacturer" value="${esc(i.manufacturer || '')}"></label>
     <label>Manufacturer part no. <input name="mpn" value="${esc(i.mpn || '')}"></label>
-    ${S.me?.canManage ? `<label>Unit cost (£) <input name="unit_cost" type="number" min="0" step="0.01" value="${i.unit_cost ?? ''}"></label>` : ''}
-    <label>Days to arrive <input name="lead_days" type="number" min="0" value="${i.lead_days ?? ''}"></label>
-    <label>Shelf life (days) <input name="shelf_life_days" type="number" min="0" value="${i.shelf_life_days ?? ''}" placeholder="Leave blank if it doesn't expire"></label>
-    <label>Keep at least <input name="min_qty" type="number" min="0" step="any" value="${i.min_qty ?? ''}"></label>
-    <label>Usually order <input name="reorder_qty" type="number" min="0" step="any" value="${i.reorder_qty ?? ''}"></label>
-    <label class="st-check"><input type="checkbox" name="two_bin" ${i.two_bin ? 'checked' : ''}> Two-bin: reorder when the first bin empties</label>
-    ${S.me?.canManage ? `<label class="st-check"><input type="checkbox" name="sellable" ${i.sellable ? 'checked' : ''}> Sellable: in Quoter's item list (never for bin items)</label>
-    <label>Selling price in Quoter (£) <input name="sell_price" type="number" min="0" step="0.01" value="${i.sell_price ?? ''}" placeholder="Optional"></label>` : ''}
+    <label class="st-check"><input type="checkbox" name="two_bin" ${i.two_bin ? 'checked' : ''}> Two-bin: kept in two bins, each labelled with the item's barcode${i.id ? '' : ' (two labels print when it\'s added)'}</label>
+    ${!compact && S.me?.canManage ? `<label>Unit cost (£) <input name="unit_cost" type="number" min="0" step="0.01" value="${i.unit_cost ?? ''}"></label>
+    <label class="st-check"><input type="checkbox" name="sellable" ${i.sellable ? 'checked' : ''}> Sellable: in Quoter's item list (never for bin items)</label>
+    <label>Selling price in Quoter (£) <input name="sell_price" type="number" min="0" step="0.01" value="${i.sell_price ?? ''}" placeholder="Optional"></label>
+    <label>Days to arrive <input name="lead_days" type="number" min="0" value="${i.lead_days ?? ''}" placeholder="${i.learnedLead != null ? `Worked out: ${i.learnedLead}` : 'Worked out from deliveries'}"></label>
+    <label>Keep at least <input name="min_qty" type="number" min="0" step="any" value="${i.min_qty ?? ''}" placeholder="Worked out from use"></label>
+    <label>Usually order <input name="reorder_qty" type="number" min="0" step="any" value="${i.reorder_qty ?? ''}" placeholder="Worked out from use"></label>` : ''}
   </div>
-  ${S.me?.canManage && i.sellable ? `<p class="muted small">${i.quoter_id ? 'In Quoter\'s item list: changing the cost or selling price here changes it there.' : 'Not in Quoter yet: it goes in when saved.'}${i.quoter_error ? ` <span class="bad">Last time: ${esc(i.quoter_error)}</span> <button type="button" class="linklike" data-st-toquoter="${i.id}">Try again</button>` : ''}</p>` : ''}
+  ${!compact && S.me?.canManage ? `<p class="muted small">Leave days to arrive, keep at least and usually order blank to have them worked out: days to arrive from how long its deliveries have taken, and when to reorder from how fast it's used.${i.learnedLead != null ? ` Its deliveries have taken about ${i.learnedLead} days.` : ''}</p>` : ''}
+  ${!compact && S.me?.canManage && i.sellable ? `<p class="muted small">${i.quoter_id ? 'In Quoter\'s item list: changing the cost or selling price here changes it there.' : 'Not in Quoter yet: it goes in when saved.'}${i.quoter_error ? ` <span class="bad">Last time: ${esc(i.quoter_error)}</span> <button type="button" class="linklike" data-st-toquoter="${i.id}">Try again</button>` : ''}</p>` : ''}
   <label>Description <input name="description" value="${esc(i.description || '')}"></label>
   ${compact ? '' : `<label>Barcodes and other codes <input name="aliases" value="${esc((i.aliases || []).join(', '))}" placeholder="Separate with commas"></label>`}`;
 
@@ -392,7 +399,9 @@ function receiveHtml(st) {
           <p class="row small"><strong>${each.length}</strong>&nbsp;scanned${chosen ? ` of ${qty(chosen.qty - chosen.received_qty - (chosen.issue_qty || 0))} due` : ''} <button type="button" class="linklike" data-st-eachadd>Add one with no barcode</button></p>
         </div>`
         : `<label>Quantity <input name="qty" type="number" min="0" step="any" required inputmode="decimal" value="${st.qty ?? L.qty ?? ''}"> <span class="muted small">${esc(i.unit)}</span></label>`}
-      <h4>Where it goes</h4>
+      ${labelFirstUi(i) ? `<p class="st-next"><strong>Next:</strong> its label${(st.each || []).length > 1 || i.mode === 'serial' ? 's' : ''} print${(st.each || []).length > 1 ? '' : 's'} on the workshop printer. Stick ${i.mode === 'serial' ? 'each on its own one' : 'it on'}, then scan a label to say where it's going.</p>
+      <div class="row"><button class="btn" type="submit">Take it in and print the label${i.mode === 'serial' ? 's' : ''}</button><button class="btn secondary" type="button" data-st-issue="${st.expectedId || ''}" data-item="${i.id}">Problem with it</button></div>
+    </form>` : `<h4>Where it goes</h4>
       ${sugg.length ? `<div class="st-putaway">${sugg.map((s, k) => `<button type="button" class="st-chip${st.location === s.code || (!st.location && k === 0) ? ' on' : ''}" data-st-loc="${esc(s.code)}"><strong>${esc(s.code)}</strong><span>${esc(s.why)}</span></button>`).join('')}</div>` : '<p class="muted small">No locations yet. They\'re added in the Stock settings.</p>'}
       <label for="st-recv-loc">Scan the location</label>
       <div class="st-scan"><input name="location" id="st-recv-loc" value="${esc(st.location || sugg[0]?.code || '')}" autocomplete="off" autocapitalize="characters">
@@ -400,7 +409,178 @@ function receiveHtml(st) {
       <label class="st-check"><input type="checkbox" name="makeUsual" ${i.usual_location ? '' : 'checked'}> Make this where it usually goes</label>
       <label class="st-check"><input type="checkbox" name="shelfFull"> The shelf is full now</label>
       <div class="row"><button class="btn" type="submit">Confirm</button><button class="btn secondary" type="button" data-st-issue="${st.expectedId || ''}" data-item="${i.id}">Problem with it</button></div>
+    </form>`}`;
+}
+
+// Bin items and two-bin items go straight to their place; everything else is labelled first, then put away.
+const labelFirstUi = (i) => i.mode !== 'bin' && !i.two_bin;
+
+// Labelled, not on a shelf yet.
+function waitingHtml() {
+  const list = S.waiting?.waiting || [];
+  if (!list.length) return '';
+  return `<section class="card"><h3>Waiting to be put away <span class="muted">(${list.length})</span></h3>
+    <p class="muted small">Taken in and labelled. Scan a label in the box above, or choose one here.</p>
+    <ul class="st-waiting">${list.map((g, k) => `<li><span><strong>${esc(g.item)}</strong> <span class="muted small">${qty(g.units.reduce((t, u) => t + u.qty, 0))} ${esc(g.unit || '')} · ${g.units.length} label${g.units.length === 1 ? '' : 's'} · in ${when(g.receivedAt)}${g.receivedBy ? ` by ${esc(g.receivedBy)}` : ''}</span></span>
+      <span class="st-actions"><button class="btn secondary small" data-st-putgroup="${k}">Put away</button> <button class="linklike" data-st-printunits="${g.units.map((u) => u.id).join(',')}">Print labels</button></span></li>`).join('')}</ul></section>`;
+}
+
+// Putting labelled stock away: scan a label, then where it's going.
+function putHtml(st) {
+  const ids = st.units.map((u) => u.id).join(',');
+  if (st.stage !== 'where') {
+    return `<button class="linklike" data-st-cancel>‹ Back</button>
+      <section class="card"><h3>${esc(st.item.name)}</h3>
+        <p class="st-next">${st.justIn ? `<strong>${st.units.length === 1 ? 'Its label is' : `${st.units.length} labels are`} printing.</strong> ` : ''}Stick ${st.units.length === 1 ? 'the label on it' : 'each label on its own one'}, then scan a label.</p>
+        ${scanBox('put', 'Scan the label you\'ve just stuck on', 'autofocus')}
+        <p class="muted small">Labels: ${st.units.map((u) => `<strong>${esc(u.code)}</strong>${u.serial ? ` (SN ${esc(u.serial)})` : ''}`).join(', ')}</p>
+        <p class="row small"><button class="linklike" data-st-printunits="${ids}">Print again</button> <button class="linklike" data-st-printpdf="${ids}">Download as a PDF</button> <button class="linklike" data-st-cancel>Put away later</button></p>
+      </section>`;
+  }
+  const sugg = st.putaway?.suggestions || [];
+  const more = st.others?.length || 0;
+  return `<button class="linklike" data-st-putback>‹ Back</button>
+    <form class="card" data-st-form="putin"><h3>${esc(st.item.name)}</h3>
+      <p class="muted">Label <strong>${esc(st.unit.code)}</strong>${st.unit.serial ? ` · SN ${esc(st.unit.serial)}` : ''} · ${qty(st.unit.qty)} ${esc(st.item.unit || '')}</p>
+      ${st.already ? `<p class="st-flag">This is already in ${esc(st.already)}: putting it somewhere else moves it.</p>` : ''}
+      <h4>Where it's going</h4>
+      ${sugg.length ? `<div class="st-putaway">${sugg.map((x, k) => `<button type="button" class="st-chip${st.location === x.code || (!st.location && k === 0) ? ' on' : ''}" data-st-loc="${esc(x.code)}"><strong>${esc(x.code)}</strong><span>${esc(x.why)}</span></button>`).join('')}</div>` : ''}
+      <label for="st-put-loc">Scan the location</label>
+      <div class="st-scan"><input name="location" id="st-put-loc" value="${esc(st.location || sugg[0]?.code || '')}" autocomplete="off" autocapitalize="characters" data-st-scanbox>
+        <button class="btn secondary st-cam" type="button" data-st-cam="loc" aria-label="Scan the location with the camera">${CAM_ICON}</button></div>
+      ${more ? `<label class="st-check"><input type="checkbox" name="all" checked> The other ${more} from this delivery go here too</label>` : ''}
+      <label class="st-check"><input type="checkbox" name="makeUsual" ${st.item.usual_location ? '' : 'checked'}> Make this where it usually goes</label>
+      <label class="st-check"><input type="checkbox" name="shelfFull"> The shelf is full now</label>
+      <button class="btn" type="submit">Put it here</button>
     </form>`;
+}
+
+async function startPut(code, units = null) {
+  const r = await get(`put-in?code=${encodeURIComponent(code)}`);
+  S.tab = 'intake';
+  S.intakeStep = { kind: 'put', stage: 'where', units: units || [r.unit, ...r.others], unit: r.unit, item: r.item, others: r.others, already: r.already, putaway: r.putaway, location: null };
+  beep(true);
+  redraw();
+  document.getElementById('st-put-loc')?.select();
+}
+
+// ---------- scanning stock out ----------
+
+// One place for everything going out: scan it, then say whether it's for a job (any open work order,
+// whether or not it lists the item) or for our own use. The pop-up stays open for the next scan.
+export function openScanOut(code = null, known = null) {
+  document.querySelector('dialog.st-out')?.close();
+  const d = document.createElement('dialog');
+  d.className = 'st-dialog wide st-out';
+  document.body.appendChild(d);
+  let st = { step: 'scan' };
+  const focusFirst = () => setTimeout(() => d.querySelector('[data-out-focus]')?.focus(), 30);
+  const draw = () => {
+    const i = st.info?.item;
+    const head = i ? `<div class="st-out-item"><strong>${esc(i.name)}</strong><span class="muted small">${st.info.label ? `Label ${esc(st.info.label)}` : esc(i.code || '')}${st.info.location ? ` · ${esc(st.info.location)}` : ''} · ${qty(st.info.free)} ${esc(i.unit || '')} free${st.info.held ? `, ${qty(st.info.held)} held for jobs` : ''}</span></div>` : '';
+    const done = st.done ? `<p class="st-out-done">${esc(st.done)}</p>` : '';
+    let body = '';
+    if (st.step === 'scan') {
+      body = `${done}<form class="st-scan" data-out-form="scan"><input id="st-scan-sout" name="code" data-out-focus autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Scan the label, the item's barcode or its bin">
+        <button class="btn" type="submit">Go</button><button class="btn secondary st-cam" type="button" data-out-cam aria-label="Scan with the camera">${CAM_ICON}</button></form>
+        ${st.error ? `<p class="bad">${esc(st.error)}</p>` : ''}`;
+    } else if (st.step === 'what') {
+      body = `${head}<p>What's it for?</p><div class="st-out-choice"><button class="btn" data-out-go="job" data-out-focus>A job</button><button class="btn secondary" data-out-go="own">Our own use</button></div>
+        ${st.info.waiting ? '<p class="muted small">This hasn\'t been put away yet. <button class="linklike" data-out-go="put">Put it away instead</button></p>' : ''}`;
+    } else if (st.step === 'job') {
+      const q = (st.q || '').toLowerCase();
+      const list = st.info.orders.filter((o) => !q || `${o.key} ${o.summary} ${o.customer}`.toLowerCase().includes(q));
+      body = `${head}<input type="search" data-out-q data-out-focus value="${esc(st.q || '')}" placeholder="Find the job: key, customer or title" autocomplete="off">
+        <ul class="st-out-jobs">${list.slice(0, 40).map((o) => `<li><button type="button" data-out-job="${o.id}"><span><strong>${esc(o.key)}</strong> ${esc(o.summary)}<br><span class="muted small">${esc(o.customer)}${o.team ? ` · ${esc(o.team)}` : ''}</span></span>
+          <span>${o.needs > 0 ? `<span class="st-flag ok">Needs ${qty(o.needs)}</span>` : o.onList ? '<span class="st-flag">On its list</span>' : ''}${o.priority && o.priority !== 'Normal' ? ` <span class="st-prio ${esc(String(o.priority).toLowerCase())}">${esc(o.priority)}</span>` : ''}</span></button></li>`).join('') || '<li class="muted">No open work orders match.</li>'}</ul>
+        <p class="muted small">Jobs needing it come first. Anything not on a job's list is added to it.</p>`;
+    } else if (st.step === 'qty') {
+      const job = st.job;
+      const suggested = job ? Math.min(job.needs > 0 ? job.needs : 1, st.info.free || job.needs || 1) : 1;
+      body = `${head}${job ? `<p>For <strong>${esc(job.key)}</strong> ${esc(job.summary)}</p>` : '<p>For our own use</p>'}
+        <form data-out-form="qty">${st.info.single ? '' : `<label>How many <input name="qty" type="number" min="0" step="any" required inputmode="decimal" value="${job ? suggested : ''}" data-out-focus> <span class="muted small">${esc(i.unit || '')}</span></label>`}
+          ${job ? '' : `<label>What it's for <input name="note" required maxlength="300" placeholder="Bench repair, workshop spares, office"${st.info.single ? ' data-out-focus' : ''}></label>`}
+          <button class="btn" type="submit">Take it out</button></form>`;
+    }
+    d.innerHTML = `<div class="st"><div class="st-out-head"><h3>Scan out</h3><button class="icon-btn" type="button" data-out-close aria-label="Close">✕</button></div>
+      ${st.step !== 'scan' ? '<button class="linklike" type="button" data-out-back>‹ Back</button>' : ''}${body}</div>`;
+    focusFirst();
+  };
+  const scan = async (c) => {
+    c = String(c || '').trim();
+    if (!c) return;
+    st = { step: 'scan', busy: true };
+    try {
+      const info = known && known.code === c ? known : await get(`scan-info?code=${encodeURIComponent(c)}`);
+      known = null;
+      beep(true);
+      st = { step: 'what', info };
+    } catch (err) { beep(false); st = { step: 'scan', error: err.message }; }
+    draw();
+  };
+  const take = async (body) => {
+    try {
+      if (st.job) {
+        const r = await post('pick', { orderId: st.job.id, code: st.info.code, addLine: true, binAction: 'take', ...body });
+        if (r.askQty || r.again) throw new Error('Enter how many.');
+        st = { step: 'scan', done: `${qty(r.picked?.qty)} ${r.picked?.unit || ''} ${r.picked?.item || st.info.item.name} out for ${st.job.key}` };
+      } else {
+        const r = await post('internal', { code: st.info.code, note: body.note || '', ...(body.qty != null ? { qty: body.qty } : {}), ...body.flags });
+        if (r.ask) throw new Error('Say how many and what it\'s for.');
+        st = { step: 'scan', done: `${qty(r.taken.qty)} ${r.taken.unit || ''} ${r.taken.item} taken for our own use` };
+      }
+      beep(true);
+      if (here() && !S.inSettings) refresh();
+    } catch (err) {
+      beep(false);
+      if (err.data?.confirm) { if (confirm(err.message)) return take({ ...body, [err.data.confirm]: true, flags: { ...(body.flags || {}), [err.data.confirm]: true } }); return; }
+      H.toast(err.message);
+    }
+    draw();
+  };
+  d.addEventListener('click', (e) => {
+    const t = (sel) => e.target.closest(sel);
+    if (t('[data-out-close]')) return d.close();
+    if (t('[data-out-back]')) { st = { ...st, step: st.step === 'qty' ? (st.job ? 'job' : 'what') : st.step === 'job' ? 'what' : 'scan', job: st.step === 'qty' ? null : st.job }; return draw(); }
+    if (t('[data-out-cam]')) { d.close(); return camera('sout-dialog'); }
+    const go = t('[data-out-go]');
+    if (go) {
+      if (go.dataset.outGo === 'put') { d.close(); S.tab = 'intake'; return startPut(st.info.code).catch((err) => H.toast(err.message)); }
+      if (go.dataset.outGo === 'own') { st = { ...st, step: 'qty', job: null }; return draw(); }
+      st = { ...st, step: 'job', q: '' }; return draw();
+    }
+    const job = t('[data-out-job]');
+    if (job) {
+      st = { ...st, job: st.info.orders.find((o) => String(o.id) === job.dataset.outJob) };
+      // One labelled thing for a job: nothing more to ask.
+      if (st.info.single) return take({});
+      st.step = 'qty'; return draw();
+    }
+  });
+  d.addEventListener('input', (e) => {
+    if (!e.target.matches('[data-out-q]')) return;
+    st.q = e.target.value; const pos = e.target.selectionStart; draw();
+    const box = d.querySelector('[data-out-q]'); box.focus(); box.setSelectionRange(pos, pos);
+  });
+  d.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.matches('[data-out-q]')) { e.preventDefault(); d.querySelector('[data-out-job]')?.click(); } });
+  d.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target; const fd = Object.fromEntries(new FormData(f));
+    if (f.dataset.outForm === 'scan') return scan(fd.code);
+    if (f.dataset.outForm === 'qty') return take({ ...(st.info.single ? {} : { qty: Number(fd.qty) }), ...(st.job ? {} : { note: fd.note || '' }) });
+  });
+  d.addEventListener('close', () => d.remove());
+  d.showModal();
+  draw();
+  if (code) scan(code);
+}
+
+// A code scanned somewhere else (the workshop station's own scan box) taken into Intake.
+export async function intakeCode(code) {
+  S.tab = 'intake'; S.intakeStep = null;
+  await load();
+  redraw();
+  return scanIntake(code, null);
 }
 
 // One more of a one-at-a-time item: its serial number if what was scanned was one, otherwise just counted.
@@ -654,7 +834,10 @@ function setupHtml() {
 }
 
 function setupItemsHtml() {
-  const items = S.items?.items || [];
+  const all = S.items?.items || [];
+  // Searched as it's typed, by name, code, part numbers, supplier, category or barcode.
+  const q = String(S.setupItemQuery || '').trim().toLowerCase();
+  const items = q ? all.filter((i) => [i.name, i.code, i.mpn, i.supplier_part, i.supplier, i.manufacturer, i.category, ...(i.aliases || [])].some((x) => String(x || '').toLowerCase().includes(q))) : all;
   const e = S.editItem;
   const cats = [...new Set(items.map((i) => i.category).filter(Boolean))].sort();
   return `<datalist id="st-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
@@ -663,9 +846,11 @@ function setupItemsHtml() {
       <div class="row"><button class="btn" type="submit">Save</button><button class="linklike" type="button" data-st-cancelform>Cancel</button>${e.id ? `<button class="linklike danger" type="button" data-st-itemdel="${e.id}">Remove item</button>` : ''}</div></form>`
       : `<p class="row"><button class="btn" data-st-itemnew>New stock item</button>${S.me?.canManage ? '<button class="btn secondary" data-st-quoterlist>Bring in from Quoter</button><label class="linklike st-file">or from a Quoter export file<input type="file" accept=".csv,text/csv" data-st-quoter hidden></label>' : ''}</p>`}
     ${S.quoter ? quoterHtml() : ''}
+    <div class="st-setsearch"><input type="search" id="st-setq" value="${esc(S.setupItemQuery || '')}" placeholder="Search items: name, code, part number, supplier or barcode" aria-label="Search items" autocomplete="off">
+      <span class="muted small">${q ? `${items.length} of ${all.length}` : `${all.length} item${all.length === 1 ? '' : 's'}`}</span></div>
     <div class="st-table-wrap"><table class="st-table"><thead><tr><th>Item</th><th>Kind</th><th>Weight</th><th>Supplier</th><th>Cost</th><th>Quoter</th><th></th></tr></thead><tbody>
       ${items.map((i) => `<tr><td><strong>${esc(i.name)}</strong><br><span class="muted small">${esc(i.code || '')}${i.aliases.length ? ` · ${esc(i.aliases.join(', '))}` : ''}</span></td><td>${esc({ serial: 'One at a time', batch: 'By quantity', bin: 'Bin' }[i.mode] || i.mode)}${i.two_bin ? ' · two-bin' : ''}</td><td>${esc(i.weight)}</td>
-        <td>${esc(i.supplier || '')}<br><span class="muted small">${esc(i.supplier_part || '')}</span></td><td>${money(i.unit_cost)}</td><td>${!i.sellable ? '<span class="muted small">Not sold</span>' : i.quoter_error ? '<span class="st-flag bad" title="' + esc(i.quoter_error) + '">Not in Quoter</span>' : i.quoter_id ? '<span class="small">In Quoter</span>' : '<span class="muted small">Sellable</span>'}</td><td>${S.me?.canManage ? `<button class="linklike" data-st-itemedit="${i.id}">Edit</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">None yet.</td></tr>'}
+        <td>${esc(i.supplier || '')}<br><span class="muted small">${esc(i.supplier_part || '')}</span></td><td>${money(i.unit_cost)}</td><td>${!i.sellable ? '<span class="muted small">Not sold</span>' : i.quoter_error ? '<span class="st-flag bad" title="' + esc(i.quoter_error) + '">Not in Quoter</span>' : i.quoter_id ? '<span class="small">In Quoter</span>' : '<span class="muted small">Sellable</span>'}</td><td class="st-actions">${S.me?.canManage ? `<button class="linklike" data-st-itemedit="${i.id}">Edit</button>` : ''}${i.two_bin ? ` <button class="linklike" data-st-binlabels="${i.id}">Bin labels</button>` : ''}</td></tr>`).join('') || `<tr><td colspan="7" class="muted">${q ? 'No items match.' : 'None yet.'}</td></tr>`}
     </tbody></table></div>`;
 }
 
@@ -793,7 +978,7 @@ function ask(question, { placeholder = '', confirm = 'OK', danger = false, value
 async function onClick(e) {
   const t = (sel) => e.target.closest(sel);
   let b;
-  if ((b = t('[data-st-tab]'))) { S.tab = b.dataset.stTab; S.orderId = null; S.intakeStep = null; S.item = null; S.check = null; S.counting = null; S.unit = null; S.binAsk = null; return refresh(); }
+  if ((b = t('[data-st-tab]'))) { S.tab = b.dataset.stTab; S.orderId = null; S.intakeStep = null; S.out = null; S.outDone = null; S.item = null; S.check = null; S.counting = null; S.unit = null; S.binAsk = null; return refresh(); }
   if ((b = t('[data-st-flush]'))) return flushQueue(true);
   if ((b = t('[data-st-cam]'))) return camera(b.dataset.stCam);
   if ((b = t('[data-st-order]'))) { if (b.dataset.stGotab) S.tab = 'orders'; S.orderId = Number(b.dataset.stOrder); S.binAsk = null; window.scrollTo(0, 0); return refresh(); }
@@ -858,7 +1043,11 @@ async function onClick(e) {
   if ((b = t('[data-st-issue]'))) { S.intakeStep = { kind: 'issue', expectedId: Number(b.dataset.stIssue) || null, itemId: Number(b.dataset.item) || null, back: S.intakeStep }; S.tab = 'intake'; return redraw(); }
   if ((b = t('[data-st-eachdel]'))) { S.intakeStep.each.splice(Number(b.dataset.stEachdel), 1); return redraw(); }
   if ((b = t('[data-st-eachadd]'))) return addEach('');
-  if ((b = t('[data-st-loc]'))) { S.intakeStep.location = b.dataset.stLoc; const box = document.getElementById('st-recv-loc'); if (box) box.value = b.dataset.stLoc; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x === b)); return; }
+  if ((b = t('[data-st-putgroup]'))) { const g = S.waiting.waiting[Number(b.dataset.stPutgroup)]; S.intakeStep = { kind: 'put', stage: 'scan', units: g.units, item: { id: g.itemId, name: g.item, unit: g.unit } }; return redraw(); }
+  if ((b = t('[data-st-printpdf]'))) return printLabels({ units: b.dataset.stPrintpdf }, { pdf: true });
+  if ((b = t('[data-st-putback]'))) { S.intakeStep = { ...S.intakeStep, stage: 'scan' }; return redraw(); }
+  if ((b = t('[data-st-scanout]'))) return openScanOut();
+  if ((b = t('[data-st-loc]'))) { S.intakeStep.location = b.dataset.stLoc; const box = document.getElementById('st-recv-loc') || document.getElementById('st-put-loc'); if (box) box.value = b.dataset.stLoc; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x === b)); return; }
   if ((b = t('[data-st-useitem]'))) return useItem(Number(b.dataset.stUseitem));
   if ((b = t('[data-st-bcretry]'))) { S.intakeStep.barcode = null; redraw(); return loadBarcode(S.intakeStep.code); }
   if ((b = t('[data-st-bcuse]'))) {
@@ -911,6 +1100,7 @@ async function onClick(e) {
   });
   if ((b = t('[data-st-locfull]'))) return act(b, async () => { const r = await post('location-full', { id: Number(b.dataset.stLocfull), full: b.dataset.full === '1' }); H.toast(r.full ? `${r.code} marked full` : `${r.code} has room again`); await refresh(); });
   if ((b = t('[data-st-quoterdone]'))) { S.quoter = null; S.quoterCsv = null; return redraw(); }
+  if ((b = t('[data-st-binlabels]'))) return printLabels({ items: `${b.dataset.stBinlabels},${b.dataset.stBinlabels}` });
   if ((b = t('[data-st-itemedit]'))) { S.editItem = S.items.items.find((i) => i.id === Number(b.dataset.stItemedit)); window.scrollTo(0, 0); return redraw(); }
   if ((b = t('[data-st-itemdel]'))) { if (!confirm('Remove this stock item?')) return; return act(b, async () => { await post('item-remove', { id: Number(b.dataset.stItemdel) }); S.editItem = null; await refresh(); }); }
   if ((b = t('[data-st-locdel]'))) return act(b, async () => { await post('location-remove', { id: Number(b.dataset.stLocdel) }); await refresh(); });
@@ -932,6 +1122,21 @@ async function onSubmit(e) {
   const btn = f.querySelector('[type=submit]');
   if (kind === 'pick') return scanPick(fd.code, f);
   if (kind === 'intake') return scanIntake(fd.code, f);
+  if (kind === 'put') { f.reset(); return startPut(fd.code).catch((err) => { beep(false); H.toast(err.message); }); }
+  if (kind === 'putin') return act(btn, async () => {
+    const st = S.intakeStep;
+    const all = f.querySelector('[name=all]')?.checked;
+    const r = await post('put-in', { code: st.unit.code, location: fd.location, all, makeUsual: f.querySelector('[name=makeUsual]')?.checked, shelfFull: f.querySelector('[name=shelfFull]')?.checked });
+    beep(true);
+    const gone = new Set(all ? st.units.map((u) => u.id) : [st.unit.id]);
+    const rest = st.units.filter((u) => !gone.has(u.id));
+    H.toast(`${qty(r.qty)} ${r.item.unit || ''} put away in ${r.location}`);
+    // Any left from the delivery: scan the next label.
+    S.intakeStep = rest.length ? { kind: 'put', stage: 'scan', units: rest, item: st.item } : null;
+    if (!rest.length) S.lastIntake = { put: true, qty: r.qty, item: r.item, location: r.location };
+    await refresh();
+  });
+
   if (kind === 'countloc') return startCount(fd.code);
   if (kind === 'binqty') return binQty(fd.qty);
   if (kind === 'manual') return act(btn, async () => { const r = await post('manual', { key: fd.key }); S.orderId = r.id; await refresh(); });
@@ -941,6 +1146,8 @@ async function onSubmit(e) {
     const body = { ...fd, two_bin: f.querySelector('[name=two_bin]')?.checked, sellable: f.querySelector('[name=sellable]')?.checked };
     return act(btn, async () => {
       const r = await post('item', body);
+      // A new two-bin item: a label with its own barcode for each of its two bins.
+      if (body.two_bin && !fd.id) await printLabels({ items: `${r.id},${r.id}` });
       if (kind === 'newitem') return useItem(r.id);
       S.editItem = null;
       H.toast(r.quoter?.made ? 'Saved, and added to Quoter\'s item list' : r.quoter?.updated ? 'Saved, and updated in Quoter' : r.quoter?.error ? `Saved, but Quoter didn't take it: ${r.quoter.error}` : 'Saved');
@@ -952,9 +1159,17 @@ async function onSubmit(e) {
     const L = st.label || {};
     const each = st.item.mode === 'serial' ? (st.each || []) : null;
     if (each && !each.length) throw new Error('Scan each one in first.');
-    const r = await post('intake', { itemId: st.item.id, location: fd.location, qty: each ? each.length : fd.qty, serials: each ? each.map((u) => u.serial).filter(Boolean) : [],
+    const later = labelFirstUi(st.item);
+    const r = await post('intake', { itemId: st.item.id, location: later ? null : fd.location, qty: each ? each.length : fd.qty, serials: each ? each.map((u) => u.serial).filter(Boolean) : [],
       expectedId: fd.expectedId ? Number(fd.expectedId) : null, barcode: st.code || null, makeUsual: f.querySelector('[name=makeUsual]')?.checked, shelfFull: f.querySelector('[name=shelfFull]')?.checked,
       lot: L.lot || L.dateCode || null, expiry: L.expiry || null, poRef: L.po || null });
+    if (r.later) {
+      // Labels first: printed now, then each scanned to say where it's going.
+      S.intakeStep = { kind: 'put', stage: 'scan', units: r.units, item: r.item, justIn: true };
+      S.lastIntake = null;
+      await printLabels({ units: r.units.map((u) => u.id).join(',') });
+      return refresh();
+    }
     S.lastIntake = r; S.intakeStep = null; await refresh();
   });
   if (kind === 'issue') return act(btn, async () => {
@@ -993,6 +1208,7 @@ let suggestTimer = null;
 function onInput(e) {
   const el = e.target;
   if (el.id === 'st-oq') { S.orderQuery = el.value; return redraw(); }
+  if (el.id === 'st-setq') { S.setupItemQuery = el.value; return redraw(); }
   if (el.id === 'st-iq') { S.itemQuery = el.value; clearTimeout(suggestTimer); suggestTimer = setTimeout(refresh, 250); return; }
   if (el.dataset.stCountrow != null) { S.countRows[Number(el.dataset.stCountrow)].counted = el.value === '' ? null : Number(el.value); return; }
   if (el.dataset.stPanelqty != null) { S.editPanel.items[Number(el.dataset.stPanelqty)].qty = Number(el.value); return; }
@@ -1094,6 +1310,7 @@ function newItemFor(needId, textIn) {
     const body = { ...Object.fromEntries(new FormData(f)), two_bin: f.querySelector('[name=two_bin]')?.checked, sellable: f.querySelector('[name=sellable]')?.checked };
     try {
       const r = await post('item', body);
+      if (body.two_bin) await printLabels({ items: `${r.id},${r.id}` });
       await post('need-set', { id: needId, itemId: r.id });
       d.close(); H.toast('Added, and linked to this line'); await refresh();
     } catch (err) { H.toast(err.message); }
@@ -1169,10 +1386,11 @@ async function takeFromFlow(orderId, from = null) {
 async function scanIntake(code, form) {
   code = String(code || '').trim();
   if (!code) return;
-  form.reset();
+  form?.reset();
   try {
     const r = await get(`lookup?code=${encodeURIComponent(code)}`);
     if (r.type === 'unknown') { S.intakeStep = { kind: 'manual', code: r.code, label: r.label || null, q: '', barcode: null }; redraw(); return r.code ? loadBarcode(r.code) : null; }
+    else if (r.type === 'unit' && r.units.some((u) => !u.location && ['available', 'reserved'].includes(u.status))) return startPut(code);
     else if (r.type === 'item') return startReceive(r.item.id, r.expected[0]?.id || null, { code: r.label ? r.label.gtin || null : code, expected: r.expected, item: r.item, label: r.label || null });
     else S.intakeStep = { kind: r.type, ...r };
     redraw();
@@ -1282,43 +1500,71 @@ async function flushQueue(loud = false) {
 
 // ---------- camera scanning ----------
 
+// The camera: the person lines the barcode up in the box and taps, and only what's inside the box is read,
+// so a label among several others gives the one wanted. Where several are in the box, the one nearest its middle.
 async function camera(target) {
   if (!('BarcodeDetector' in window)) return H.toast('This browser can\'t read barcodes with the camera. Use Chrome on Android, or type the code.');
   let stream;
   const host = document.createElement('div');
   host.className = 'st-camera';
-  host.innerHTML = '<video playsinline muted></video><div class="st-camera-frame"></div><button class="btn secondary" type="button">Close</button>';
+  host.innerHTML = `<div class="st-camera-view"><video playsinline muted></video><div class="st-camera-frame"></div></div>
+    <p class="st-camera-hint" aria-live="polite">Line the barcode up in the box, then tap</p>
+    <div class="st-camera-btns"><button class="btn st-camera-go" type="button">Scan</button><button class="btn secondary st-camera-close" type="button">Close</button></div>`;
   document.body.appendChild(host);
   const video = host.querySelector('video');
-  let alive = true;
-  const close = () => { alive = false; stream?.getTracks().forEach((t) => t.stop()); host.remove(); };
-  host.querySelector('button').onclick = close;
+  const frame = host.querySelector('.st-camera-frame');
+  const hint = host.querySelector('.st-camera-hint');
+  const close = () => { stream?.getTracks().forEach((t) => t.stop()); host.remove(); removeEventListener('keydown', key); };
+  const key = (e) => { if (e.key === 'Escape') close(); };
+  addEventListener('keydown', key);
+  host.querySelector('.st-camera-close').onclick = close;
+  const use = (value) => {
+    close();
+    if (target === 'each') { addEach(value); return; }
+    if (target === 'sout-dialog') { openScanOut(value); return; }
+    if (target === 'loc') {
+      const box = document.getElementById('st-recv-loc') || document.getElementById('st-put-loc');
+      if (box) { box.value = value; if (S.intakeStep) S.intakeStep.location = value; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x.dataset.stLoc === value.toUpperCase())); }
+      return;
+    }
+    const box = document.getElementById(`st-scan-${target}`);
+    if (box) { box.value = value; box.closest('form')?.requestSubmit(); }
+  };
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
     video.srcObject = stream;
     await video.play();
     const detector = new window.BarcodeDetector({ formats: ['code_128', 'code_39', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'qr_code', 'data_matrix', 'itf'] });
-    const tick = async () => {
-      if (!alive) return;
+    const canvas = document.createElement('canvas');
+    let busy = false;
+    const scan = async () => {
+      if (busy || !video.videoWidth) return;
+      busy = true;
+      hint.textContent = 'Reading…';
       try {
-        const found = await detector.detect(video);
+        // Where the box sits on the picture: the video fills its space (cover), so work back to the camera's pixels.
+        const v = video.getBoundingClientRect(); const f = frame.getBoundingClientRect();
+        const scale = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
+        const ox = v.left + (v.width - video.videoWidth * scale) / 2; const oy = v.top + (v.height - video.videoHeight * scale) / 2;
+        const sx = Math.max(0, (f.left - ox) / scale); const sy = Math.max(0, (f.top - oy) / scale);
+        const sw = Math.min(video.videoWidth - sx, f.width / scale); const sh = Math.min(video.videoHeight - sy, f.height / scale);
+        canvas.width = Math.round(sw); canvas.height = Math.round(sh);
+        canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        const found = await detector.detect(canvas);
         if (found.length) {
-          close();
-          const value = found[0].rawValue;
-          if (target === 'each') { addEach(value); return; }
-          if (target === 'loc') {
-            const box = document.getElementById('st-recv-loc');
-            if (box) { box.value = value; if (S.intakeStep) S.intakeStep.location = value; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x.dataset.stLoc === value.toUpperCase())); }
-            return;
-          }
-          const box = document.getElementById(`st-scan-${target}`);
-          if (box) { box.value = value; box.closest('form')?.requestSubmit(); }
+          const mid = (b) => Math.hypot(b.boundingBox.x + b.boundingBox.width / 2 - canvas.width / 2, b.boundingBox.y + b.boundingBox.height / 2 - canvas.height / 2);
+          const best = [...found].sort((a, b) => mid(a) - mid(b))[0];
+          beep(true);
+          use(best.rawValue);
           return;
         }
-      } catch { /* try the next frame */ }
-      requestAnimationFrame(tick);
+        hint.textContent = 'Nothing read in the box. Line it up and tap again.';
+        beep(false);
+      } catch { hint.textContent = 'That didn\'t read. Tap to try again.'; }
+      busy = false;
     };
-    tick();
+    host.querySelector('.st-camera-view').addEventListener('click', scan);
+    host.querySelector('.st-camera-go').addEventListener('click', scan);
   } catch (err) { close(); H.toast(`The camera couldn't be opened: ${err.message}`); }
 }
 

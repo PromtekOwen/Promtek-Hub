@@ -343,7 +343,7 @@ function needLines(order, all, day = today()) {
   return lines;
 }
 
-const itemBrief = (i) => ({ id: i.id, code: i.code, name: i.name, mode: i.mode, unit: i.unit, weight: i.weight, supplier: i.supplier, unit_cost: i.unit_cost });
+const itemBrief = (i) => ({ id: i.id, code: i.code, name: i.name, mode: i.mode, unit: i.unit, weight: i.weight, supplier: i.supplier, unit_cost: i.unit_cost, two_bin: i.two_bin || 0, usual_location: i.usual_location || null });
 
 function orderState(lines) {
   const real = lines.filter((l) => !l.merged);
@@ -634,8 +634,8 @@ export async function itemSave(env, viewer, input) {
   const aliases = [...new Set((Array.isArray(input.aliases) ? input.aliases : String(input.aliases || '').split(/[\n,]/)).map((a) => String(a).trim()).filter((a) => a.length >= 2))].slice(0, 30);
   let id = num(input.id);
   let was = null;
-  // Only managers say what's sold through Quoter.
-  if (!canManage(viewer)) { v.sellable = 0; v.sell_price = null; }
+  // Only managers say what's sold through Quoter, what it costs and when to reorder it.
+  if (!canManage(viewer)) Object.assign(v, { sellable: 0, sell_price: null, unit_cost: null, lead_days: null, min_qty: null, reorder_qty: null });
   if (id) {
     // Anyone can add a new item while taking stock in; changing one already on record is for managers.
     needManage(viewer);
@@ -738,12 +738,13 @@ export async function itemsList(env, viewer, { q = '' } = {}) {
   const short = new Map();
   for (const o of all.orders.filter((x) => x.status === 'open')) for (const l of needLines(o, all, day)) if (l.item && !l.merged) short.set(l.item.id, (short.get(l.item.id) || 0) + l.toOrder);
   const s = String(q || '').trim().toLowerCase();
+  const leads = await learnedLeads(env);
   const list = items.map((i) => {
     const us = all.units.filter((u) => u.item_id === i.id);
     const sum = (st) => us.filter((u) => u.status === st).reduce((a, u) => a + u.qty, 0);
     const available = sum('available'); const reserved = sum('reserved'); const picked = sum('picked'); const quarantine = sum('quarantine');
     const transit = all.expected.filter((e) => e.item_id === i.id).reduce((a, e) => a + stillDue(e), 0);
-    return { ...i, aliases: aliases.filter((a) => a.item_id === i.id).map((a) => a.code), total: available + reserved + picked + quarantine, available, reserved, picked, quarantine, transit, toOrder: short.get(i.id) || 0,
+    return { ...i, learnedLead: leads.get(i.id) ?? null, aliases: aliases.filter((a) => a.item_id === i.id).map((a) => a.code), total: available + reserved + picked + quarantine, available, reserved, picked, quarantine, transit, toOrder: short.get(i.id) || 0,
       low: i.min_qty != null && available + transit <= i.min_qty };
   }).filter((i) => !s || [i.name, i.code, i.mpn, i.supplier_part, i.supplier, i.category, ...i.aliases].some((x) => String(x || '').toLowerCase().includes(s)));
   return { items: list, canManage: canManage(viewer) };
@@ -915,12 +916,17 @@ export async function putaway(env, viewer, itemId) {
 
 // One delivery line into stock: against what was expected if it was, held for the job it was
 // bought for if that job still needs it, otherwise handed to the next job of that team that does.
+// Labelled first, put away after: everything but bin items and two-bin items (whose bins carry the item's own barcode)
+// is taken in with no location, its labels printed, and then put away by scanning a label and the location.
+export const labelFirst = (item) => item.mode !== 'bin' && !item.two_bin;
+
 export async function intake(env, viewer, input) {
   const item = await itemById(env, input.itemId);
-  const loc = await locationByCode(env, input.location);
-  if (!loc) throw bad('Scan the location it\'s going into.');
+  const later = labelFirst(item) && !input.location;
+  const loc = later ? null : await locationByCode(env, input.location);
+  if (!loc && !later) throw bad('Scan the location it\'s going into.');
   // A bin holds one item: the one it's for, or whatever goes in it first.
-  if (loc.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
+  if (loc?.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
   const exp = num(input.expectedId) ? await env.DB.prepare('SELECT * FROM stock_expected WHERE id = ?').bind(num(input.expectedId)).first() : null;
   if (exp && exp.item_id !== item.id) throw bad('That delivery was for a different item.');
   const serials = item.mode === 'serial' ? [...new Set((Array.isArray(input.serials) ? input.serials : String(input.serials || '').split(/[\n,]/)).map((s) => String(s ?? '').trim()).filter(Boolean))] : [];
@@ -931,9 +937,9 @@ export async function intake(env, viewer, input) {
   const at = nowIso();
   // Every delivery line gets our own batch number, so it can be traced whatever the supplier printed.
   const lot = item.mode === 'bin' ? null : await nextBatch(env);
-  const expiry = isoDay(input.expiry) || (item.shelf_life_days ? addDays(today(), item.shelf_life_days) : null);
+  const expiry = isoDay(input.expiry) || null;
   const base = {
-    item_id: item.id, lot, supplier_lot: text(input.lot, 80), location_id: loc.id, status: 'available', order_id: null, team: text(input.team, 40) || exp?.team || null,
+    item_id: item.id, lot, supplier_lot: text(input.lot, 80), location_id: loc?.id ?? null, status: 'available', order_id: null, team: text(input.team, 40) || exp?.team || null,
     received_at: at, received_by: whoOf(viewer).name, expiry, supplier: text(input.supplier, 120) || exp?.supplier || item.supplier, po_ref: text(input.poRef, 80) || exp?.po_ref || null,
     po_date: exp?.po_date || isoDay(input.poDate), unit_cost: (canManage(viewer) ? num(input.unitCost) : null) ?? exp?.unit_cost ?? item.unit_cost, expected_id: exp?.id || null, note: text(input.note, 300),
   };
@@ -953,11 +959,11 @@ export async function intake(env, viewer, input) {
     for (const s of list) {
       if (s && await env.DB.prepare("SELECT id FROM stock_units WHERE item_id = ? AND UPPER(serial) = UPPER(?) AND status != 'gone'").bind(item.id, s).first()) throw bad(`Serial ${s} is already in stock.`);
       stmts.push(insertUnit(env, { ...base, serial: s, qty: 1 }));
-      stmts.push(move(env, viewer, { action: 'receive', itemId: item.id, unitId: 'last', lot: base.lot, qty: 1, to: loc.id, toStatus: 'available', note: [s && `Serial ${s}`, base.po_ref].filter(Boolean).join(' · ') || null }));
+      stmts.push(move(env, viewer, { action: 'receive', itemId: item.id, unitId: 'last', lot: base.lot, qty: 1, to: loc?.id ?? null, toStatus: 'available', note: [s && `Serial ${s}`, base.po_ref].filter(Boolean).join(' · ') || null }));
     }
   } else {
     stmts.push(insertUnit(env, { ...base, qty }));
-    stmts.push(move(env, viewer, { action: 'receive', itemId: item.id, unitId: 'last', lot: base.lot, qty, to: loc.id, toStatus: 'available', note: base.po_ref }));
+    stmts.push(move(env, viewer, { action: 'receive', itemId: item.id, unitId: 'last', lot: base.lot, qty, to: loc?.id ?? null, toStatus: 'available', note: base.po_ref }));
   }
   stmts.push(labelNew(env));
   stmts.push(env.DB.prepare("UPDATE stock_moves SET unit_code = (SELECT code FROM stock_units WHERE id = stock_moves.unit_id) WHERE unit_code IS NULL AND unit_id IS NOT NULL AND action = 'receive'"));
@@ -965,11 +971,11 @@ export async function intake(env, viewer, input) {
   if (input.barcode && !item.code?.toUpperCase().includes(String(input.barcode).toUpperCase())) {
     stmts.push(env.DB.prepare('INSERT OR IGNORE INTO stock_aliases (code, item_id, kind) VALUES (?, ?, ?)').bind(String(input.barcode).trim().slice(0, 120), item.id, 'barcode'));
   }
-  if (loc.kind === 'bin' && !loc.bin_item) stmts.push(env.DB.prepare('UPDATE stock_locations SET bin_item = ? WHERE id = ?').bind(item.id, loc.id));
-  if (input.makeUsual && !item.usual_location) stmts.push(env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, item.id));
+  if (loc?.kind === 'bin' && !loc.bin_item) stmts.push(env.DB.prepare('UPDATE stock_locations SET bin_item = ? WHERE id = ?').bind(item.id, loc.id));
+  if (loc && input.makeUsual && !item.usual_location) stmts.push(env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, item.id));
   const newCost = num(input.unitCost) != null && canManage(viewer) && num(input.unitCost) !== item.unit_cost ? num(input.unitCost) : null;
   if (newCost != null) stmts.push(env.DB.prepare('UPDATE stock_items SET unit_cost = ? WHERE id = ?').bind(newCost, item.id));
-  if (input.shelfFull) stmts.push(env.DB.prepare('UPDATE stock_locations SET full = 1, full_at = ?, full_by = ? WHERE id = ?').bind(at, whoOf(viewer).name, loc.id));
+  if (loc && input.shelfFull) stmts.push(env.DB.prepare('UPDATE stock_locations SET full = 1, full_at = ?, full_by = ? WHERE id = ?').bind(at, whoOf(viewer).name, loc.id));
   await env.DB.batch(stmts);
   if (newCost != null) await toQuoter(env, item.id).catch(() => null);
   const made = (await env.DB.prepare('SELECT * FROM stock_units WHERE item_id = ? AND received_at = ? ORDER BY id').bind(item.id, at).all()).results || [];
@@ -977,7 +983,53 @@ export async function intake(env, viewer, input) {
   if (exp?.order_id && item.mode !== 'bin') await allocate(env, { orderIds: [exp.order_id], itemIds: [item.id], viewer: SYSTEM });
   await allocate(env, { itemIds: [item.id], viewer: SYSTEM });
   const after = made.length ? (await env.DB.prepare(`SELECT u.*, o.key AS order_key FROM stock_units u LEFT JOIN stock_orders o ON o.id = u.order_id WHERE u.item_id = ? AND u.received_at = ? ORDER BY u.id`).bind(item.id, at).all()).results : [];
-  return { ok: true, lot, poRef: base.po_ref, shelfFull: Boolean(input.shelfFull), units: after.map((u) => ({ id: u.id, code: u.code, qty: u.qty, serial: u.serial, lot: u.lot, orderKey: u.order_key || null, status: u.status })), item: itemBrief(item), location: loc.code };
+  return { ok: true, lot, poRef: base.po_ref, shelfFull: Boolean(input.shelfFull), later, units: after.map((u) => ({ id: u.id, code: u.code, qty: u.qty, serial: u.serial, lot: u.lot, orderKey: u.order_key || null, status: u.status })), item: itemBrief(item), location: loc?.code || null };
+}
+
+// Stock taken in and labelled, not on a shelf yet: by delivery line (item and when it came in).
+export async function waiting(env) {
+  const rows = (await env.DB.prepare(`SELECT u.*, i.name AS item_name, i.unit AS item_unit, o.key AS order_key FROM stock_units u JOIN stock_items i ON i.id = u.item_id LEFT JOIN stock_orders o ON o.id = u.order_id
+      WHERE u.location_id IS NULL AND u.status IN ('available', 'reserved') ORDER BY u.received_at DESC, u.id`).all()).results || [];
+  const groups = new Map();
+  for (const u of rows) {
+    const k = `${u.item_id}|${u.received_at || ''}`;
+    if (!groups.has(k)) groups.set(k, { itemId: u.item_id, item: u.item_name, unit: u.item_unit, receivedAt: u.received_at, receivedBy: u.received_by, lot: u.lot, units: [] });
+    groups.get(k).units.push({ id: u.id, code: u.code, qty: u.qty, serial: u.serial, orderKey: u.order_key || null });
+  }
+  return { waiting: [...groups.values()] };
+}
+
+// Putting labelled stock away: its label scanned, then the location. The rest of the same delivery line can go with it.
+export async function putIn(env, viewer, input) {
+  const code = String(input.code || '').trim().toUpperCase();
+  if (!code) throw bad('Scan the label on it.');
+  const unit = await env.DB.prepare("SELECT * FROM stock_units WHERE (UPPER(code) = ? OR id = ?) AND status IN ('available', 'reserved') ORDER BY location_id IS NULL DESC LIMIT 1").bind(code, num(input.unitId) ?? -1).first();
+  if (!unit) throw bad(`${input.code} isn't a label on stock waiting to go away.`, 404);
+  const item = await itemById(env, unit.item_id);
+  if (input.location === undefined) {
+    // Only the label so far: what it is, what else came in with it, and where it could go.
+    const others = unit.location_id ? [] : ((await env.DB.prepare("SELECT id, code, qty, serial FROM stock_units WHERE item_id = ? AND received_at IS ? AND location_id IS NULL AND status IN ('available', 'reserved') AND id != ? ORDER BY id").bind(unit.item_id, unit.received_at, unit.id).all()).results || []);
+    const where = unit.location_id ? await env.DB.prepare('SELECT code FROM stock_locations WHERE id = ?').bind(unit.location_id).first() : null;
+    return { unit: { id: unit.id, code: unit.code, qty: unit.qty, serial: unit.serial }, item: itemBrief(item), others, already: where?.code || null, putaway: await putaway(env, viewer, item.id) };
+  }
+  const loc = await locationByCode(env, input.location);
+  if (!loc) throw bad('Scan the location it\'s going into.');
+  if (loc.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
+  const list = [unit];
+  if (input.all && !unit.location_id) {
+    list.push(...((await env.DB.prepare("SELECT * FROM stock_units WHERE item_id = ? AND received_at IS ? AND location_id IS NULL AND status IN ('available', 'reserved') AND id != ? ORDER BY id").bind(unit.item_id, unit.received_at, unit.id).all()).results || []));
+  }
+  const at = nowIso();
+  const stmts = [];
+  for (const u of list) {
+    stmts.push(env.DB.prepare('UPDATE stock_units SET location_id = ? WHERE id = ?').bind(loc.id, u.id));
+    stmts.push(move(env, viewer, { action: u.location_id ? 'relocate' : 'putaway', at, itemId: u.item_id, unitId: u.id, unitCode: u.code, lot: u.lot, qty: u.qty, from: u.location_id, to: loc.id, orderId: u.order_id, fromStatus: u.status, toStatus: u.status }));
+  }
+  if (loc.kind === 'bin' && !loc.bin_item) stmts.push(env.DB.prepare('UPDATE stock_locations SET bin_item = ? WHERE id = ?').bind(item.id, loc.id));
+  if (input.makeUsual && !item.usual_location) stmts.push(env.DB.prepare('UPDATE stock_items SET usual_location = ? WHERE id = ?').bind(loc.id, item.id));
+  if (input.shelfFull) stmts.push(env.DB.prepare('UPDATE stock_locations SET full = 1, full_at = ?, full_by = ? WHERE id = ?').bind(at, whoOf(viewer).name, loc.id));
+  await env.DB.batch(stmts);
+  return { ok: true, count: list.length, qty: list.reduce((t, u) => t + u.qty, 0), item: itemBrief(item), location: loc.code };
 }
 
 // Our batch numbers: B, the date, and a running number for the day (B251125-03).
@@ -1048,6 +1100,21 @@ export async function expectedRemove(env, viewer, { id }) {
 
 // What to buy, by supplier: each job's shortfall that isn't already on its way, plus items
 // running low against their minimum or their usage over the time they take to arrive.
+// How long each item's deliveries have taken, from being ordered (the PO date, or when the delivery
+// was entered) to the first of it being taken in: the middle of the last few.
+export async function learnedLeads(env) {
+  const rows = (await env.DB.prepare(`SELECT e.item_id, COALESCE(e.po_date, substr(e.created_at, 1, 10)) AS ordered, MIN(u.received_at) AS got
+      FROM stock_expected e JOIN stock_units u ON u.expected_id = e.id WHERE COALESCE(e.po_date, e.created_at) IS NOT NULL GROUP BY e.id ORDER BY got DESC`).all()).results || [];
+  const by = new Map();
+  for (const r of rows) {
+    const days = Math.round((Date.parse(`${String(r.got).slice(0, 10)}T12:00:00Z`) - Date.parse(`${r.ordered}T12:00:00Z`)) / 86_400_000);
+    if (!Number.isFinite(days) || days < 0 || days > 365) continue;
+    if (!by.has(r.item_id)) by.set(r.item_id, []);
+    if (by.get(r.item_id).length < 6) by.get(r.item_id).push(days);
+  }
+  return new Map([...by].map(([id, d]) => { const s = [...d].sort((a, b) => a - b); return [id, s[Math.floor(s.length / 2)]]; }));
+}
+
 export async function buyList(env, viewer) {
   const all = await loadAll(env);
   const day = today();
@@ -1071,13 +1138,15 @@ export async function buyList(env, viewer) {
   for (const o of all.orders.filter((x) => x.status === 'open')) for (const l of needLines(o, all, day)) if (l.state === 'unknown') unknown.push({ orderId: o.id, key: o.key, text: l.text, qty: l.qty });
   // Usage over the last 90 days, for reorder points.
   const since = addDays(day, -90);
-  const used = new Map(((await env.DB.prepare("SELECT item_id, SUM(qty) AS q FROM stock_moves WHERE action IN ('consume', 'bin-take') AND at >= ? GROUP BY item_id").bind(since).all()).results || []).map((r) => [r.item_id, r.q || 0]));
+  const used = new Map(((await env.DB.prepare("SELECT item_id, SUM(qty) AS q FROM stock_moves WHERE action IN ('consume', 'bin-take', 'internal') AND at >= ? GROUP BY item_id").bind(since).all()).results || []).map((r) => [r.item_id, r.q || 0]));
+  const leads = await learnedLeads(env);
   for (const item of all.items.values()) {
     if (!item.active) continue;
     const avail = all.units.filter((u) => u.item_id === item.id && u.status === 'available' && !u.order_id).reduce((s, u) => s + u.qty, 0);
     const coming = all.expected.filter((e) => e.item_id === item.id && !e.order_id).reduce((s, e) => s + stillDue(e), 0);
     const daily = (used.get(item.id) || 0) / 90;
-    const point = (item.min_qty || 0) + daily * (item.lead_days || 7);
+    // Days to arrive as set, or as its deliveries have taken, or a week.
+    const point = (item.min_qty || 0) + daily * (item.lead_days ?? leads.get(item.id) ?? 7);
     const already = [...lines.values()].filter((l) => l.item.id === item.id).reduce((s, l) => s + l.qty, 0);
     if ((item.two_bin || item.min_qty != null || daily > 0) && avail + coming - already <= point && (point > 0 || item.two_bin)) {
       const suggested = Math.max(item.reorder_qty || 0, Math.ceil(point * 2 - (avail + coming)), 1);
@@ -1395,11 +1464,19 @@ export async function pick(env, viewer, input) {
       }
     }
   }
-  if (binItemId) return binScan(env, viewer, o, items.get(binItemId), binLoc, input, needOf(binItemId), at);
+  // Scanned out for the job from anywhere: something not on its list (or more than it lists) is added to it.
+  const addFor = async (itemId, want, need) => {
+    const left = need ? need.qty - need.picked - need.consumed : 0;
+    if (!input.addLine || want == null || want <= left + 1e-9) return need;
+    await env.DB.prepare('INSERT INTO stock_needs (order_id, item_id, text, qty, source, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(o.id, itemId, `${items.get(itemId)?.name || 'Item'} (scanned out)`, Math.round((want - Math.max(0, left)) * 1000) / 1000, 'scan', nowIso(), whoOf(viewer).name).run();
+    return needLines(o, await loadAll(env)).find((l) => l.item?.id === itemId && !l.merged);
+  };
+  if (binItemId) return binScan(env, viewer, o, items.get(binItemId), binLoc, input, await addFor(binItemId, input.qty != null ? qtyOf(input.qty) : null, needOf(binItemId)), at);
 
   const item = items.get(units[0].item_id);
-  if (item.mode === 'bin') return binScan(env, viewer, o, item, null, input, needOf(item.id), at);
-  const need = needOf(item.id);
+  if (item.mode === 'bin') return binScan(env, viewer, o, item, null, input, await addFor(item.id, input.qty != null ? qtyOf(input.qty) : null, needOf(item.id)), at);
+  const need = await addFor(item.id, input.qty != null ? qtyOf(input.qty) : item.mode === 'serial' ? 1 : units[0].qty, needOf(item.id));
   if (!need) throw bad(`${item.name} isn't on this work order. Add it to the requirements first if it's needed.`, 409);
   const left = need.qty - need.picked - need.consumed;
   if (left <= 1e-9) throw bad(`All the ${item.name} needed is already out.`, 409);
@@ -1492,6 +1569,100 @@ async function binReturn(env, viewer, o, item, loc, q, at) {
   }
   await env.DB.batch(stmts);
   return { ok: true, returned: { item: item.name, qty: q, unit: item.unit } };
+}
+
+// Taken out for our own use, not for a job: the workshop's own kit, a repair, a spare for the office.
+// Free stock first; stock held for a job only with a team lead's say-so, and the job then needs it again.
+// What a scan is: a stock label (or serial number), a bin or shelf with one item in it, or an item's barcode.
+async function resolveScan(env, code) {
+  const up = code.toUpperCase();
+  const items = await itemMap(env);
+  let item = null; let units = [];
+  const loc = await locationByCode(env, code);
+  if (loc) {
+    const there = (await env.DB.prepare("SELECT * FROM stock_units WHERE location_id = ? AND status IN ('available', 'reserved') ORDER BY CASE WHEN order_id IS NULL THEN 0 ELSE 1 END, id").bind(loc.id).all()).results || [];
+    const ids = [...new Set(there.map((u) => u.item_id))];
+    if (!ids.length && loc.bin_item) { item = items.get(loc.bin_item); return { item, units: [], loc, byLabel: false }; }
+    if (!ids.length) throw bad(`${loc.code} is empty. Scan the stock's own label.`);
+    if (ids.length > 1) throw bad(`More than one item is in ${loc.code}. Scan the label on the one being taken.`);
+    return { item: items.get(ids[0]), units: there, loc, byLabel: false };
+  }
+  units = (await env.DB.prepare("SELECT * FROM stock_units WHERE (UPPER(code) = ? OR UPPER(serial) = ?) AND status IN ('available', 'reserved') ORDER BY id").bind(up, up).all()).results || [];
+  if (units.length) return { item: items.get(units[0].item_id), units, loc: null, byLabel: true };
+  const label = parseLabel(code);
+  const itemId = label ? await itemForCodes(env, [label.mpn, label.supplierPart, label.gtin]) : await itemForCodes(env, [code]);
+  if (!itemId) {
+    const gone = await env.DB.prepare("SELECT status FROM stock_units WHERE UPPER(code) = ? ORDER BY id DESC LIMIT 1").bind(up).first();
+    if (gone) throw bad(`That label's stock is already ${gone.status === 'picked' ? 'out on a job' : gone.status === 'consumed' ? 'used' : gone.status}.`, 409);
+    throw bad(label ? `${label.mpn || label.supplierPart || label.gtin} isn't a stock item yet.` : `${code} isn't a label, barcode or location on record.`, 404);
+  }
+  item = items.get(itemId);
+  units = (await env.DB.prepare("SELECT * FROM stock_units WHERE item_id = ? AND status IN ('available', 'reserved') ORDER BY CASE WHEN order_id IS NULL THEN 0 ELSE 1 END, id").bind(itemId).all()).results || [];
+  return { item, units, loc: null, byLabel: false };
+}
+
+// A scan to take something out: what it is, how much is free, and the open work orders, those needing it first.
+export async function scanInfo(env, viewer, { code }) {
+  const c = String(code || '').trim();
+  if (!c) throw bad('Scan what\'s being taken.');
+  const { item, units, loc, byLabel } = await resolveScan(env, c);
+  const single = byLabel && units.length === 1 && item.mode === 'serial';
+  const waiting = byLabel && units.some((u) => !u.location_id);
+  const all = await loadAll(env);
+  const day = today();
+  const orders = rankOrders(all.orders.filter((o) => o.status === 'open'), day).map((o) => {
+    const l = needLines(o, all, day).find((x) => x.item?.id === item.id && !x.merged);
+    const left = l ? Math.max(0, l.qty - l.picked - l.consumed) : null;
+    return { id: o.id, key: o.key, summary: o.summary || o.order_summary || '', customer: o.customer || '', team: o.team || '', priority: priorityOf(o, day), needs: left, onList: Boolean(l) };
+  });
+  orders.sort((a, b) => (b.needs > 0) - (a.needs > 0) || (b.onList - a.onList));
+  const free = units.filter((u) => u.status === 'available' && !u.order_id).reduce((t, u) => t + u.qty, 0);
+  const held = units.filter((u) => u.status === 'reserved' || u.order_id).reduce((t, u) => t + u.qty, 0);
+  return { code: c, item: itemBrief(item), single, label: byLabel ? units[0].code : null, location: loc?.code || null, free, held, waiting, orders: orders.slice(0, 80) };
+}
+
+export async function useInternal(env, viewer, input) {
+  const code = String(input.code || '').trim();
+  if (!code) throw bad('Scan what\'s being taken.');
+  const note = text(input.note, 300);
+  const at = cleanAt(input.at);
+  const { item, units, loc, byLabel } = await resolveScan(env, code);
+  const free = units.filter((u) => u.status === 'available' && !u.order_id);
+  const held = units.filter((u) => u.status === 'reserved' || u.order_id);
+  const have = free.reduce((t, u) => t + u.qty, 0) + held.reduce((t, u) => t + u.qty, 0);
+  const one = byLabel && units.length === 1 && item.mode === 'serial';
+  // How many (unless it's one labelled thing) and what it's for, asked before anything's taken.
+  if ((!one && input.qty == null) || input.note === undefined) return { ok: true, ask: true, askQty: !one, item: itemBrief(item), free: free.reduce((t, u) => t + u.qty, 0), held: held.reduce((t, u) => t + u.qty, 0), location: loc?.code || null, label: one ? units[0].code : null };
+  if (!note) throw bad('Say what it\'s for.');
+  const q = one ? units[0].qty : qtyOf(input.qty);
+  if (q <= 0) throw bad('Enter how many are being taken.');
+  const freeQty = free.reduce((t, u) => t + u.qty, 0);
+  if (q > freeQty + 1e-9 && held.length && !input.takeHeld) {
+    const keys = [...new Set((await Promise.all(held.filter((u) => u.order_id).map((u) => orderById(env, u.order_id).catch(() => null)))).filter(Boolean).map((o) => o.key))];
+    throw bad(`${freeQty ? `Only ${freeQty} ${item.unit} is free; the rest is` : 'It\'s all'} held for ${keys.join(', ') || 'a job'}. Take it anyway? That job will need it again.`, 409, { confirm: 'takeHeld' });
+  }
+  if (q > freeQty + 1e-9 && held.length) needLead(viewer);
+  if (q > have + 1e-9 && !input.shortOk) throw bad(`The records show only ${have} ${item.unit}. Take ${q} anyway?`, 409, { confirm: 'shortOk' });
+  const stmts = [];
+  const touched = new Set();
+  let left = q;
+  for (const u of [...free, ...held]) {
+    if (left <= 1e-9) break;
+    const take = Math.min(left, u.qty);
+    if (u.order_id) touched.add(u.order_id);
+    stmts.push(...changePart(env, viewer, u, take, { status: 'consumed', order_id: null, consumed_at: at }, { action: 'internal', at, note: note }));
+    left -= take;
+  }
+  // More taken than the records showed: recorded, so the place can be counted.
+  if (left > 1e-9) {
+    stmts.push(insertUnit(env, { item_id: item.id, qty: left, location_id: loc?.id || null, status: 'consumed', consumed_at: at, received_at: at, note: 'Taken beyond what the records showed' }));
+    stmts.push(move(env, viewer, { action: 'internal', at, itemId: item.id, unitId: 'last', qty: left, toStatus: 'consumed', note: `${note} · more than the records showed; count it` }));
+    stmts.push(labelNew(env));
+  }
+  await env.DB.batch(stmts);
+  for (const u of units) if (u.location_id) await env.DB.prepare('UPDATE stock_locations SET full = 0, full_at = NULL, full_by = NULL WHERE id = ? AND full = 1').bind(u.location_id).run();
+  if (touched.size) await allocate(env, { orderIds: [...touched], viewer: SYSTEM });
+  return { ok: true, taken: { item: item.name, qty: q, unit: item.unit } };
 }
 
 // Bringing picked stock back to a shelf. Back to being held for the job, unless the job's been

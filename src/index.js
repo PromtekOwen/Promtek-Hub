@@ -140,6 +140,13 @@ export default {
         if (p === '/api/tablet/lock' && request.method === 'POST') { await Tablet.lock(env, request); return withCookie({ ok: true }, Tablet.clearCookie()); }
         // The same account on the workshop PC: the stock board and the label printer's queue, with nobody signed in.
         if (p.startsWith('/api/station/') && request.headers.get('x-hub-station') === '1') return json(await (await import('./station.js')).route(env, request, url));
+        // The station's Stock, used as whoever chose their name on it: their own stock rights, never admin.
+        if (p.startsWith('/api/stock/') && request.headers.get('x-hub-station') === '1') {
+          const as = request.headers.get('x-hub-as');
+          const who = as ? await tabletViewer(env, as) : null;
+          if (!who) return json({ error: 'Choose who you are on the workshop station first.', stationWho: true }, 401);
+          return await route(request, env, url, { ...who, station: true });
+        }
         const session = await Tablet.sessionOf(env, request);
         real = session ? await tabletViewer(env, session.accountId) : null;
         if (!real) {
@@ -1268,6 +1275,9 @@ async function route(request, env, url, user) {
         locations: () => S.locations(env),
         putaway: () => S.putaway(env, user, q('item')),
         expected: () => S.expectedList(env),
+        waiting: () => S.waiting(env),
+        'put-in': () => S.putIn(env, user, { code: q('code') }),
+        'scan-info': () => S.scanInfo(env, user, { code: q('code') }),
         buy: () => S.buyList(env, user),
         panels: () => S.panels(env),
         'take-from': () => S.takeFromPreview(env, q('id')),
@@ -1289,7 +1299,7 @@ async function route(request, env, url, user) {
     if (method === 'POST') {
       const post = {
         sync: (b) => S.syncOrders(env, { force: true }), item: S.itemSave, 'item-remove': S.itemRemove, alias: S.addAlias, location: S.locationSave, 'location-remove': S.locationRemove,
-        intake: S.intake, 'intake-issue': S.intakeIssue, expected: S.expectedSave, 'expected-remove': S.expectedRemove, ordered: S.markOrdered,
+        intake: S.intake, 'put-in': S.putIn, internal: S.useInternal, 'intake-issue': S.intakeIssue, expected: S.expectedSave, 'expected-remove': S.expectedRemove, ordered: S.markOrdered,
         need: S.needAdd, 'need-set': S.needSet, manual: S.addManualOrder, panel: S.panelSave, 'panel-remove': S.panelRemove, 'panel-apply': S.panelApply,
         priority: S.setPriority, 'take-from': S.takeFrom, reassign: S.reassign, hold: S.hold, 'order-status': S.setOrderStatus,
         pick: S.pick, return: S.giveBack, quarantine: S.quarantine, 'quarantine-release': S.releaseQuarantine, relocate: S.relocate,

@@ -204,6 +204,13 @@ export const FEATURES = [
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),
   f('stock', 'workshopstation', 'The workshop PC, signed in as the tablet account, is a Workshop station: a board of what\'s due, ready to pick, running low and moved today, with a scan box for any code', '2026-11-28'),
   f('stock', 'printqueue', 'Labels print on the workshop label printer from any phone, tablet or computer while the workshop station is on, and come as a PDF when it isn\'t', '2026-11-28'),
+  f('stock', 'camerabox', 'The camera reads only the barcode lined up in its box, when you tap', '2026-11-28'),
+  f('stock', 'labelfirst', 'Taking stock in prints its labels first: stick them on, scan one, then say where it\'s going', '2026-11-28'),
+  f('stock', 'scanout', 'Scan out: one button for everything going out, for any job (added to its list if it isn\'t on it) or for our own use', '2026-11-28'),
+  f('stock', 'stationstock', 'Scan anything on the workshop station: it asks who (or if it\'s still them), then in or out', '2026-11-28'),
+  f('stock', 'twobin', 'Two-bin items get a label with their own barcode for each bin', '2026-11-28'),
+  f('stock', 'itemsearch', 'Search the items in Stock settings', '2026-11-28'),
+  f('stock', 'learnedlead', 'Days to arrive worked out from past deliveries, and costs and prices only shown to managers', '2026-11-28'),
   f('stock', 'labelsize', 'The label size is set in Stock settings, 44 × 97 mm to start with for the WAGO printer\'s labels, with a test label button', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 

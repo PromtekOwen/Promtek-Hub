@@ -3000,9 +3000,13 @@ p .cust-shield { width: 18px; height: 18px; }
 .st-scan { display: flex; gap: .45rem; margin: .2rem 0 .8rem; }
 .st-scan input { flex: 1; min-width: 0; font-size: 1.05rem; letter-spacing: .02em; }
 .st-cam { padding-left: .7rem; padding-right: .7rem; display: inline-flex; align-items: center; }
-.st-camera { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; }
-.st-camera video { width: 100%; max-height: 80vh; object-fit: cover; }
-.st-camera-frame { position: absolute; top: 50%; left: 50%; width: min(80vw, 420px); height: 140px; transform: translate(-50%, -60%); border: 3px solid rgba(255,255,255,.85); border-radius: 12px; pointer-events: none; }
+.st-camera { position: fixed; inset: 0; z-index: 1000; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .8rem; padding: .5rem; }
+.st-camera-view { position: relative; width: 100%; max-height: 72vh; overflow: hidden; cursor: crosshair; }
+.st-camera video { display: block; width: 100%; max-height: 72vh; object-fit: cover; }
+.st-camera-frame { position: absolute; top: 50%; left: 50%; width: min(78%, 440px); height: min(34vw, 190px); transform: translate(-50%, -50%); border: 3px solid #fff; border-radius: 12px; pointer-events: none; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .45); }
+.st-camera-hint { color: #fff; margin: 0; text-align: center; font-weight: 600; }
+.st-camera-btns { display: flex; gap: .6rem; }
+.st-camera-go { min-width: 9rem; }
 .st-head-top { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .st-head-prio { display: flex; flex-direction: column; align-items: flex-end; gap: .35rem; }
 .st-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .6rem 1rem; margin: .9rem 0 0; }
@@ -3635,3 +3639,37 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .wip-h-row .wip-h { margin-bottom: 0; }
 .wip-drill-meta { display: flex; flex-wrap: wrap; gap: .3rem; margin: .25rem 0 .15rem; }
 .wip-drill-meta span { font-size: .78rem; font-weight: 600; background: var(--tint); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: .1rem .5rem; }
+.st-setsearch { display: flex; align-items: center; gap: .75rem; margin: .8rem 0; flex-wrap: wrap; }
+.st-setsearch input { flex: 1 1 260px; min-width: 0; }
+.st-next { background: var(--tint); border-radius: 10px; padding: .6rem .8rem; margin: .8rem 0; }
+.st-waiting { list-style: none; margin: 0; padding: 0; }
+.st-waiting li { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .55rem 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.station-as { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.station-as-btns { display: flex; gap: .6rem; flex-wrap: wrap; }
+.station-who .station-top input { flex: 1 1 auto; font-size: 1.15rem; padding: .8rem 1rem; }
+.station-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .75rem; margin-top: 1rem; }
+.station-person { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 1.1rem 1rem; font: inherit; font-size: 1.1rem; font-weight: 700; color: var(--ink); cursor: pointer; box-shadow: var(--shadow); text-align: left; }
+.station-person:hover, .station-person:focus-visible { border-color: var(--blue); outline: none; }
+/* Stock: the Scan out button, where Log time sits elsewhere, and its pop-up */
+.st-scan-fab { border: 0; cursor: pointer; font-family: inherit; }
+.st-scan-fab svg { stroke-width: 2.2; }
+#st-settings-root .st-scan-fab { display: none; }
+.st-out { width: min(640px, 94vw); }
+.st-out-head { display: flex; justify-content: space-between; align-items: center; }
+.st-out-head h3 { margin: 0; }
+.st-out-item { display: flex; flex-direction: column; gap: .15rem; background: var(--tint); border-radius: 10px; padding: .6rem .8rem; margin: .6rem 0; }
+.st-out-choice { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+.st-out-choice .btn { padding: 1rem; font-size: 1.05rem; }
+.st-out-done { background: var(--tint); border-left: 4px solid var(--ok); border-radius: 8px; padding: .5rem .75rem; font-weight: 600; }
+.st-out-jobs { list-style: none; margin: .6rem 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+.st-out-jobs li button { display: flex; justify-content: space-between; gap: .8rem; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); padding: .6rem .2rem; font: inherit; color: inherit; cursor: pointer; }
+.st-out-jobs li button:hover, .st-out-jobs li button:focus-visible { background: var(--tint); outline: none; }
+.st-out input[type=search] { width: 100%; margin-top: .4rem; }
+.station-who-dialog { width: min(760px, 94vw); border: 0; border-radius: 18px; padding: 1.4rem 1.5rem; box-shadow: var(--shadow); background: var(--surface); color: var(--ink); }
+.station-who-dialog::backdrop { background: rgba(10, 30, 45, .45); }
+.station-who-dialog h2 { margin: 0 0 .6rem; }
+.station-who-head { display: flex; justify-content: space-between; align-items: center; }
+.station-who-dialog input[type=search] { width: 100%; font-size: 1.15rem; padding: .75rem 1rem; }
+.station-who-btns { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: .8rem; }
+.station-who-btns .btn { padding: .9rem 1.3rem; font-size: 1.05rem; }
+.station-who-dialog .station-people { max-height: 55vh; overflow: auto; }

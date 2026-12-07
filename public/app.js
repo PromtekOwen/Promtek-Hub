@@ -203,7 +203,7 @@ const STATION_DEVICE = isStationDevice();
 let stationShowing = false;
 function stationShow() {
   stationShowing = true;
-  mountStation(view, band, { onUseHub: () => { stationShowing = false; tabletPicker(); } });
+  mountStation(view, band, { onUseHub: () => { stationShowing = false; tabletPicker(); }, helpers: { api, toast, saveFile } });
 }
 let tabletPicking = false;
 let tabletPick = null;      // { people, chosen, pin, error, busy }
@@ -11196,7 +11196,8 @@ function logFab() {
   let fab = document.getElementById('log-fab');
   const route = currentRoute();
   const home = route === '#/';
-  const show = home || (route !== '#/log' && !tracker?.timer?.current && screenItems({ inView: false }).length > 0);
+  // Stock has its own Scan out button in the same place.
+  const show = home || (route !== '#/log' && route !== '#/stock' && !tracker?.timer?.current && screenItems({ inView: false }).length > 0);
   if (!show) { if (fab) fab.remove(); document.body.classList.remove('has-log-fab'); return; }
   if (!fab) { fab = document.createElement('a'); fab.id = 'log-fab'; fab.href = '#/log'; document.body.appendChild(fab); }
   document.body.classList.add('has-log-fab');

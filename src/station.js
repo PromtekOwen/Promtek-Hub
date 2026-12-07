@@ -89,7 +89,7 @@ export async function board(env) {
     LEFT JOIN stock_locations l ON l.id = COALESCE(m.to_location, m.from_location) ORDER BY m.at DESC LIMIT 12`).all().catch(() => ({ results: [] }))).results || [];
   const queue = (await env.DB.prepare("SELECT id, status, count, kind, requested_name, created_at, done_at, error FROM stock_print_jobs WHERE status IN ('queued', 'printing') OR created_at > ? ORDER BY id DESC LIMIT 8")
     .bind(new Date(Date.now() - 8 * 3600_000).toISOString()).all()).results || [];
-  return { ...S.forViewer(STATION_VIEWER, dash), moves, queue, size: await labelSize(env), at: nowIso() };
+  return { ...S.forViewer(STATION_VIEWER, dash), moves, queue, size: await labelSize(env), at: nowIso(), jiraBaseUrl: env.JIRA_BASE_URL || null };
 }
 
 export async function lookup(env, code) {
@@ -105,5 +105,7 @@ export async function route(env, request, url) {
   if (p === '/api/station/done' && request.method === 'POST') return done(env, body);
   if (p === '/api/station/lookup' && request.method === 'GET') return lookup(env, url.searchParams.get('code'));
   if (p === '/api/station/test' && request.method === 'POST') return testLabel(env, STATION_VIEWER);
+  // Who's using the station's Stock: everyone who works here, as on the tablet.
+  if (p === '/api/station/people' && request.method === 'GET') return { people: (await (await import('./tablet.js')).people(env)).people.map(({ id, name, avatar }) => ({ id, name, avatar })) };
   throw bad('Not found.', 404);
 }
