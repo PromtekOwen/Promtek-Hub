@@ -53,6 +53,31 @@ async function datedByOrder(env, region, from, to) {
   return out;
 }
 
+// Each order's invoices that were raised but not paid by a day: what was owed then, and since when.
+async function unpaidBy(env, region, day) {
+  const out = new Map();
+  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
+  if (!orders.length) return out;
+  const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
+  const byId = new Map(orders.map((o) => [o.issue_id, o]));
+  const value = (o) => (o.token_only ? 0 : (over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0));
+  for (const part of chunk(orders.map((o) => o.issue_id), IN - 2)) {
+    const { results } = await env.DB.prepare(
+      `SELECT order_id, issue_key, share, summary, issuetype, status, status_cat, inv_date, paid_at FROM wip_items
+        WHERE level = 1 AND order_id IN (${marks(part.length)}) AND inv_date IS NOT NULL AND inv_date <= ? AND (paid_at IS NULL OR paid_at > ?)`
+    ).bind(...part, day, `${day}T23:59:59`).all();
+    for (const i of results) {
+      if (!isInvoice(i) || isTokenInvoice(i)) continue;
+      const st = invoiceState(i);
+      if (st.cancelled || !(st.invoiced || st.paid)) continue;
+      const o = byId.get(i.order_id);
+      if (!out.has(o.issue_key)) out.set(o.issue_key, []);
+      out.get(o.issue_key).push({ item: i.issue_key, note: String(i.summary || '').trim(), kind: 'owed', date: i.inv_date, amount: value(o) * (Number(i.share) || 0) });
+    }
+  }
+  return out;
+}
+
 // One order's month: what it's worth and what happened to it.
 export function ledgerRow(r, { dated = null, prevDone = null } = {}) {
   const money = r.value !== null && r.value !== undefined;
@@ -85,7 +110,7 @@ export function ledgerRow(r, { dated = null, prevDone = null } = {}) {
 }
 
 const ZERO = () => ({
-  orders: 0, active: 0, parkedCounted: 0, orderBook: 0, workValue: 0, invoiced: 0, paid: 0, vsInvoiced: 0, vsPaid: 0, owed: 0, unrealised: 0,
+  orders: 0, active: 0, parkedCounted: 0, orderBook: 0, activeBook: 0, parkedBook: 0, workValue: 0, invoiced: 0, paid: 0, vsInvoiced: 0, vsPaid: 0, owed: 0, unrealised: 0,
   workIn: 0, invoicedIn: 0, paidIn: 0, newCount: 0, newValue: 0, finishedCount: 0, finishedValue: 0,
   parked: { orders: 0, value: 0, workValue: 0, invoiced: 0, paid: 0, vsInvoiced: 0, vsPaid: 0 },
 });
@@ -101,7 +126,7 @@ export function monthTotals(lines) {
       if (l.finishedNow) { t.finishedCount++; t.finishedValue += l.value || 0; }
       if (l.counted) {
         t.orders++;
-        if (l.group === 'active') t.active++; else t.parkedCounted++;
+        if (l.group === 'active') { t.active++; t.activeBook += l.value || 0; } else { t.parkedCounted++; t.parkedBook += l.value || 0; }
         t.orderBook += l.value || 0; t.workValue += l.workValue || 0; t.invoiced += l.invoicedValue || 0; t.paid += l.paidValue || 0;
         t.vsInvoiced += l.vsInvoiced || 0; t.vsPaid += l.vsPaid || 0;
         if (l.group === 'active') t.unrealised += (l.value || 0) - (l.workValue || 0);
@@ -207,16 +232,19 @@ export async function period(env, viewer, { region, from, to, lines = false } = 
     const s = before.totals?.[d] || null;
     totals[d] = {
       ...flows,
-      ...(e ? { orders: e.orders, active: e.active, parkedCounted: e.parkedCounted, orderBook: e.orderBook, workValue: e.workValue, invoiced: e.invoiced, paid: e.paid,
+      ...(e ? { orders: e.orders, active: e.active, parkedCounted: e.parkedCounted, orderBook: e.orderBook, activeBook: e.activeBook, parkedBook: e.parkedBook, workValue: e.workValue, invoiced: e.invoiced, paid: e.paid,
         vsInvoiced: e.vsInvoiced, vsPaid: e.vsPaid, owed: e.owed, unrealised: e.unrealised, parked: e.parked } : {}),
       start: s ? { vsInvoiced: s.vsInvoiced, vsPaid: s.vsPaid, owed: s.owed, orderBook: s.orderBook, workValue: s.workValue } : null,
       months: list.length, monthsWithOrders: withOrders.length, avgWorkIn: withOrders.length ? flows.workIn / withOrders.length : null,
       avgInvoicedIn: withOrders.length ? flows.invoicedIn / withOrders.length : null, avgPaidIn: withOrders.length ? flows.paidIn / withOrders.length : null,
     };
   }
+  const [ty, tm] = to.split('-').map(Number);
+  const endDay = to === now ? new Date().toISOString().slice(0, 10) : new Date(Date.UTC(ty, tm, 0)).toISOString().slice(0, 10);
+  const owedItems = await unpaidBy(env, region, endDay);
   const orders = orderOver(withOrders).map((o) => {
     const { firstIndex, lastIndex, ...rest } = o;
-    return { ...rest, workIn: round2(o.workIn), invoicedIn: round2(o.invoicedIn), paidIn: round2(o.paidIn) };
+    return { ...rest, workIn: round2(o.workIn), invoicedIn: round2(o.invoicedIn), paidIn: round2(o.paidIn), items: [...o.items, ...(owedItems.get(o.key) || [])] };
   }).sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }));
   const series = list.map((m) => ({ month: m.month, live: m.live, hasOrders: m.hasOrders, dated: m.dated, hasPrev: m.hasPrev, totals: m.totals, ...(lines ? { lines: m.lines } : {}) }));
   return {

@@ -229,7 +229,8 @@ export const FEATURES = [
   f('wip', 'workvsinvoiced', 'Work vs Invoiced and Work vs Paid: the value of work done (from non admin progress) against what\'s been invoiced and paid', '2026-11-28'),
   f('wip', 'counted', 'Parked orders (On Hold, Snagging, Awaiting Payment, Documentation Check, Backlog) only count in a month something happened on them, with the rest shown on their own', '2026-11-28'),
   f('wip', 'periods', 'The Summary by month, quarter, financial year or any run of months, showing what happened in that time', '2026-11-28'),
-  f('wip', 'tapfigures', 'Tap any WIP figure for the orders behind it', '2026-11-28'),
+  f('wip', 'tapfigures', 'Tap any WIP figure for the orders behind it, each with its progress, invoiced and paid, and the dates of its invoices', '2026-11-28'),
+  f('wip', 'divisionswitch', 'The WIP Summary and Overview figures for both divisions, or Projects or Service alone', '2026-11-28'),
   f('wip', 'yeartab', 'The year\'s workbook has a tab with every order over the whole year, and a tab of each month\'s Work vs Invoiced', '2026-11-28'),
 
   // Invoicing
