@@ -629,6 +629,33 @@ function cleanItem(input) {
   return out;
 }
 
+// The suppliers, manufacturers and categories to choose from: those on items, and those added to the lists.
+const LIST_KINDS = ['supplier', 'manufacturer', 'category'];
+export async function lists(env) {
+  let stored = {};
+  try { stored = JSON.parse((await env.DB.prepare("SELECT value FROM sync_state WHERE key = 'stock_lists'").first())?.value || '{}'); } catch { stored = {}; }
+  const out = {};
+  for (const k of LIST_KINDS) {
+    const used = ((await env.DB.prepare(`SELECT DISTINCT ${k} AS v FROM stock_items WHERE ${k} IS NOT NULL AND TRIM(${k}) != ''`).all()).results || []).map((r) => r.v.trim());
+    const seen = new Map();
+    for (const v of [...(stored[k] || []), ...used]) if (!seen.has(v.toLowerCase())) seen.set(v.toLowerCase(), v);
+    out[k] = [...seen.values()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
+  }
+  return out;
+}
+export async function listAdd(env, viewer, { kind, value }) {
+  if (!LIST_KINDS.includes(kind)) throw bad('That isn\'t a list.');
+  const v = String(value || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  if (!v) throw bad('Type the new one first.');
+  let stored = {};
+  try { stored = JSON.parse((await env.DB.prepare("SELECT value FROM sync_state WHERE key = 'stock_lists'").first())?.value || '{}'); } catch { stored = {}; }
+  const list = stored[kind] || [];
+  if (!list.some((x) => x.toLowerCase() === v.toLowerCase())) list.push(v);
+  stored[kind] = list;
+  await env.DB.prepare("INSERT INTO sync_state (key, value) VALUES ('stock_lists', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(stored)).run();
+  return { value: v, lists: await lists(env) };
+}
+
 export async function itemSave(env, viewer, input) {
   const v = cleanItem(input);
   const aliases = [...new Set((Array.isArray(input.aliases) ? input.aliases : String(input.aliases || '').split(/[\n,]/)).map((a) => String(a).trim()).filter((a) => a.length >= 2))].slice(0, 30);
@@ -637,9 +664,15 @@ export async function itemSave(env, viewer, input) {
   // Only managers say what's sold through Quoter, what it costs and when to reorder it.
   if (!canManage(viewer)) Object.assign(v, { sellable: 0, sell_price: null, unit_cost: null, lead_days: null, min_qty: null, reorder_qty: null });
   if (id) {
-    // Anyone can add a new item while taking stock in; changing one already on record is for managers.
-    needManage(viewer);
+    // Anyone can add a new item while taking stock in, and put it right while none of it has come in yet
+    // (the wrong kind, a typo); changing one already on record is for managers.
     was = await itemById(env, id);
+    if (!canManage(viewer)) {
+      const used = await env.DB.prepare('SELECT 1 FROM stock_units WHERE item_id = ? LIMIT 1').bind(id).first();
+      if (used || was.created_by !== whoOf(viewer).name) needManage(viewer);
+    }
+    // Anything the form didn't send stays as it was (the short form at Intake leaves out costs and reorder figures).
+    for (const f of ITEM_FIELDS) if (input[f] === undefined) v[f] = was[f];
     if (!v.code) v.code = was.code;
     if (await env.DB.prepare('SELECT id FROM stock_items WHERE UPPER(code) = UPPER(?) AND id != ?').bind(v.code, id).first()) throw bad(`An item already has the code ${v.code}.`);
     await env.DB.prepare(`UPDATE stock_items SET ${ITEM_FIELDS.map((f) => `${f} = ?`).join(', ')}, edited_at = ? WHERE id = ?`).bind(...ITEM_FIELDS.map((f) => v[f]), nowIso(), id).run();
@@ -924,7 +957,7 @@ export async function intake(env, viewer, input) {
   const item = await itemById(env, input.itemId);
   const later = labelFirst(item) && !input.location;
   const loc = later ? null : await locationByCode(env, input.location);
-  if (!loc && !later) throw bad('Scan the location it\'s going into.');
+  if (!loc && !later) throw bad(input.location ? `${String(input.location).trim()} isn't a location on record. Scan the shelf or bin label.` : 'Scan the location it\'s going into.');
   // A bin holds one item: the one it's for, or whatever goes in it first.
   if (loc?.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
   const exp = num(input.expectedId) ? await env.DB.prepare('SELECT * FROM stock_expected WHERE id = ?').bind(num(input.expectedId)).first() : null;
@@ -1013,7 +1046,7 @@ export async function putIn(env, viewer, input) {
     return { unit: { id: unit.id, code: unit.code, qty: unit.qty, serial: unit.serial }, item: itemBrief(item), others, already: where?.code || null, putaway: await putaway(env, viewer, item.id) };
   }
   const loc = await locationByCode(env, input.location);
-  if (!loc) throw bad('Scan the location it\'s going into.');
+  if (!loc) throw bad(String(input.location || '').trim() ? `${String(input.location).trim()} isn't a location on record. Scan the shelf or bin label.` : 'Scan the location it\'s going into.');
   if (loc.kind === 'bin' && loc.bin_item && loc.bin_item !== item.id) throw bad(`${loc.code} is the bin for ${(await itemById(env, loc.bin_item).catch(() => null))?.name || 'another item'}.`);
   const list = [unit];
   if (input.all && !unit.location_id) {

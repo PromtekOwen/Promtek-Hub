@@ -2,6 +2,8 @@
 // while it's open, prints the labels anyone sends to the workshop printer: the PC's default printer,
 // with Chrome started with --kiosk --kiosk-printing so they print without a dialog.
 
+import { installScanEnter } from './scan-enter.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const call = async (path, options = {}) => {
@@ -280,6 +282,7 @@ async function load() {
 
 export function mountStation(view, band, { onUseHub, helpers = null }) {
   hostView = view; hostBand = band; useHub = onUseHub; hubHelpers = helpers;
+  installScanEnter();
   document.body.classList.add('station-mode');
   draw();
   load();

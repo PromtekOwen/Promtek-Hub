@@ -211,6 +211,11 @@ export const FEATURES = [
   f('stock', 'twobin', 'Two-bin items get a label with their own barcode for each bin', '2026-11-28'),
   f('stock', 'itemsearch', 'Search the items in Stock settings', '2026-11-28'),
   f('stock', 'learnedlead', 'Days to arrive worked out from past deliveries, and costs and prices only shown to managers', '2026-11-28'),
+  f('stock', 'scanlocation', 'The location stock goes into is scanned from its label, with suggestions of where to put it', '2026-11-28'),
+  f('stock', 'autoenter', 'Barcode scanners that don\'t send Enter work without pressing it', '2026-11-28'),
+  f('stock', 'fixnewitem', 'Put right an item you\'ve just made, such as its kind, before any of it\'s taken in', '2026-11-28'),
+  f('stock', 'lists', 'Supplier, manufacturer and category lists that narrow as you type, with new ones added to them', '2026-11-28'),
+  f('stock', 'labelnudge', 'Line labels up on the printer: move the print and change its size, checked with a framed test label', '2026-11-28'),
   f('stock', 'labelsize', 'The label size is set in Stock settings, 44 × 97 mm to start with for the WAGO printer\'s labels, with a test label button', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 

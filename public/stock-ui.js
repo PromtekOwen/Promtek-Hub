@@ -3,6 +3,8 @@
 // keyboard-wedge scanner or the camera, and scans made with no signal are kept
 // and sent once it's back.
 
+import { installScanEnter } from './scan-enter.js';
+
 let H = null; // helpers from the hub: api, esc, toast, saveFile, me, render
 const view = document.getElementById('view');
 
@@ -19,6 +21,8 @@ const S = {
 const QUEUE_KEY = 'hub.stock.queue';
 
 export function init(helpers) {
+  installCombos();
+  installScanEnter();
   if (H) { H = helpers; return; }
   H = helpers;
   view.addEventListener('click', (e) => { if (here()) onClick(e); });
@@ -281,6 +285,11 @@ function intakeHtml() {
       <section class="card"><h3>Expected ${dueNow.length ? 'now' : 'deliveries'}</h3>${expectedTable(dueNow.length ? dueNow : exp, true)}</section>`;
   } else if (st.kind === 'manual') body = manualHtml(st);
   else if (st.kind === 'put') body = putHtml(st);
+  else if (st.kind === 'fix') body = `<button class="linklike" data-st-fixback>‹ Back</button>
+    <form class="card" data-st-form="newitem"><h3>Edit ${esc(st.item.name)}</h3><input type="hidden" name="id" value="${st.item.id}">
+      <p class="muted small">Putting it right before any of it's taken in: the kind (one at a time with its own label, by quantity, or a bin item), its name, codes or supplier.</p>
+      ${itemFields(st.item, { compact: true })}
+      <button class="btn" type="submit">Save and carry on taking it in</button></form>`;
   else if (st.kind === 'item') body = receiveHtml(st);
   else if (st.kind === 'issue') body = issueHtml(st);
   else if (st.kind === 'unit' || st.kind === 'location') body = scannedHtml(st);
@@ -305,6 +314,74 @@ function lastIntakeHtml() {
     <button class="linklike" data-st-dismiss>Done</button></p></section>`;
 }
 
+// ---------- suppliers, manufacturers and categories: a list that narrows as it's typed ----------
+
+const COMBO_NAMES = { supplier: 'supplier', manufacturer: 'manufacturer', category: 'category' };
+function comboHtml(kind, label, value, placeholder) {
+  return `<label class="st-combo-wrap">${label} <span class="st-combo"><input name="${kind}" value="${esc(value || '')}" data-st-combo="${kind}" autocomplete="off" role="combobox" aria-expanded="false" aria-autocomplete="list"${placeholder ? ` placeholder="${esc(placeholder)}"` : ''}>
+    <span class="st-combo-list" role="listbox" hidden></span></span></label>`;
+}
+let comboLists = null;
+let comboLoading = null;
+async function comboData() {
+  if (comboLists) return comboLists;
+  comboLoading = comboLoading || get('lists').then((r) => { comboLists = r; return r; }).finally(() => { comboLoading = null; });
+  return comboLoading;
+}
+function comboShow(el, active = 0) {
+  const box = el.parentElement.querySelector('.st-combo-list');
+  const kind = el.dataset.stCombo;
+  const q = el.value.trim().toLowerCase();
+  const all = comboLists?.[kind] || [];
+  const matches = (q ? all.filter((x) => x.toLowerCase().includes(q)) : all).slice(0, 8);
+  const exact = all.some((x) => x.toLowerCase() === q);
+  const opts = [...matches.map((x) => ({ v: x })), ...(q && !exact ? [{ add: el.value.trim() }] : [])];
+  if (!opts.length) { box.hidden = true; el.setAttribute('aria-expanded', 'false'); return; }
+  box.innerHTML = opts.map((o, k) => o.add
+    ? `<button type="button" class="st-combo-opt add${k === active ? ' on' : ''}" data-combo-add="${esc(o.add)}" tabindex="-1">+ Add "${esc(o.add)}" as a new ${COMBO_NAMES[kind]}</button>`
+    : `<button type="button" class="st-combo-opt${k === active ? ' on' : ''}" data-combo-val="${esc(o.v)}" tabindex="-1">${esc(o.v)}</button>`).join('');
+  box.hidden = false;
+  el.setAttribute('aria-expanded', 'true');
+}
+function comboHide(el) { const box = el?.parentElement?.querySelector('.st-combo-list'); if (box) box.hidden = true; el?.setAttribute('aria-expanded', 'false'); }
+async function comboPick(el, opt) {
+  if (opt.dataset.comboVal !== undefined) { el.value = opt.dataset.comboVal; comboHide(el); return; }
+  try {
+    const r = await post('list-add', { kind: el.dataset.stCombo, value: opt.dataset.comboAdd });
+    comboLists = r.lists;
+    el.value = r.value;
+    H.toast(`"${r.value}" added to the ${COMBO_NAMES[el.dataset.stCombo]}s`);
+  } catch (err) { H.toast(err.message); }
+  comboHide(el);
+}
+function installCombos() {
+  if (window.__stCombos) return;
+  window.__stCombos = true;
+  const open = async (el) => { await comboData().catch(() => null); if (document.activeElement === el) comboShow(el); };
+  document.addEventListener('focusin', (e) => { if (e.target.matches?.('[data-st-combo]')) open(e.target); });
+  document.addEventListener('input', (e) => { if (e.target.matches?.('[data-st-combo]')) { if (comboLists) comboShow(e.target); else open(e.target); } });
+  document.addEventListener('focusout', (e) => { if (e.target.matches?.('[data-st-combo]')) setTimeout(() => { if (document.activeElement !== e.target) comboHide(e.target); }, 150); });
+  // Choosing with the mouse or a finger keeps the focus in the box.
+  document.addEventListener('mousedown', (e) => { if (e.target.closest('.st-combo-opt')) e.preventDefault(); });
+  document.addEventListener('click', (e) => {
+    const opt = e.target.closest('.st-combo-opt');
+    if (!opt) return;
+    e.preventDefault();
+    comboPick(opt.closest('.st-combo').querySelector('[data-st-combo]'), opt);
+  });
+  document.addEventListener('keydown', (e) => {
+    const el = e.target;
+    if (!el.matches?.('[data-st-combo]')) return;
+    const box = el.parentElement.querySelector('.st-combo-list');
+    if (box.hidden) { if (e.key === 'ArrowDown') { e.preventDefault(); comboShow(el); } return; }
+    const opts = [...box.querySelectorAll('.st-combo-opt')];
+    const at = opts.findIndex((o) => o.classList.contains('on'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); comboShow(el, Math.max(0, Math.min(opts.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))); }
+    else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); comboPick(el, opts[at]); }
+    else if (e.key === 'Escape') { e.preventDefault(); comboHide(el); }
+  });
+}
+
 const itemFields = (i = {}, { compact = false } = {}) => `
   <div class="st-grid">
     <label>Name <input name="name" value="${esc(i.name || '')}" required></label>
@@ -312,10 +389,10 @@ const itemFields = (i = {}, { compact = false } = {}) => `
     <label>Kind <select name="mode">${[['serial', 'One at a time (each scanned and labelled)'], ['batch', 'By quantity (boxes and packs)'], ['bin', 'Bin (screws and the like, quantity only)']].map(([k, l]) => `<option value="${k}"${(i.mode || 'batch') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Unit <input name="unit" value="${esc(i.unit || 'each')}" placeholder="each, m, box"></label>
     <label>Weight <select name="weight">${[['light', 'Light'], ['moderate', 'Moderate'], ['heavy', 'Heavy']].map(([k, l]) => `<option value="${k}"${(i.weight || 'light') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label>Category <input name="category" value="${esc(i.category || '')}" placeholder="Contactors, cable, PLCs" list="st-cats"></label>
-    <label>Supplier <input name="supplier" value="${esc(i.supplier || '')}"></label>
+    ${comboHtml('category', 'Category', i.category, 'Contactors, cable, PLCs')}
+    ${comboHtml('supplier', 'Supplier', i.supplier, 'RS, Farnell, CEF')}
     <label>Supplier part no. <input name="supplier_part" value="${esc(i.supplier_part || '')}"></label>
-    <label>Manufacturer <input name="manufacturer" value="${esc(i.manufacturer || '')}"></label>
+    ${comboHtml('manufacturer', 'Manufacturer', i.manufacturer, 'Siemens, Schneider, Omron')}
     <label>Manufacturer part no. <input name="mpn" value="${esc(i.mpn || '')}"></label>
     <label class="st-check"><input type="checkbox" name="two_bin" ${i.two_bin ? 'checked' : ''}> Two-bin: kept in two bins, each labelled with the item's barcode${i.id ? '' : ' (two labels print when it\'s added)'}</label>
     ${!compact && S.me?.canManage ? `<label>Unit cost (£) <input name="unit_cost" type="number" min="0" step="0.01" value="${i.unit_cost ?? ''}"></label>
@@ -387,7 +464,7 @@ function receiveHtml(st) {
   return `<button class="linklike" data-st-cancel>‹ Back</button>
     <form class="card" data-st-form="receive"><h3>${esc(i.name)}</h3>
       ${st.label ? `<p class="st-read small">Read from the label: ${labelSummary(L)}</p>` : ''}
-      <p class="muted">${esc(i.code || '')}${i.supplier ? ` · ${esc(i.supplier)}` : ''} · ${esc({ batch: 'By quantity', serial: 'One at a time', bin: 'Bin item' }[i.mode])}</p>
+      <p class="muted">${esc(i.code || '')}${i.supplier ? ` · ${esc(i.supplier)}` : ''} · ${esc({ batch: 'By quantity', serial: 'One at a time', bin: 'Bin item' }[i.mode])}${S.made?.has(i.id) || S.me?.canManage ? ` · <button class="linklike" type="button" data-st-itemfix>${S.made?.has(i.id) ? 'Wrong? Edit the item' : 'Edit the item'}</button>` : ''}</p>
       ${exp.length ? `<label>Which delivery is it? <select name="expectedId" data-st-expsel>${exp.map((e) => `<option value="${e.id}"${st.expectedId === e.id ? ' selected' : ''}>${qty(e.qty - e.received_qty - (e.issue_qty || 0))} due${e.order_key ? ` for ${esc(e.order_key)}` : ''}${e.po_ref ? ` · ${esc(e.po_ref)}` : ''}${e.expected_date ? ` · ${day(e.expected_date)}` : ''}</option>`).join('')}<option value="">Not one of these</option></select></label>`
         : '<p class="muted small">Not expected: it goes into free stock, or to a job that needs it.</p>'}
       ${po ? `<p class="small">PO <strong>${esc(po)}</strong></p>` : ''}
@@ -402,14 +479,33 @@ function receiveHtml(st) {
       ${labelFirstUi(i) ? `<p class="st-next"><strong>Next:</strong> its label${(st.each || []).length > 1 || i.mode === 'serial' ? 's' : ''} print${(st.each || []).length > 1 ? '' : 's'} on the workshop printer. Stick ${i.mode === 'serial' ? 'each on its own one' : 'it on'}, then scan a label to say where it's going.</p>
       <div class="row"><button class="btn" type="submit">Take it in and print the label${i.mode === 'serial' ? 's' : ''}</button><button class="btn secondary" type="button" data-st-issue="${st.expectedId || ''}" data-item="${i.id}">Problem with it</button></div>
     </form>` : `<h4>Where it goes</h4>
-      ${sugg.length ? `<div class="st-putaway">${sugg.map((s, k) => `<button type="button" class="st-chip${st.location === s.code || (!st.location && k === 0) ? ' on' : ''}" data-st-loc="${esc(s.code)}"><strong>${esc(s.code)}</strong><span>${esc(s.why)}</span></button>`).join('')}</div>` : '<p class="muted small">No locations yet. They\'re added in the Stock settings.</p>'}
-      <label for="st-recv-loc">Scan the location</label>
-      <div class="st-scan"><input name="location" id="st-recv-loc" value="${esc(st.location || sugg[0]?.code || '')}" autocomplete="off" autocapitalize="characters">
-        <button class="btn secondary st-cam" type="button" data-st-cam="loc" aria-label="Scan the location with the camera">${CAM_ICON}</button></div>
+      ${sugg.length ? suggestedHtml(sugg) : '<p class="muted small">No locations yet. They\'re added in the Stock settings.</p>'}
       <label class="st-check"><input type="checkbox" name="makeUsual" ${i.usual_location ? '' : 'checked'}> Make this where it usually goes</label>
       <label class="st-check"><input type="checkbox" name="shelfFull"> The shelf is full now</label>
+      ${locScanHtml('st-recv-loc')}
       <div class="row"><button class="btn" type="submit">Confirm</button><button class="btn secondary" type="button" data-st-issue="${st.expectedId || ''}" data-item="${i.id}">Problem with it</button></div>
     </form>`}`;
+}
+
+// Where it could go, as a suggestion to walk to: the location itself has to be scanned there.
+function suggestedHtml(sugg) {
+  return `<p class="small" style="margin:.4rem 0 .2rem">Suggested:</p><div class="st-putaway st-suggested">${sugg.map((x) => `<span class="st-chip"><strong>${esc(x.code)}</strong><span>${esc(x.why)}</span></span>`).join('')}</div>`;
+}
+function locScanHtml(id) {
+  return `<label for="${id}">Scan the location's label where you put it</label>
+    <div class="st-scan"><input name="location" id="${id}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Scan the shelf or bin label" data-st-mustscan>
+      <button class="btn secondary st-cam" type="button" data-st-cam="loc" aria-label="Scan the location with the camera">${CAM_ICON}</button></div>
+    <p class="muted small st-mustscan-note">It has to be scanned from the label on the shelf or bin, so it's always where the stock really went.</p>`;
+}
+// A location typed or pasted rather than scanned isn't taken.
+function scannedLocation(form) {
+  const box = form.querySelector('[data-st-mustscan]');
+  if (!box) return true;
+  if (box.value.trim() && box.dataset.scanned === '1') return true;
+  beep(false);
+  H.toast(box.value.trim() ? 'Scan the location\'s label: a typed location isn\'t taken.' : 'Scan the location\'s label where you put it.');
+  box.value = ''; box.focus();
+  return false;
 }
 
 // Bin items and two-bin items go straight to their place; everything else is labelled first, then put away.
@@ -444,13 +540,11 @@ function putHtml(st) {
       <p class="muted">Label <strong>${esc(st.unit.code)}</strong>${st.unit.serial ? ` · SN ${esc(st.unit.serial)}` : ''} · ${qty(st.unit.qty)} ${esc(st.item.unit || '')}</p>
       ${st.already ? `<p class="st-flag">This is already in ${esc(st.already)}: putting it somewhere else moves it.</p>` : ''}
       <h4>Where it's going</h4>
-      ${sugg.length ? `<div class="st-putaway">${sugg.map((x, k) => `<button type="button" class="st-chip${st.location === x.code || (!st.location && k === 0) ? ' on' : ''}" data-st-loc="${esc(x.code)}"><strong>${esc(x.code)}</strong><span>${esc(x.why)}</span></button>`).join('')}</div>` : ''}
-      <label for="st-put-loc">Scan the location</label>
-      <div class="st-scan"><input name="location" id="st-put-loc" value="${esc(st.location || sugg[0]?.code || '')}" autocomplete="off" autocapitalize="characters" data-st-scanbox>
-        <button class="btn secondary st-cam" type="button" data-st-cam="loc" aria-label="Scan the location with the camera">${CAM_ICON}</button></div>
+      ${sugg.length ? suggestedHtml(sugg) : ''}
       ${more ? `<label class="st-check"><input type="checkbox" name="all" checked> The other ${more} from this delivery go here too</label>` : ''}
       <label class="st-check"><input type="checkbox" name="makeUsual" ${st.item.usual_location ? '' : 'checked'}> Make this where it usually goes</label>
       <label class="st-check"><input type="checkbox" name="shelfFull"> The shelf is full now</label>
+      ${locScanHtml('st-put-loc')}
       <button class="btn" type="submit">Put it here</button>
     </form>`;
 }
@@ -705,7 +799,7 @@ function deliveriesHtml() {
 
 function expectedFormHtml(item) {
   return `<form class="card" data-st-form="expected"><h3 style="margin-top:0">Expect a delivery of ${esc(item.name)}</h3><input type="hidden" name="itemId" value="${item.id}">
-    <div class="st-grid"><label>Quantity <input name="qty" type="number" min="0" step="any" required></label><label>Supplier <input name="supplier" value="${esc(item.supplier || '')}"></label>
+    <div class="st-grid"><label>Quantity <input name="qty" type="number" min="0" step="any" required></label>${comboHtml('supplier', 'Supplier', item.supplier, '')}
       <label>PO number <input name="poRef"></label><label>Expected <input type="date" name="expectedDate"></label>
       <label>Ordered by <select name="team"><option value="">Stock (any team)</option><option>Projecting</option><option>Service</option></select></label></div>
     <button class="btn" type="submit">Save</button> <button class="linklike" type="button" data-st-cancelform>Cancel</button></form>`;
@@ -839,9 +933,7 @@ function setupItemsHtml() {
   const q = String(S.setupItemQuery || '').trim().toLowerCase();
   const items = q ? all.filter((i) => [i.name, i.code, i.mpn, i.supplier_part, i.supplier, i.manufacturer, i.category, ...(i.aliases || [])].some((x) => String(x || '').toLowerCase().includes(q))) : all;
   const e = S.editItem;
-  const cats = [...new Set(items.map((i) => i.category).filter(Boolean))].sort();
-  return `<datalist id="st-cats">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-    ${e ? `<form class="card" data-st-form="item"><h3 style="margin-top:0">${e.id ? `Edit ${esc(e.name)}` : 'New stock item'}</h3><input type="hidden" name="id" value="${e.id || ''}">${itemFields(e)}
+  return `${e ? `<form class="card" data-st-form="item"><h3 style="margin-top:0">${e.id ? `Edit ${esc(e.name)}` : 'New stock item'}</h3><input type="hidden" name="id" value="${e.id || ''}">${itemFields(e)}
       <label>Usual location <select name="usual_location"><option value="">None</option>${(S.locations?.locations || []).map((l) => `<option value="${l.id}"${e.usual_location === l.id ? ' selected' : ''}>${esc(l.code)}</option>`).join('')}</select></label>
       <div class="row"><button class="btn" type="submit">Save</button><button class="linklike" type="button" data-st-cancelform>Cancel</button>${e.id ? `<button class="linklike danger" type="button" data-st-itemdel="${e.id}">Remove item</button>` : ''}</div></form>`
       : `<p class="row"><button class="btn" data-st-itemnew>New stock item</button>${S.me?.canManage ? '<button class="btn secondary" data-st-quoterlist>Bring in from Quoter</button><label class="linklike st-file">or from a Quoter export file<input type="file" accept=".csv,text/csv" data-st-quoter hidden></label>' : ''}</p>`}
@@ -932,7 +1024,11 @@ function setupLabelsHtml() {
     <p class="muted small">The workshop station is the shared tablet sign-in opened on the workshop PC, which prints to the label printer as its default printer. Labels from anyone's phone, tablet or computer print there within a few seconds.</p>
     ${S.me?.canManage ? `<form data-st-form="labelsize" class="st-grid"><label>Width across the roll (mm) <input name="across" type="number" min="15" max="120" step="0.5" value="${size.across}" required></label>
       <label>Length (mm) <input name="length" type="number" min="15" max="300" step="0.5" value="${size.length}" required></label>
-      <div class="row" style="grid-column:1/-1;margin:0"><button class="btn secondary small" type="submit">Save the size</button><button class="btn secondary small" type="button" data-st-printtest>Print a test label</button></div></form>`
+      <p class="muted small" style="grid-column:1/-1;margin:.4rem 0 0">If the test label's frame isn't 1 mm inside the label's edge all round, move the print or change its size here (as the label reads: minus moves it left or up).</p>
+      <label>Move right (mm) <input name="shiftX" type="number" min="-30" max="30" step="0.5" value="${size.shiftX || 0}"></label>
+      <label>Move down (mm) <input name="shiftY" type="number" min="-30" max="30" step="0.5" value="${size.shiftY || 0}"></label>
+      <label>Size (%) <input name="scale" type="number" min="50" max="200" step="1" value="${size.scale || 100}"></label>
+      <div class="row" style="grid-column:1/-1;margin:0"><button class="btn secondary small" type="submit">Save</button><button class="btn secondary small" type="button" data-st-printtest>Print a test label</button></div></form>`
       : `<p class="small">Labels are ${size.across} mm across × ${size.length} mm long.</p>`}
   </section>
   <section class="card"><h3 style="margin-top:0">Labels</h3><p class="muted">Each label has a Code 128 barcode and reads along its length. Stock labels come as stock is taken in, location labels from Locations, and item labels here: for loose stock that isn't in its own bin, as a bin's own label does the job. Ticks here and on Locations print together. A PDF, when that's how they come, is a page for each label: print it at actual size (not fit to page).</p>
@@ -1043,11 +1139,12 @@ async function onClick(e) {
   if ((b = t('[data-st-issue]'))) { S.intakeStep = { kind: 'issue', expectedId: Number(b.dataset.stIssue) || null, itemId: Number(b.dataset.item) || null, back: S.intakeStep }; S.tab = 'intake'; return redraw(); }
   if ((b = t('[data-st-eachdel]'))) { S.intakeStep.each.splice(Number(b.dataset.stEachdel), 1); return redraw(); }
   if ((b = t('[data-st-eachadd]'))) return addEach('');
+  if ((b = t('[data-st-itemfix]'))) { S.intakeStep = { kind: 'fix', item: S.intakeStep.item, back: S.intakeStep }; return redraw(); }
+  if ((b = t('[data-st-fixback]'))) { S.intakeStep = S.intakeStep.back; return redraw(); }
   if ((b = t('[data-st-putgroup]'))) { const g = S.waiting.waiting[Number(b.dataset.stPutgroup)]; S.intakeStep = { kind: 'put', stage: 'scan', units: g.units, item: { id: g.itemId, name: g.item, unit: g.unit } }; return redraw(); }
   if ((b = t('[data-st-printpdf]'))) return printLabels({ units: b.dataset.stPrintpdf }, { pdf: true });
   if ((b = t('[data-st-putback]'))) { S.intakeStep = { ...S.intakeStep, stage: 'scan' }; return redraw(); }
   if ((b = t('[data-st-scanout]'))) return openScanOut();
-  if ((b = t('[data-st-loc]'))) { S.intakeStep.location = b.dataset.stLoc; const box = document.getElementById('st-recv-loc') || document.getElementById('st-put-loc'); if (box) box.value = b.dataset.stLoc; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x === b)); return; }
   if ((b = t('[data-st-useitem]'))) return useItem(Number(b.dataset.stUseitem));
   if ((b = t('[data-st-bcretry]'))) { S.intakeStep.barcode = null; redraw(); return loadBarcode(S.intakeStep.code); }
   if ((b = t('[data-st-bcuse]'))) {
@@ -1123,6 +1220,7 @@ async function onSubmit(e) {
   if (kind === 'pick') return scanPick(fd.code, f);
   if (kind === 'intake') return scanIntake(fd.code, f);
   if (kind === 'put') { f.reset(); return startPut(fd.code).catch((err) => { beep(false); H.toast(err.message); }); }
+  if ((kind === 'putin' || (kind === 'receive' && f.querySelector('[data-st-mustscan]'))) && !scannedLocation(f)) return;
   if (kind === 'putin') return act(btn, async () => {
     const st = S.intakeStep;
     const all = f.querySelector('[name=all]')?.checked;
@@ -1145,9 +1243,16 @@ async function onSubmit(e) {
   if (kind === 'newitem' || kind === 'item') {
     const body = { ...fd, two_bin: f.querySelector('[name=two_bin]')?.checked, sellable: f.querySelector('[name=sellable]')?.checked };
     return act(btn, async () => {
+      const fixing = S.intakeStep?.kind === 'fix' ? S.intakeStep : null;
       const r = await post('item', body);
+      if (!fd.id) { S.made = S.made || new Set(); S.made.add(r.id); }
       // A new two-bin item: a label with its own barcode for each of its two bins.
       if (body.two_bin && !fd.id) await printLabels({ items: `${r.id},${r.id}` });
+      if (fixing) {
+        // Back to taking it in, with the item as it is now (a change of kind starts the count again).
+        const back = fixing.back;
+        return startReceive(r.id, back.expectedId || null, { label: back.label || null, expected: back.expected });
+      }
       if (kind === 'newitem') return useItem(r.id);
       S.editItem = null;
       H.toast(r.quoter?.made ? 'Saved, and added to Quoter\'s item list' : r.quoter?.updated ? 'Saved, and updated in Quoter' : r.quoter?.error ? `Saved, but Quoter didn't take it: ${r.quoter.error}` : 'Saved');
@@ -1193,7 +1298,7 @@ async function onSubmit(e) {
   if (kind === 'count') return saveCount(btn);
   if (kind === 'trace') { S.traceQ = { ...fd, expiring: f.querySelector('[name=expiring]').checked ? '1' : '' }; return act(btn, async () => { S.trace = await get(`trace?${new URLSearchParams(Object.entries(S.traceQ).filter(([, v]) => v))}`); redraw(); }); }
   if (kind === 'recall') return act(btn, async () => { S.recall = await get(`recall?${new URLSearchParams(Object.entries(fd).filter(([, v]) => v))}`); redraw(); });
-  if (kind === 'labelsize') return act(btn, async () => { S.settings = await post('settings', { labelSize: { across: Number(fd.across), length: Number(fd.length) } }); H.toast(`Labels set to ${S.settings.labelSize.across} × ${S.settings.labelSize.length} mm`); redraw(); });
+  if (kind === 'labelsize') return act(btn, async () => { S.settings = await post('settings', { labelSize: { across: Number(fd.across), length: Number(fd.length), shiftX: Number(fd.shiftX) || 0, shiftY: Number(fd.shiftY) || 0, scale: Number(fd.scale) || 100 } }); H.toast(`Labels set to ${S.settings.labelSize.across} × ${S.settings.labelSize.length} mm`); redraw(); });
   if (kind === 'rack') return act(btn, async () => { const r = await post('location', { rack: Number(fd.rack), shelves: Number(fd.shelves), place: fd.place }); H.toast(`Added ${r.codes.join(', ')}`); await refresh(); });
   if (kind === 'bins') return act(btn, async () => { const r = await post('location', { bins: Number(fd.bins), place: fd.place }); H.toast(`Added ${r.codes[0]} to ${r.codes[r.codes.length - 1]}`); await refresh(); });
   if (kind === 'locrange') return act(btn, async () => {
@@ -1524,7 +1629,7 @@ async function camera(target) {
     if (target === 'sout-dialog') { openScanOut(value); return; }
     if (target === 'loc') {
       const box = document.getElementById('st-recv-loc') || document.getElementById('st-put-loc');
-      if (box) { box.value = value; if (S.intakeStep) S.intakeStep.location = value; view.querySelectorAll('[data-st-loc]').forEach((x) => x.classList.toggle('on', x.dataset.stLoc === value.toUpperCase())); }
+      if (box) { box.value = value; box.dataset.scanned = '1'; if (S.intakeStep) S.intakeStep.location = value; box.form?.requestSubmit(); }
       return;
     }
     const box = document.getElementById(`st-scan-${target}`);

@@ -3673,3 +3673,13 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .station-who-btns { display: flex; gap: .6rem; flex-wrap: wrap; margin-top: .8rem; }
 .station-who-btns .btn { padding: .9rem 1.3rem; font-size: 1.05rem; }
 .station-who-dialog .station-people { max-height: 55vh; overflow: auto; }
+/* Stock: lists that narrow as they're typed */
+.st-combo { position: relative; display: block; }
+.st-combo input { width: 100%; }
+.st-combo-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 50; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 260px; overflow: auto; padding: .25rem; }
+.st-combo-opt { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 7px; padding: .5rem .6rem; font: inherit; font-weight: 500; color: var(--ink); cursor: pointer; }
+.st-combo-opt.on, .st-combo-opt:hover { background: var(--tint); }
+.st-combo-opt.add { color: var(--blue); font-weight: 700; }
+/* Suggested locations: to walk to, not to tap */
+.st-suggested .st-chip { cursor: default; }
+.st-mustscan-note { margin: .25rem 0 .6rem; }

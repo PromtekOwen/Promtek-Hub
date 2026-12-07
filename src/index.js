@@ -1278,6 +1278,7 @@ async function route(request, env, url, user) {
         waiting: () => S.waiting(env),
         'put-in': () => S.putIn(env, user, { code: q('code') }),
         'scan-info': () => S.scanInfo(env, user, { code: q('code') }),
+        lists: () => S.lists(env),
         buy: () => S.buyList(env, user),
         panels: () => S.panels(env),
         'take-from': () => S.takeFromPreview(env, q('id')),
@@ -1299,7 +1300,7 @@ async function route(request, env, url, user) {
     if (method === 'POST') {
       const post = {
         sync: (b) => S.syncOrders(env, { force: true }), item: S.itemSave, 'item-remove': S.itemRemove, alias: S.addAlias, location: S.locationSave, 'location-remove': S.locationRemove,
-        intake: S.intake, 'put-in': S.putIn, internal: S.useInternal, 'intake-issue': S.intakeIssue, expected: S.expectedSave, 'expected-remove': S.expectedRemove, ordered: S.markOrdered,
+        intake: S.intake, 'put-in': S.putIn, 'list-add': S.listAdd, internal: S.useInternal, 'intake-issue': S.intakeIssue, expected: S.expectedSave, 'expected-remove': S.expectedRemove, ordered: S.markOrdered,
         need: S.needAdd, 'need-set': S.needSet, manual: S.addManualOrder, panel: S.panelSave, 'panel-remove': S.panelRemove, 'panel-apply': S.panelApply,
         priority: S.setPriority, 'take-from': S.takeFrom, reassign: S.reassign, hold: S.hold, 'order-status': S.setOrderStatus,
         pick: S.pick, return: S.giveBack, quarantine: S.quarantine, 'quarantine-release': S.releaseQuarantine, relocate: S.relocate,

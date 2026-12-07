@@ -18,14 +18,18 @@ export const STATION_VIEWER = { accountId: 'station', email: 'station', employee
 export async function labelSize(env) {
   try {
     const v = JSON.parse((await getState(env, 'stock_label_size')) || 'null');
-    if (v && v.across > 0 && v.length > 0) return { across: Number(v.across), length: Number(v.length) };
+    if (v && v.across > 0 && v.length > 0) return { across: Number(v.across), length: Number(v.length), shiftX: Number(v.shiftX) || 0, shiftY: Number(v.shiftY) || 0, scale: Number(v.scale) || 100 };
   } catch { /* the default */ }
   return { ...DEFAULT_SIZE };
 }
-export async function setLabelSize(env, { across, length }) {
+export async function setLabelSize(env, { across, length, shiftX = 0, shiftY = 0, scale = 100 }) {
   const a = Number(across); const l = Number(length);
   if (!(a >= 15 && a <= 120) || !(l >= 15 && l <= 300)) throw bad('Give the label\'s width across the roll and its length, in mm.');
-  await setState(env, 'stock_label_size', JSON.stringify({ across: Math.round(a * 10) / 10, length: Math.round(l * 10) / 10 }));
+  const sx = Number(shiftX) || 0; const sy = Number(shiftY) || 0; const k = Number(scale) || 100;
+  if (Math.abs(sx) > 30 || Math.abs(sy) > 30) throw bad('Move the print by no more than 30 mm.');
+  if (!(k >= 50 && k <= 200)) throw bad('Give its size as 50 to 200%.');
+  const r1 = (v) => Math.round(v * 10) / 10;
+  await setState(env, 'stock_label_size', JSON.stringify({ across: r1(a), length: r1(l), shiftX: r1(sx), shiftY: r1(sy), scale: r1(k) }));
   return labelSize(env);
 }
 
@@ -76,7 +80,8 @@ export async function done(env, { id, ok = true, error = null }) {
 
 // A test label, from the station or from settings.
 export async function testLabel(env, viewer) {
-  const labels = [{ code: 'TEST-1', title: 'Test label', lines: [`${(await labelSize(env)).across} × ${(await labelSize(env)).length} mm`, new Date().toLocaleDateString('en-GB')] }];
+  const z = await labelSize(env);
+  const labels = [{ code: 'TEST-1', title: 'Test label: the frame sits 1 mm inside the edge', frame: true, lines: [`${z.across} × ${z.length} mm`, z.shiftX || z.shiftY || z.scale !== 100 ? `moved ${z.shiftX} right, ${z.shiftY} down, ${z.scale}%` : '', new Date().toLocaleDateString('en-GB')] }];
   const row = await env.DB.prepare('INSERT INTO stock_print_jobs (labels, count, kind, status, requested_by, requested_name, created_at) VALUES (?, 1, ?, ?, ?, ?, ?) RETURNING id')
     .bind(JSON.stringify(labels), 'test', 'queued', viewer.accountId || viewer.email || null, viewer.employee?.name || viewer.email || null, nowIso()).first();
   return { queued: true, id: row.id, station: await stationSeen(env) };

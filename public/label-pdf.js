@@ -76,8 +76,10 @@ function layout(label) {
   const barBottom = Math.max(codeBase + C, barTop - 18 * MM);
   const rects = bars.map(([x, w]) => [padX + x * module, barBottom, w * module, barTop - barBottom]);
   const code = String(label.code);
-  text(code, 'F3', C, (W - code.length * 0.6 * C) / 2, codeBase);
-  if (detail) text(fit(detail, D, false, inner), 'F1', D, padX, detailBase, true);
+  text(code, 'F2', C, (W - measure(code, C, true)) / 2, codeBase);
+  if (detail) text(fit(detail, D, false, inner), 'F1', D, padX, detailBase);
+  // A test label's frame, 1 mm inside the edge, to show how the print sits on the label.
+  if (label.frame) { const i = 1 * MM; const t = 0.35 * MM; rects.push([i, i, W - 2 * i, t], [i, H - i - t, W - 2 * i, t], [i, i, t, H - 2 * i], [W - i - t, i, t, H - 2 * i]); }
   return { texts, rects };
 }
 
@@ -91,7 +93,10 @@ function pageContent(label) {
 }
 
 // Sets the label's size and the type in proportion to it; says whether the print is turned onto the page.
+// Nudging the print to sit right on the label: right and down (mm, as the label reads) and its size (%).
+let SHIFT = { x: 0, y: 0, k: 1 };
 function sizeUp(size) {
+  SHIFT = { x: (Number(size?.shiftX) || 0) * MM, y: (Number(size?.shiftY) || 0) * MM, k: (Number(size?.scale) || 100) / 100 };
   const across = Number(size?.across) || 44; const along = Number(size?.length) || 97;
   W = Math.max(across, along) * MM; H = Math.min(across, along) * MM;
   // Type in proportion to the label's height; 40 mm tall is the size it was drawn for.
@@ -115,7 +120,9 @@ export function labelsHtml(labels, size = { across: 44, length: 97 }) {
       `<path d="${rects.map(([x, y, w, h]) => `M${n(x)} ${n(H - y - h)}h${n(w)}v${n(h)}h${n(-w)}z`).join('')}" fill="#000"/>`,
       ...texts.map((t) => `<text x="${n(t.x)}" y="${n(H - t.y)}" font-size="${t.size}" ${FONTS[t.font]} fill="${t.grey ? '#333' : '#000'}">${xml(t.s)}</text>`),
     ].join('');
-    const g = turned ? `<g transform="translate(${n(H)} 0) rotate(90)">${body}</g>` : body;
+    const k = SHIFT.k;
+    const adj = `<g transform="translate(${n(SHIFT.x + (W * (1 - k)) / 2)} ${n(SHIFT.y + (H * (1 - k)) / 2)}) scale(${k})">${body}</g>`;
+    const g = turned ? `<g transform="translate(${n(H)} 0) rotate(90)">${adj}</g>` : adj;
     return `<div class="pg"><svg xmlns="http://www.w3.org/2000/svg" width="${pageWmm}mm" height="${pageHmm}mm" viewBox="0 0 ${n(pageW)} ${n(pageH)}">${g}</svg></div>`;
   });
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Labels</title><style>@page{size:${pageWmm}mm ${pageHmm}mm;margin:0}html,body{margin:0;padding:0}.pg{width:${pageWmm}mm;height:${pageHmm}mm;overflow:hidden;break-after:page;page-break-after:always}.pg:last-child{break-after:auto;page-break-after:auto}svg{display:block}</style></head><body>${pages.join('')}</body></html>`;
@@ -134,7 +141,9 @@ export function labelsPdf(labels, size = { across: 44, length: 97 }) {
     add('<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>')];
   const kids = [];
   for (const l of labels) {
-    const content = turned ? `q 0 -1 1 0 0 ${n(pageH)} cm\n${pageContent(l)}\nQ` : pageContent(l);
+    const k = SHIFT.k;
+    const adj = `q ${k} 0 0 ${k} ${n(SHIFT.x + (W * (1 - k)) / 2)} ${n(-SHIFT.y + (H * (1 - k)) / 2)} cm\n${pageContent(l)}\nQ`;
+    const content = turned ? `q 0 -1 1 0 0 ${n(pageH)} cm\n${adj}\nQ` : adj;
     const contentId = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
     kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${n(pageW)} ${n(pageH)}] /Resources << /Font << /F1 ${fonts[0]} 0 R /F2 ${fonts[1]} 0 R /F3 ${fonts[2]} 0 R >> >> /Contents ${contentId} 0 R >>`));
   }
