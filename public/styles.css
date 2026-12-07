@@ -3620,3 +3620,14 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .station-found { margin: 0; border: 2px solid var(--blue); }
 .station-found h2 { margin: 0 0 .4rem; }
 .station-foot { text-align: center; margin: 0; }
+
+/* WIP: figures that open the orders behind them, and the period picker */
+.wip-stat-click { cursor: pointer; transition: box-shadow .15s, transform .15s; }
+.wip-stat-click:hover, .wip-stat-click:focus-visible { box-shadow: 0 0 0 2px var(--blue, #2a78d6), var(--shadow); outline: none; }
+.wip-stat-click dd small { line-height: 1.35; }
+.wip-cell { font: inherit; color: inherit; text-decoration: none; }
+.wip-cell:hover, .wip-cell:focus-visible { text-decoration: underline; }
+.wip-span { flex-wrap: wrap; }
+.wip-hist-cell { font: inherit; color: inherit; text-decoration: none; }
+.wip-hist-cell:hover, .wip-hist-cell:focus-visible { text-decoration: underline; }
+.wip-hist .neg { color: var(--bad, #b3261e); }

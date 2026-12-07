@@ -785,6 +785,7 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/wip/recurring') return json(await Wip.recurring(env, user, { region: q('region') }));
     if (method === 'GET' && pathname === '/api/wip/history') return json(await Wip.history(env, user, { region: q('region') }));
     if (method === 'GET' && pathname === '/api/wip/month') return json(await Wip.monthJobs(env, user, { region: q('region'), month: q('month'), chart: q('chart') }));
+    if (method === 'GET' && pathname === '/api/wip/period') return json(await (await import('./wip-value.js')).period(env, user, { region: q('region'), from: q('from'), to: q('to') }));
     if (method === 'GET' && pathname === '/api/wip/insights') return json(await Wip.insights(env, user, { region: q('region') }));
     if (method === 'GET' && pathname === '/api/wip/settings') return json(await Wip.settings(env, user));
     if (method === 'POST' && pathname === '/api/wip/settings') {

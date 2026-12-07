@@ -257,7 +257,9 @@ export function computeOrder(order, items) {
   const done = (i) => i.status_cat === 'done';
   const legacy = !level1.some((i) => CATEGORY_TYPES.includes(lower(i.issuetype)));
   const subs = level2.filter((i) => i.subtask);
-  const workItems = legacy ? level1.filter((i) => !ADMIN_TYPES.includes(lower(i.issuetype))) : subs;
+  // Work is everything but the admin: invoices and the Documentation Check Phase, and anything under them.
+  const adminIds = new Set(level1.filter((i) => ADMIN_TYPES.includes(lower(i.issuetype)) || isInvoice(i)).map((i) => String(i.issue_id)));
+  const workItems = legacy ? level1.filter((i) => !ADMIN_TYPES.includes(lower(i.issuetype)) && !isInvoice(i)) : subs.filter((i) => !adminIds.has(String(i.parent_id)));
   const invoices = level1.filter(isInvoice).filter((i) => !invoiceState(i).cancelled);
   const tokens = invoices.filter(isTokenInvoice);
   const money = invoices.filter((i) => !isTokenInvoice(i));
@@ -776,13 +778,16 @@ function rowFor(o, over, seed, last, month) {
   const lastProgress = last ? last.progress : isNew ? 0 : null;
   const lastNonAdmin = last ? last.non_admin : isNew ? 0 : null;
   const v = value || 0;
+  const work = workOf(o.non_admin, o.progress);
+  const lastWork = last ? workOf(last.non_admin, last.progress) : isNew ? 0 : null;
   return {
     id: o.issue_id, key: o.issue_key, project: o.project_key, org: o.org, title: o.summary, status: o.status, statusCat: o.status_cat,
     division, value, tokens: isToken ? (o.token_qty || num(String(seed?.upfront_text || '').match(/[\d.]+/)?.[0]) || null) : null,
     quoteNo: o.quote_no || seed?.quote_no || null, accepted, ordered: o.created || accepted, doneAt: o.done_at, isNew,
     progress: o.progress ?? 0, lastProgress, nonAdmin: o.non_admin, lastNonAdmin,
-    wipValue: value === null ? null : v * (o.progress || 0), lastValue: value === null || lastProgress === null ? null : v * lastProgress,
+    work, lastWork, wipValue: value === null ? null : v * work, lastValue: value === null || lastWork === null ? null : v * lastWork,
     invoiced: isToken ? null : o.invoiced ?? 0, paid: isToken ? null : o.paid ?? 0,
+    lastInvoiced: isToken ? null : last ? last.invoiced ?? 0 : isNew ? 0 : null, lastPaid: isToken ? null : last ? last.paid ?? 0 : isNew ? 0 : null,
     invoicedValue: value === null ? null : v * (o.invoiced || 0), paidValue: value === null ? null : v * (o.paid || 0),
     remaining: value === null ? null : v - v * (o.paid || 0),
     open: o.open_work, legacy: Boolean(o.legacy), docYes: Boolean(o.doc_yes), hasDoc: Boolean(o.has_doc),
@@ -793,7 +798,7 @@ function rowFor(o, over, seed, last, month) {
 }
 
 async function lastMonthRows(env, region, month) {
-  const { results } = await env.DB.prepare('SELECT issue_key, progress, non_admin FROM wip_snapshots WHERE month = ? AND region = ?').bind(shiftMonth(month, -1), region).all();
+  const { results } = await env.DB.prepare('SELECT issue_key, progress, non_admin, invoiced, paid FROM wip_snapshots WHERE month = ? AND region = ?').bind(shiftMonth(month, -1), region).all();
   return new Map(results.map((r) => [r.issue_key, r]));
 }
 
@@ -813,22 +818,30 @@ async function liveRows(env, region, month) {
 async function snapshotRows(env, region, month) {
   const { results } = await env.DB.prepare('SELECT * FROM wip_snapshots WHERE month = ? AND region = ? ORDER BY issue_key').bind(month, region).all();
   const last = await lastMonthRows(env, region, month);
-  return results.map((s) => {
-    const l = last.get(s.issue_key);
-    const isNew = monthOf(s.accepted) === month;
-    const lastProgress = l ? l.progress : isNew ? 0 : null;
-    const v = s.upfront || 0;
-    const value = s.token ? null : s.upfront;
-    return {
-      id: null, key: s.issue_key, project: s.issue_key.split('-')[0], org: s.org, title: s.title, status: s.status, statusCat: lower(s.status) === 'done' ? 'done' : null,
-      division: s.division, value, tokens: s.token ? 1 : null, quoteNo: s.quote_no, accepted: s.accepted, ordered: s.accepted, doneAt: s.done_at, isNew,
-      progress: s.progress ?? 0, lastProgress, nonAdmin: s.non_admin, lastNonAdmin: l ? l.non_admin : isNew ? 0 : null,
-      wipValue: value === null ? null : v * (s.progress || 0), lastValue: value === null || lastProgress === null ? null : v * lastProgress,
-      invoiced: s.token ? null : s.invoiced, paid: s.token ? null : s.paid,
-      invoicedValue: value === null ? null : v * (s.invoiced || 0), paidValue: value === null ? null : v * (s.paid || 0),
-      remaining: value === null ? null : v - v * (s.paid || 0), open: null, legacy: null, snapshot: true, source: s.source,
-    };
-  });
+  return results.map((s) => snapRow(s, last.get(s.issue_key), month));
+}
+
+// How far the work itself has got: non admin progress, or Jira's progress for an order with no work items.
+const workOf = (nonAdmin, progress) => (nonAdmin === null || nonAdmin === undefined ? (progress || 0) : nonAdmin);
+
+// One order as a month kept it, against the month before (l).
+function snapRow(s, l, month) {
+  const isNew = monthOf(s.accepted) === month;
+  const lastProgress = l ? l.progress : isNew ? 0 : null;
+  const v = s.upfront || 0;
+  const value = s.token ? null : s.upfront;
+  const work = workOf(s.non_admin, s.progress);
+  const lastWork = l ? workOf(l.non_admin, l.progress) : isNew ? 0 : null;
+  return {
+    id: null, key: s.issue_key, project: s.issue_key.split('-')[0], org: s.org, title: s.title, status: s.status, statusCat: lower(s.status) === 'done' ? 'done' : null,
+    division: s.division, value, tokens: s.token ? 1 : null, quoteNo: s.quote_no, accepted: s.accepted, ordered: s.accepted, doneAt: s.done_at, isNew,
+    progress: s.progress ?? 0, lastProgress, nonAdmin: s.non_admin, lastNonAdmin: l ? l.non_admin : isNew ? 0 : null,
+    work, lastWork, wipValue: value === null ? null : v * work, lastValue: value === null || lastWork === null ? null : v * lastWork,
+    invoiced: s.token ? null : s.invoiced, paid: s.token ? null : s.paid,
+    lastInvoiced: s.token ? null : l ? l.invoiced ?? 0 : isNew ? 0 : null, lastPaid: s.token ? null : l ? l.paid ?? 0 : isNew ? 0 : null,
+    invoicedValue: value === null ? null : v * (s.invoiced || 0), paidValue: value === null ? null : v * (s.paid || 0),
+    remaining: value === null ? null : v - v * (s.paid || 0), open: null, legacy: null, snapshot: true, source: s.source,
+  };
 }
 
 // ---------- totals ----------
@@ -1004,13 +1017,28 @@ export async function book(env, viewer, { region, month, fy } = {}) {
     months = fyMonths(y, now).filter((m) => available.has(m));
     if (!months.length) throw refuse(`The hub has no WIP months for ${y}-${String(y + 1).slice(2)}.`, 404);
   } else months = [isMonth(month) && month <= now ? month : now];
+  // Work vs Invoiced and Paid for every month, and over the whole run of them.
+  const sorted = [...months].sort();
+  const p = await (await import('./wip-value.js')).period(env, viewer, { region, from: sorted[0], to: sorted[sorted.length - 1], lines: true });
+  const ledgerOf = new Map(p.months.map((x) => [x.month, x]));
   const out = [];
   for (const m of months) {
     const o = await overview(env, viewer, { region, month: m });
     const sa = await saShares(env, o.rows, m);
-    out.push({ month: m, live: o.live, rows: o.rows.map((r) => ({ ...r, saShare: sa.get(r.key) ?? null })), totals: o.totals, invoices: o.invoices });
+    const lm = ledgerOf.get(m);
+    const lines = new Map((lm?.lines || []).map((l) => [l.key, l]));
+    const rows = o.rows.map((r) => {
+      const l = lines.get(r.key);
+      return { ...r, saShare: sa.get(r.key) ?? null, workIn: l?.workIn ?? null, invoicedIn: l?.invoicedIn ?? null, paidIn: l?.paidIn ?? null,
+        vsInvoiced: l?.vsInvoiced ?? null, vsPaid: l?.vsPaid ?? null, counted: l ? l.counted : null, why: l?.why || null, flowsKnown: Boolean(lm && (lm.hasPrev || lm.dated)) };
+    });
+    // The totals count the orders counted that month; the numbers by status count every order.
+    const counted = rows.filter((r) => r.counted !== false);
+    const totals = { ...metrics(counted, m), counts: o.totals.counts };
+    out.push({ month: m, live: o.live, rows, totals, value: lm?.totals || null, flowsKnown: Boolean(lm && (lm.hasPrev || lm.dated)), invoices: o.invoices });
   }
-  return { region, fy: fy ? Number(fy) : null, months: out };
+  const year = { totals: p.totals, orders: p.orders, from: p.from, to: p.to };
+  return { region, fy: fy ? Number(fy) : null, months: out, year };
 }
 
 export async function order(env, viewer, key) {
@@ -1154,7 +1182,7 @@ function flows(month, rows, prevRows) {
   const out = {
     month,
     openBook: open.reduce((t, r) => t + v(r), 0),
-    openDone: open.reduce((t, r) => t + v(r) * (r.progress || 0), 0),
+    openDone: open.reduce((t, r) => t + v(r) * workOf(r.nonAdmin, r.progress), 0),
     added: rows.filter((r) => r.isNew).reduce((t, r) => t + v(r), 0),
     addedCount: rows.filter((r) => r.isNew).length,
     awaiting: rows.reduce((t, r) => t + v(r) * Math.max(0, (r.invoiced || 0) - (r.paid || 0)), 0),
@@ -1168,11 +1196,11 @@ function flows(month, rows, prevRows) {
   let inv = 0, paid = 0, work = 0;
   for (const r of rows) {
     const p = prev.get(r.key);
-    const before = p || (r.isNew ? { invoiced: 0, paid: 0, progress: 0 } : null);
+    const before = p || (r.isNew ? { invoiced: 0, paid: 0, progress: 0, nonAdmin: 0 } : null);
     if (!before) continue;
     inv += v(r) * ((r.invoiced || 0) - (before.invoiced || 0));
     paid += v(r) * ((r.paid || 0) - (before.paid || 0));
-    work += v(r) * ((r.progress || 0) - (before.progress || 0));
+    work += v(r) * (workOf(r.nonAdmin, r.progress) - workOf(before.nonAdmin, before.progress));
   }
   out.invoicedIn = inv; out.paidIn = paid; out.workIn = work;
   return out;
@@ -1251,7 +1279,7 @@ export async function insights(env, viewer, { region } = {}) {
     for (const r of list) {
       const k = keyOf(r) || 'Not set';
       const g = m.get(k) || { name: k, orders: 0, value: 0, done: 0, invoiced: 0, paid: 0 };
-      g.orders++; g.value += v(r); g.done += v(r) * (r.progress || 0); g.invoiced += v(r) * (r.invoiced || 0); g.paid += v(r) * (r.paid || 0);
+      g.orders++; g.value += v(r); g.done += v(r) * workOf(r.nonAdmin, r.progress); g.invoiced += v(r) * (r.invoiced || 0); g.paid += v(r) * (r.paid || 0);
       m.set(k, g);
     }
     return [...m.values()].map((g) => ({ ...g, toDo: g.value - g.done }));
@@ -1269,7 +1297,7 @@ export async function insights(env, viewer, { region } = {}) {
     if (!r.accepted) continue;
     const days = daysBetween(r.accepted, today);
     const b = ageing[AGE_BUCKETS.findIndex(([max]) => days < max)];
-    b.orders++; b.value += v(r); b.toDo += v(r) * (1 - (r.progress || 0));
+    b.orders++; b.value += v(r); b.toDo += v(r) * (1 - workOf(r.nonAdmin, r.progress));
   }
   for (const b of ageing) b.done = b.value - b.toDo;
 
@@ -1383,7 +1411,7 @@ export async function monthJobs(env, viewer, { region, month, chart } = {}) {
     return { ...head, groups };
   }
   if (chart === 'book') {
-    const open = rows.filter((r) => !isDone(r)).map((r) => line(r, v(r), { done: v(r) * (r.progress || 0), toDo: v(r) * (1 - (r.progress || 0)), progress: r.progress || 0 }));
+    const open = rows.filter((r) => !isDone(r)).map((r) => line(r, v(r), { done: v(r) * workOf(r.nonAdmin, r.progress), toDo: v(r) * (1 - workOf(r.nonAdmin, r.progress)), progress: workOf(r.nonAdmin, r.progress) }));
     return { ...head, groups: [group('Open orders', open, { kind: 'book' })] };
   }
   if (chart === 'owed') {
@@ -1434,7 +1462,8 @@ export async function monthJobs(env, viewer, { region, month, chart } = {}) {
   const moved = rows.filter(division).map((r) => {
     const change = r.lastProgress === null || r.lastProgress === undefined ? null : (r.progress || 0) - r.lastProgress;
     const work = r.nonAdmin === null || r.nonAdmin === undefined || r.lastNonAdmin === null || r.lastNonAdmin === undefined ? null : r.nonAdmin - r.lastNonAdmin;
-    return line(r, chart === 'work' ? (change === null ? null : v(r) * change) : change, { change, work, progress: r.progress || 0 });
+    const workChange = r.lastWork === null || r.lastWork === undefined ? null : r.work - r.lastWork;
+    return line(r, chart === 'work' ? (workChange === null ? null : v(r) * workChange) : change, { change, work, progress: r.progress || 0 });
   }).filter((r) => (chart === 'work' ? r.amount : r.change || r.work));
   if (chart === 'work') {
     const isService = (r) => r.division === 'ServiceTeam';
@@ -1643,7 +1672,7 @@ export async function importSheet(env, viewer, body) {
 }
 
 // Shared with the rebuild of past months from Jira's own history (wip-history.js).
-export { text, options, num, regionOf, regionMap, fieldIds, overridesAndSeeds, rowFor, contractsIn, isActiveContract, refuse, OutOfCalls, budget, search, CATEGORY_TYPES, ADMIN_TYPES, isInvoice, snapshotRows, historyRow, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit, regionArg };
+export { text, options, num, workOf, snapRow, liveRows, lastMonthRows, regionOf, regionMap, fieldIds, overridesAndSeeds, rowFor, contractsIn, isActiveContract, refuse, OutOfCalls, budget, search, CATEGORY_TYPES, ADMIN_TYPES, isInvoice, snapshotRows, historyRow, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit, regionArg };
 
 // ---------- Invoicing ----------
 // Every invoice milestone on the live orders, by where it has got to, and when the

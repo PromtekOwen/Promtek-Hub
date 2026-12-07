@@ -12221,6 +12221,9 @@ function capTileInput(event) {
 
 let wipRegion = 'uk';
 let wipMonth = null;          // null is this month, live
+let wipSpan = 'month';        // the Summary's period: month, quarter, fy or custom
+let wipSpanPick = {};         // the quarter, year, or from and to months chosen for it
+let wipPeriods = {};          // the period figures each view last showed, for its lists
 let wipTab = 'summary';       // summary, overview, orders, invoices, recurring, history
 let wipOpen = null;           // an order's key, when one is open
 let wipFilter = 'all';
@@ -12259,11 +12262,11 @@ const wipChange = (now, before) => {
 const wipMonthName = (m, long = true) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: long ? 'long' : 'short', year: long ? 'numeric' : '2-digit' });
 const wipLondonDay = (iso) => (iso ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date(iso)) : null);
 
-function wipControls({ months = null, extra = '' } = {}) {
+function wipControls({ months = null, extra = '', span = null } = {}) {
   const regions = `<span class="segment">${[['uk', 'UK'], ['sa', 'South Africa']].map(([k, l]) =>
     `<button class="seg${wipRegion === k ? ' on' : ''}" data-wip-region="${k}">${l}</button>`).join('')}</span>`;
-  const monthPick = months ? `<label class="wip-month">Month <select data-wip-month>${months.map((m, i) =>
-    `<option value="${i === 0 ? '' : m}"${(wipMonth || '') === (i === 0 ? '' : m) ? ' selected' : ''}>${i === 0 ? `${wipMonthName(m)}, so far` : wipMonthName(m)}</option>`).join('')}</select></label>` : '';
+  const monthPick = span || !months ? (span || '') : `<label class="wip-month">Month <select data-wip-month>${months.map((m, i) =>
+    `<option value="${i === 0 ? '' : m}"${(wipMonth || '') === (i === 0 ? '' : m) ? ' selected' : ''}>${i === 0 ? `${wipMonthName(m)}, so far` : wipMonthName(m)}</option>`).join('')}</select></label>`;
   return `<div class="tabs wip-tabs">${WIP_TABS.map(([k, l]) => `<button class="tab${wipTab === k ? ' on' : ''}" data-wip-tab="${k}">${l}</button>`).join('')}</div>
     <div class="row wip-tools">${regions}${monthPick}${extra}${wipDownloads(months)}</div>`;
 }
@@ -12291,50 +12294,161 @@ async function wipHtml() {
   if (wipTab === 'recurring') return wipRecurringHtml();
   if (wipTab === 'history') return wipHistoryHtml();
   if (wipTab === 'overview') return wipChartsHtml();
-  const d = await api(`/api/wip?region=${wipRegion}${wipMonth ? `&month=${wipMonth}` : ''}`);
+  if (wipTab === 'orders') {
+    const d = await api(`/api/wip?region=${wipRegion}${wipMonth ? `&month=${wipMonth}` : ''}`);
+    wipData = d;
+    return `${wipControls({ months: d.months })}${wipSyncLine(d)}${d.live ? '' : `<p class="help">${esc(wipMonthName(d.month))} as it stood when the month ended.</p>`}${wipOrdersHtml(d)}`;
+  }
+  // The Summary: the month (or months) chosen, and the orders behind every figure.
+  const months = wipData?.region === wipRegion ? wipData.months : (await api(`/api/wip?region=${wipRegion}`)).months;
+  const span = wipSpanRange(months);
+  const [d, p] = await Promise.all([
+    api(`/api/wip?region=${wipRegion}${span.to !== months[0] ? `&month=${span.to}` : ''}`),
+    api(`/api/wip/period?region=${wipRegion}&from=${span.from}&to=${span.to}`),
+  ]);
   wipData = d;
-  const body = wipTab === 'orders' ? wipOrdersHtml(d) : wipOverviewHtml(d);
-  return `${wipControls({ months: d.months })}${wipSyncLine(d)}${d.live ? '' : `<p class="help">${esc(wipMonthName(d.month))} as it stood when the month ended.</p>`}${body}`;
+  wipPeriods.summary = { ...p, label: span.label };
+  return `${wipControls({ months: d.months, span: wipSpanPicker(d.months, span) })}${wipSyncLine(d)}${wipSummaryHtml(d, p, span)}`;
 }
 
-function wipOverviewHtml(d) {
-  const t = d.totals;
-  const a = t.all;
-  const stat = (label, value, small = '') => `<div><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
-  const stats = `<dl class="stats wip-stats">
-      ${stat('Order book', wipMoney(a.orderBook), `${n(a.orders)} orders${a.tokenOrders ? `, ${n(a.tokenOrders)} on tokens` : ''}`)}
-      ${stat('Work done (WIP value)', wipMoney(a.wipValue), `${wipMoney(a.thisMonthValue, { sign: true })} this month`)}
-      ${stat('Invoiced', wipMoney(a.invoiced), a.orderBook ? `${wipPct(a.invoiced / a.orderBook)} of the order book` : '')}
-      ${stat('Paid', wipMoney(a.paid), `${wipMoney(a.awaiting)} invoiced, not yet paid`)}
-      ${stat('Still to be paid', wipMoney(a.remaining), 'Order book less what\'s paid')}
-      ${stat('New orders this month', n(a.newCount), wipMoney(a.newValue))}
-      ${stat('Active value', wipMoney(a.activeValue), 'Work done on orders in progress or new')}
-      ${stat('Unrealised value', wipMoney(a.unrealised), 'Work still to do on those orders')}
+// ---------- WIP: the Summary's period ----------
+
+// The financial year's quarters start in May, August, November and February.
+const wipQuarterOf = (m) => { const mo = Number(m.slice(5, 7)); const back = (mo - 5 + 12) % 3; return shiftMonthUi(m, -back); };
+const shiftMonthUi = (m, by) => { const [y, mo] = m.split('-').map(Number); const d = new Date(Date.UTC(y, mo - 1 + by, 1)); return d.toISOString().slice(0, 7); };
+const wipQuarterLabel = (q) => { const fy = wipFyOf(q); const n = ((Number(q.slice(5, 7)) - 5 + 12) % 12) / 3 + 1; return `Q${n} ${wipFyLabel(fy)} (${wipMonthName(q, false)} to ${wipMonthName(shiftMonthUi(q, 2), false)})`; };
+
+// From and to for the period chosen, within the months the WIP has.
+function wipSpanRange(months) {
+  const now = months[0];
+  const oldest = months[months.length - 1] || now;
+  const clip = (m) => (m > now ? now : m < oldest ? oldest : m);
+  if (wipSpan === 'quarter') {
+    const q = wipSpanPick.quarter || wipQuarterOf(now);
+    return { from: clip(q), to: clip(shiftMonthUi(q, 2)), label: wipQuarterLabel(q), several: true };
+  }
+  if (wipSpan === 'fy') {
+    const y = wipSpanPick.fy ?? wipFyOf(now);
+    return { from: clip(`${y}-05`), to: clip(`${y + 1}-04`), label: `Financial year ${wipFyLabel(y)}${`${y + 1}-04` > now ? ', so far' : ''}`, several: true };
+  }
+  if (wipSpan === 'custom') {
+    let from = clip(wipSpanPick.from || shiftMonthUi(now, -5)), to = clip(wipSpanPick.to || now);
+    if (from > to) [from, to] = [to, from];
+    return { from, to, label: from === to ? wipMonthName(from) : `${wipMonthName(from)} to ${wipMonthName(to)}`, several: from !== to };
+  }
+  const m = wipMonth || now;
+  return { from: m, to: m, label: `${wipMonthName(m)}${m === now ? ', so far' : ''}`, several: false };
+}
+
+function wipSpanPicker(months, span) {
+  const kinds = `<span class="segment wip-span">${[['month', 'Month'], ['quarter', 'Quarter'], ['fy', 'Year'], ['custom', 'Custom']].map(([k, l]) =>
+    `<button class="seg${wipSpan === k ? ' on' : ''}" data-wip-span="${k}">${l}</button>`).join('')}</span>`;
+  const opt = (v, l, on) => `<option value="${esc(v)}"${on ? ' selected' : ''}>${esc(l)}</option>`;
+  let pick = '';
+  if (wipSpan === 'month') {
+    pick = `<label class="wip-month">Month <select data-wip-month>${months.map((m, i) => opt(i === 0 ? '' : m, i === 0 ? `${wipMonthName(m)}, so far` : wipMonthName(m), (wipMonth || '') === (i === 0 ? '' : m))).join('')}</select></label>`;
+  } else if (wipSpan === 'quarter') {
+    const qs = [...new Set(months.map(wipQuarterOf))];
+    pick = `<label class="wip-month">Quarter <select data-wip-pick="quarter">${qs.map((q) => opt(q, wipQuarterLabel(q), q === wipQuarterOf(span.from))).join('')}</select></label>`;
+  } else if (wipSpan === 'fy') {
+    const ys = [...new Set(months.map(wipFyOf))];
+    pick = `<label class="wip-month">Year <select data-wip-pick="fy">${ys.map((y) => opt(y, wipFyLabel(y), y === wipFyOf(span.from))).join('')}</select></label>`;
+  } else {
+    const list = (k, v) => `<select data-wip-pick="${k}" aria-label="${k === 'from' ? 'From' : 'To'}">${months.map((m) => opt(m, wipMonthName(m), m === v)).join('')}</select>`;
+    pick = `<label class="wip-month">From ${list('from', span.from)}</label><label class="wip-month">to ${list('to', span.to)}</label>`;
+  }
+  return `${kinds}${pick}`;
+}
+
+const wipUnder = (v, paid = false) => (v === null || v === undefined ? '' : Math.abs(v) < 0.5 ? 'Level'
+  : v > 0 ? `Under-${paid ? 'paid' : 'invoiced'}: work done, not yet ${paid ? 'paid for' : 'invoiced'}` : `Over-${paid ? 'paid' : 'invoiced'}: ${paid ? 'paid' : 'invoiced'} ahead of the work`);
+const wipSince = (now, start, when) => (start === null || start === undefined || now === null || now === undefined ? '' : `${wipMoney(now - start, { sign: true })} since ${when}`);
+
+// A figure to tap for the orders behind it.
+const wipStat = (src, key, label, value, small = '', div = '') => `<div class="wip-stat-click" role="button" tabindex="0" data-wip-stat="${key}" data-wip-src="${src}"${div ? ` data-wip-div="${div}"` : ''} title="Show the orders">
+  <dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
+
+function wipSummaryHtml(d, p, span) {
+  const a = p.totals.all;
+  const several = span.several;
+  const startWhen = p.months.length ? wipMonthName(shiftMonthUi(p.from, -1), false) : '';
+  const per = (v) => (several && a.monthsWithOrders > 1 ? `${wipMoney(v / a.monthsWithOrders)} a month on average` : '');
+  const gaps = p.complete ? '' : '<p class="help">Some months here only have the old sheet\'s totals, so they add nothing to the figures for what happened.</p>';
+  const stats = `<h2 class="wip-h">${esc(span.label)}</h2>${gaps}<dl class="stats wip-stats">
+      ${wipStat('summary', 'vsInvoiced', 'Work vs Invoiced', wipMoney(a.vsInvoiced, { sign: true }), `${wipUnder(a.vsInvoiced)}${a.start ? `<br>${wipSince(a.vsInvoiced, a.start.vsInvoiced, startWhen)}` : ''}`)}
+      ${wipStat('summary', 'vsPaid', 'Work vs Paid', wipMoney(a.vsPaid, { sign: true }), `${wipUnder(a.vsPaid, true)}${a.start ? `<br>${wipSince(a.vsPaid, a.start.vsPaid, startWhen)}` : ''}`)}
+      ${wipStat('summary', 'workIn', 'Value of work done', wipMoney(a.workIn), per(a.workIn) || 'Value times non admin progress made')}
+      ${wipStat('summary', 'invoicedIn', 'Invoiced', wipMoney(a.invoicedIn), per(a.invoicedIn) || 'Raised in the month')}
+      ${wipStat('summary', 'paidIn', 'Paid', wipMoney(a.paidIn), per(a.paidIn) || 'Received in the month')}
+      ${wipStat('summary', 'owed', 'Invoiced, not yet paid', wipMoney(a.owed), 'Owed to us at the end')}
+      ${wipStat('summary', 'book', 'Order book', wipMoney(a.orderBook), `${n(a.orders || 0)} orders counted: ${n(a.active || 0)} active, ${n(a.parkedCounted || 0)} parked with something done`)}
+      ${wipStat('summary', 'unrealised', 'Unrealised value', wipMoney(a.unrealised), 'Work still to do on active orders')}
+      ${wipStat('summary', 'new', 'New orders', n(a.newCount), wipMoney(a.newValue))}
+      ${wipStat('summary', 'finished', 'Finished', n(a.finishedCount), wipMoney(a.finishedValue))}
+      ${wipStat('summary', 'parked', 'Parked, not counted', n(a.parked?.orders || 0), a.parked?.orders ? `Work vs Invoiced ${wipMoney(a.parked.vsInvoiced, { sign: true })}` : 'Nothing parked without activity')}
     </dl>`;
   const rowsDef = [
-    ['Orders', (p) => n(p.orders)],
-    ['Order book', (p) => wipMoney(p.orderBook)],
-    ['Work done (WIP value)', (p) => wipMoney(p.wipValue)],
-    ['Work done this month', (p) => wipMoney(p.thisMonthValue, { sign: true })],
-    ['Average progress', (p) => wipAvg(p.avgProgress)],
-    ['Average progress this month', (p) => (p.avgChange === null ? '—' : `${p.avgChange >= 0 ? '+' : '−'}${wipAvg(Math.abs(p.avgChange))}`)],
-    ['Non admin progress this month', (p) => (p.avgWorkChange === null ? '—' : `${p.avgWorkChange >= 0 ? '+' : '−'}${wipAvg(Math.abs(p.avgWorkChange))}`)],
-    ['Invoiced', (p) => wipMoney(p.invoiced)],
-    ['Paid', (p) => wipMoney(p.paid)],
-    ['Invoiced, not yet paid', (p) => wipMoney(p.awaiting)],
-    ['New orders', (p) => `${n(p.newCount)} <small>${wipMoney(p.newValue)}</small>`],
-    ['Completed', (p) => n(p.completed)],
-    ['Active value', (p) => wipMoney(p.activeValue)],
-    ['Unrealised value', (p) => wipMoney(p.unrealised)],
+    ['Orders counted', 'book', (t) => `${n(t.orders || 0)}`],
+    ['Order book', 'book', (t) => wipMoney(t.orderBook)],
+    ['Work value (non admin)', 'workValue', (t) => wipMoney(t.workValue)],
+    ['Value of work done', 'workIn', (t) => wipMoney(t.workIn)],
+    ['Invoiced', 'invoicedIn', (t) => wipMoney(t.invoicedIn)],
+    ['Paid', 'paidIn', (t) => wipMoney(t.paidIn)],
+    ['Work vs Invoiced', 'vsInvoiced', (t) => wipMoney(t.vsInvoiced, { sign: true })],
+    ['Work vs Paid', 'vsPaid', (t) => wipMoney(t.vsPaid, { sign: true })],
+    ['Invoiced, not yet paid', 'owed', (t) => wipMoney(t.owed)],
+    ['New orders', 'new', (t) => `${n(t.newCount)} <small>${wipMoney(t.newValue)}</small>`],
+    ['Finished', 'finished', (t) => `${n(t.finishedCount)} <small>${wipMoney(t.finishedValue)}</small>`],
+    ['Unrealised value', 'unrealised', (t) => wipMoney(t.unrealised)],
+    ['Parked, not counted', 'parked', (t) => `${n(t.parked?.orders || 0)} <small>${wipMoney(t.parked?.vsInvoiced, { sign: true })}</small>`],
   ];
+  const cell = (key, div, html, bold = false) => `<td class="num"><button class="linklike wip-cell" data-wip-stat="${key}" data-wip-src="summary" data-wip-div="${div}">${bold ? `<b>${html}</b>` : html}</button></td>`;
   const split = `<div class="table-wrap wip-split"><table>
       <thead><tr><th></th><th class="num">Projects</th><th class="num">Service</th><th class="num">Total</th></tr></thead>
-      <tbody>${rowsDef.map(([l, f]) => `<tr><th scope="row">${l}</th><td class="num">${f(t.projects)}</td><td class="num">${f(t.service)}</td><td class="num"><b>${f(a)}</b></td></tr>`).join('')}</tbody>
+      <tbody>${rowsDef.map(([l, key, f]) => `<tr><th scope="row">${l}</th>${cell(key, 'projects', f(p.totals.projects))}${cell(key, 'service', f(p.totals.service))}${cell(key, 'all', f(a), true)}</tr>`).join('')}</tbody>
     </table></div>`;
-  const statuses = [...WIP_STATUS_ORDER.filter((s) => t.counts[s]), ...Object.keys(t.counts).filter((s) => !WIP_STATUS_ORDER.includes(s))];
-  const counts = `<div class="card"><h2>Orders by status</h2><ul class="wip-counts">${statuses.map((s) =>
-    `<li><button class="linklike" data-wip-status-jump="${esc(s)}">${wipStatusChip(s)}</button><b>${n(t.counts[s])}</b></li>`).join('') || '<li>No orders</li>'}</ul></div>`;
-  return `${stats}<h2 class="wip-h">Projects and Service</h2>${split}<div class="two-up wip-under">${counts}${wipMovesHtml(d)}</div>`;
+  const t = d.totals;
+  const statuses = [...WIP_STATUS_ORDER.filter((x) => t.counts[x]), ...Object.keys(t.counts).filter((x) => !WIP_STATUS_ORDER.includes(x))];
+  const counts = `<div class="card"><h2>Orders by status${several ? ` <span class="muted">at the end</span>` : ''}</h2><ul class="wip-counts">${statuses.map((x) =>
+    `<li><button class="linklike" data-wip-status-jump="${esc(x)}">${wipStatusChip(x)}</button><b>${n(t.counts[x])}</b></li>`).join('') || '<li>No orders</li>'}</ul></div>`;
+  const help = `<p class="help">Work value is each order's value times its non admin progress, leaving out invoices and the Documentation Check Phase. Active orders count every month; parked ones (On Hold, Snagging, Awaiting Payment, Documentation Check, Backlog) and finished ones only in a month their work moved on or an invoice was raised or paid. Tap any figure for the orders behind it.</p>`;
+  return `${stats}<h2 class="wip-h">Projects and Service</h2>${split}${help}<div class="two-up wip-under">${counts}${wipMovesHtml(d)}</div>`;
+}
+
+// The orders behind one of the period's figures.
+const WIP_STAT_DEFS = {
+  vsInvoiced: { title: 'Work vs Invoiced', at: 'end', amount: (o) => o.vsInvoiced, groups: [['Under-invoiced: work done, not yet invoiced', (o) => o.vsInvoiced > 0.5], ['Over-invoiced: invoiced ahead of the work', (o) => o.vsInvoiced < -0.5]] },
+  vsPaid: { title: 'Work vs Paid', at: 'end', amount: (o) => o.vsPaid, groups: [['Under-paid: work done, not yet paid for', (o) => o.vsPaid > 0.5], ['Over-paid: paid ahead of the work', (o) => o.vsPaid < -0.5]] },
+  workValue: { title: 'Work value (non admin)', at: 'end', amount: (o) => o.workValue, groups: [['Orders counted', (o) => Math.abs(o.workValue || 0) > 0.5]] },
+  workIn: { title: 'Value of work done', amount: (o) => o.workIn, groups: [['Work moved on', (o) => Math.abs(o.workIn || 0) > 0.5]], all: true, note: (o) => `Non admin progress now ${wipAvg(o.work)}` },
+  invoicedIn: { title: 'Invoiced', amount: (o) => o.invoicedIn, groups: [['Invoiced', (o) => Math.abs(o.invoicedIn || 0) > 0.5]], all: true, items: 'invoiced' },
+  paidIn: { title: 'Paid', amount: (o) => o.paidIn, groups: [['Paid', (o) => Math.abs(o.paidIn || 0) > 0.5]], all: true, items: 'paid' },
+  owed: { title: 'Invoiced, not yet paid', at: 'any', amount: (o) => o.owed, groups: [['Owed at the end', (o) => (o.owed || 0) > 0.5]] },
+  book: { title: 'Order book', at: 'end', amount: (o) => o.value, groups: [['Active', (o) => o.group === 'active'], ['Parked or finished, with something done', (o) => o.group !== 'active']] },
+  unrealised: { title: 'Unrealised value', at: 'end', amount: (o) => (o.value || 0) - (o.workValue || 0), groups: [['Active orders: work still to do', (o) => o.group === 'active' && (o.value || 0) - (o.workValue || 0) > 0.5]] },
+  new: { title: 'New orders', amount: (o) => o.value, groups: [['New', (o) => o.isNew]], all: true, note: (o) => (o.accepted ? `Accepted ${fullDate(o.accepted)}` : '') },
+  finished: { title: 'Finished', amount: (o) => o.value, groups: [['Finished', (o) => o.finishedNow]], all: true, note: (o) => (o.doneAt ? `Done ${fullDate(String(o.doneAt).slice(0, 10))}` : '') },
+  parked: { title: 'Parked, not counted', at: 'parked', amount: (o) => o.vsInvoiced, groups: [['Parked with nothing done (Work vs Invoiced)', () => true]] },
+};
+function wipStatData(p, key, div = 'all') {
+  const def = WIP_STAT_DEFS[key];
+  const inDiv = (o) => (div === 'projects' ? o.division !== 'ServiceTeam' : div === 'service' ? o.division === 'ServiceTeam' : true);
+  const pool = p.orders.filter(inDiv).filter((o) => (def.at === 'end' ? o.countedAtEnd && !o.gone : def.at === 'parked' ? !o.countedAtEnd && !o.gone && o.group === 'parked' : def.at === 'any' ? !o.gone : true));
+  const line = (o) => ({ key: o.key, org: o.org, title: o.title, status: o.status, amount: def.amount(o),
+    why: [o.status, o.why && !/^Active$/.test(o.why) ? o.why : '', def.note ? def.note(o) : ''].filter(Boolean).join(' · '),
+    sub: def.items ? o.items.filter((x) => x.kind === def.items).map((x) => `${x.item}${x.note ? ` ${x.note}` : ''}, ${fullDate(x.date)}: ${wipMoney(x.amount)}`) : [] });
+  return {
+    title: `${def.title}${div === 'projects' ? ', Projects' : div === 'service' ? ', Service' : ''}`, region: p.region,
+    groups: def.groups.map(([name, test]) => {
+      const rows = pool.filter(test).map(line).sort((x, y) => Math.abs(y.amount || 0) - Math.abs(x.amount || 0));
+      return { name, kind: 'money', rows, total: rows.reduce((t, r) => t + (r.amount || 0), 0) };
+    }),
+  };
+}
+
+function wipStatOpen(p, key, div, when) {
+  if (!p || !WIP_STAT_DEFS[key]) return;
+  wipDrillShow(when || p.label || '', wipStatData(p, key, div));
 }
 
 function wipMovesHtml(d) {
@@ -12369,7 +12483,8 @@ function wipOrdersHtml(d) {
       <td class="num">${r.nonAdmin === null || r.nonAdmin === undefined ? '—' : wipPct(r.nonAdmin)}${wipChange(r.nonAdmin, r.lastNonAdmin)}</td>
       <td class="num">${wipMoney(r.wipValue)}</td>
       <td class="num">${r.invoiced === null ? '—' : wipPct(r.invoiced)}</td>
-      <td class="num">${r.paid === null ? (r.tokens !== null && r.tokenPaid ? 'Tokens paid' : '—') : wipPct(r.paid)}</td></tr>`).join('');
+      <td class="num">${r.paid === null ? (r.tokens !== null && r.tokenPaid ? 'Tokens paid' : '—') : wipPct(r.paid)}</td>
+      <td class="num">${r.wipValue === null || r.wipValue === undefined ? '—' : wipMoney(r.wipValue - (r.invoicedValue || 0), { sign: true })}</td></tr>`).join('');
   return `<div class="row wip-filters">
       <span class="segment wip-seg">${WIP_FILTERS.map(([k, l]) => `<button class="seg${wipFilter === k ? ' on' : ''}" data-wip-filter="${k}">${l}</button>`).join('')}</span>
       <select data-wip-division aria-label="Division">${[['all', 'Division: Both'], ['ProjectsTeam', 'Division: Projects'], ['ServiceTeam', 'Division: Service']].map(([k, l]) =>
@@ -12379,12 +12494,13 @@ function wipOrdersHtml(d) {
     </div>
     <div class="table-wrap wip-table"><table>
       <thead><tr><th>Order</th><th class="num">Value</th><th>Status</th><th class="num">Complete</th><th class="num">Non admin</th>
-        <th class="num">WIP value</th><th class="num">Invoiced</th><th class="num">Paid</th></tr></thead>
-      <tbody>${body || '<tr><td colspan="8" class="muted">No orders here.</td></tr>'}</tbody>
+        <th class="num">Work value</th><th class="num">Invoiced</th><th class="num">Paid</th><th class="num">Work vs Invoiced</th></tr></thead>
+      <tbody>${body || '<tr><td colspan="9" class="muted">No orders here.</td></tr>'}</tbody>
       ${rows.length ? `<tfoot><tr><th>${n(rows.length)} orders</th><th class="num">${wipMoney(sum('value'))}</th><th colspan="3"></th>
-        <th class="num">${wipMoney(sum('wipValue'))}</th><th class="num">${wipMoney(sum('invoicedValue'))}</th><th class="num">${wipMoney(sum('paidValue'))}</th></tr></tfoot>` : ''}
+        <th class="num">${wipMoney(sum('wipValue'))}</th><th class="num">${wipMoney(sum('invoicedValue'))}</th><th class="num">${wipMoney(sum('paidValue'))}</th>
+        <th class="num">${wipMoney(sum('wipValue') - sum('invoicedValue'), { sign: true })}</th></tr></tfoot>` : ''}
     </table></div>
-    <p class="help">Complete is the share of the order's items that are done, and Non admin the share of its sub-tasks (leaving out invoices and the documentation check on older orders). The small figures are the change since last month. Select an order for its milestones and work.</p>`;
+    <p class="help">Complete is the share of the order's items that are done, and Non admin the share of its work sub-tasks, leaving out invoices and the Documentation Check Phase (and anything under them). Work value is the order's value times its non admin progress, and Work vs Invoiced is that less what's been invoiced. The small figures are the change since last month. Select an order for its milestones and work.</p>`;
 }
 
 async function wipOrderHtml() {
@@ -12462,20 +12578,46 @@ async function wipRecurringHtml() {
 
 async function wipHistoryHtml() {
   const d = await api(`/api/wip/history?region=${wipRegion}`);
-  const money = (v) => (v === null || v === undefined ? '—' : wipMoney(v));
-  const pc = (v) => (v === null || v === undefined ? '—' : wipAvg(v));
-  const cols = [
-    ['New projects', (r) => r.newProjects ?? '—'], ['New service', (r) => r.newService ?? '—'],
-    ['Done projects', (r) => r.completeProjects ?? '—'], ['Done service', (r) => r.completeService ?? '—'],
-    ['Projects progress', (r) => pc(r.projectsProgress)], ['Service progress', (r) => pc(r.serviceProgress)],
-    ['Projects work done', (r) => money(r.projectsValue)], ['Service work done', (r) => money(r.serviceValue)],
-    ['Unrealised projects', (r) => money(r.unrealisedProjects)], ['Unrealised service', (r) => money(r.unrealisedService)],
-    ['Invoiced at month end', (r) => money(r.endInvoiced)], ['Paid at month end', (r) => money(r.endPaid)],
-    ['Invoiced, not paid', (r) => money(r.endAwaiting)],
-  ];
-  const table = `<div class="table-wrap wip-table"><table><thead><tr><th>Month</th>${cols.map(([l]) => `<th class="num">${l}</th>`).join('')}</tr></thead>
-      <tbody>${[...d.rows].reverse().map((r) => `<tr><th scope="row">${esc(wipMonthName(r.month))}${r.source === 'live' ? ' <small>so far</small>' : ''}</th>${cols.map(([, f]) => `<td class="num">${f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
   if (!d.rows.length) return `${wipControls()}<div class="card"><p style="margin:0">No months yet. Read in the old WIP sheet from the settings cog to bring its history across.</p></div>`;
+  const p = await api(`/api/wip/period?region=${wipRegion}&from=all`);
+  const old = new Map(d.rows.map((r) => [r.month, r]));
+  const money = (v, sign = false) => (v === null || v === undefined ? '—' : `<span class="${v < -0.5 && sign ? 'neg' : ''}">${wipMoney(v, { sign })}</span>`);
+  // Each figure opens that month's orders behind it.
+  const tap = (m, key, html) => `<button class="linklike wip-hist-cell" data-wip-drill="stat:${key}" data-month="${m}">${html}</button>`;
+  const cols = [
+    ['Work done', 'workIn', (t) => money(t.workIn)],
+    ['Projects work', null, (t, a) => money(a.projects.workIn)],
+    ['Service work', null, (t, a) => money(a.service.workIn)],
+    ['Invoiced', 'invoicedIn', (t) => money(t.invoicedIn)],
+    ['Paid', 'paidIn', (t) => money(t.paidIn)],
+    ['Work less invoiced', 'workIn', (t) => money(t.vsInvoicedIn, true)],
+    ['Work vs Invoiced at month end', 'vsInvoiced', (t) => money(t.vsInvoiced, true)],
+    ['Work vs Paid at month end', 'vsPaid', (t) => money(t.vsPaid, true)],
+    ['Owed at month end', 'owed', (t) => money(t.owed)],
+    ['New', 'new', (t) => `${n(t.newCount)} <small>${wipMoney(t.newValue)}</small>`],
+    ['Finished', 'finished', (t) => `${n(t.finishedCount)} <small>${wipMoney(t.finishedValue)}</small>`],
+    ['Orders counted', 'book', (t) => n(t.orders)],
+    ['Parked, not counted', 'parked', (t) => `${n(t.parked.orders)} <small>${wipMoney(t.parked.vsInvoiced, { sign: true })}</small>`],
+  ];
+  const row = (m) => {
+    const name = `<th scope="row">${esc(wipMonthName(m.month))}${m.live ? ' <small>so far</small>' : ''}</th>`;
+    if (!m.totals) {
+      // Only the old sheet's totals for this month.
+      const h = old.get(m.month) || {};
+      const sheet = { 'New': h.newProjects == null ? '—' : n((h.newProjects || 0) + (h.newService || 0)), 'Finished': h.completeProjects == null ? '—' : n((h.completeProjects || 0) + (h.completeService || 0)), 'Owed at month end': money(h.endAwaiting) };
+      return `<tr>${name}${cols.map(([l]) => `<td class="num">${sheet[l] ?? '—'}</td>`).join('')}</tr>`;
+    }
+    const t = m.totals.all;
+    const flowsKnown = m.hasPrev || m.dated;
+    return `<tr>${name}${cols.map(([l, key, f]) => {
+      // What happened in a month needs the month before it (or the invoices' own dates).
+      if (cols.findIndex((c) => c[0] === l) < 6 && !flowsKnown) return '<td class="num">—</td>';
+      const html = f(t, m.totals);
+      return `<td class="num">${key ? tap(m.month, key, html) : html}</td>`;
+    }).join('')}</tr>`;
+  };
+  const table = `<div class="table-wrap wip-table wip-hist"><table><thead><tr><th>Month</th>${cols.map(([l]) => `<th class="num">${l}</th>`).join('')}</tr></thead>
+      <tbody>${[...p.months].reverse().map(row).join('')}</tbody></table></div>`;
   const cmp = await api(`/api/wip/compare?region=${wipRegion}`).catch(() => ({ months: [] }));
   const pct = (v) => (v === null || v === undefined ? '—' : wipPct(v));
   const compare = cmp.months.length ? `<h2 class="wip-h">Jira's history against the old sheet</h2>
@@ -12489,7 +12631,8 @@ async function wipHistoryHtml() {
         <td class="num${r.what.includes('invoiced') ? ' bad' : ''}">${pct(r.sheet_invoiced)} / ${pct(r.invoiced)}</td>
         <td class="num${r.what.includes('paid') ? ' bad' : ''}">${pct(r.sheet_paid)} / ${pct(r.paid)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">They agree.</p>'}</details>`).join('')}` : '';
   return `${wipControls()}
-    <h2 class="wip-h">Month by month</h2>${table}${compare}
+    <h2 class="wip-h">Month by month</h2>${table}
+    <p class="help">What happened in each month, not running totals: the value of work done (each order's value times how much further its non admin progress got), what was invoiced and paid that month, and where Work vs Invoiced and Work vs Paid stood at the month end. Active orders count every month; parked and finished ones only in a month something happened on them. Tap a figure for the orders behind it.</p>${compare}
     <p class="help">Each month is kept as it stood on its last day. Months before the hub took over use the old WIP sheets for which orders were on and their value and division, with everything else rebuilt from Jira's history.</p>`;
 }
 
@@ -12603,6 +12746,13 @@ async function wipChartsHtml() {
   const d = await api(`/api/wip/insights?region=${wipRegion}`);
   const all = d.months;
   const shown = wipRange ? all.slice(-wipRange) : all;
+  // The figures over the months shown, for the bubbles and the Work vs Invoiced charts.
+  const p = shown.length ? await api(`/api/wip/period?region=${wipRegion}&from=${shown[0].month}`) : null;
+  const rangeLabel = wipRange === 12 ? 'in the last 12 months' : wipRange === 24 ? 'in the last 2 years' : shown.length ? `since ${wipMonthName(shown[0].month)}` : '';
+  if (p) wipPeriods.overview = { ...p, label: rangeLabel.charAt(0).toUpperCase() + rangeLabel.slice(1) };
+  const byMonth = new Map((p?.months || []).map((m) => [m.month, m]));
+  const pcol = (f) => shown.map((m) => { const x = byMonth.get(m.month); return x?.totals && (x.hasPrev || x.dated) ? f(x.totals) : null; });
+  const pend = (f) => shown.map((m) => { const x = byMonth.get(m.month); return x?.totals ? f(x.totals) : null; });
   const labels = shown.map((m, i) => wipMonthLabel(m.month, i, shown.length));
   const tips = shown.map((m) => `${wipMonthName(m.month)}${m.live ? ', so far' : ''}`);
   const col = (k) => shown.map((m) => (m[k] === undefined ? null : m[k]));
@@ -12610,21 +12760,34 @@ async function wipChartsHtml() {
   const t = d.typical;
   const months = (days) => (days === null || days === undefined ? '—' : days < 45 ? `${Math.round(days)} days` : `${(days / 30.44).toLocaleString('en-GB', { maximumFractionDigits: 1 })} months`);
   const stat = (label, value, small = '') => `<div><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
-  const net = (nowM.added || 0) - (nowM.finished || 0);
-  const stats = `<dl class="stats wip-stats">
-      ${stat('Added to the books this month', wipMoney(nowM.added), `${n(nowM.addedCount || 0)} new orders`)}
-      ${stat('Finished this month', nowM.finished === null ? '—' : wipMoney(nowM.finished), nowM.finishedCount === null ? '' : `${n(nowM.finishedCount)} orders done`)}
-      ${stat('Invoiced this month', nowM.invoicedIn === null ? '—' : wipMoney(nowM.invoicedIn), 'Raised since the month started')}
-      ${stat('Paid this month', nowM.paidIn === null ? '—' : wipMoney(nowM.paidIn), 'Received since the month started')}
-      ${stat('Invoiced, not yet paid', wipMoney(nowM.awaiting), 'Owed to us now')}
-      ${stat('Open order book', wipMoney(nowM.openBook), `${wipMoney(nowM.openToDo)} of work still to do`)}
+  const a = p?.totals.all;
+  const avg = (v) => (a?.monthsWithOrders > 1 ? `${wipMoney(v / a.monthsWithOrders)} a month on average` : '');
+  const startWhen = p ? wipMonthName(shiftMonthUi(p.from, -1), false) : '';
+  const stats = a ? `<dl class="stats wip-stats">
+      ${wipStat('overview', 'vsInvoiced', 'Work vs Invoiced now', wipMoney(a.vsInvoiced, { sign: true }), `${wipUnder(a.vsInvoiced)}${a.start ? `<br>${wipSince(a.vsInvoiced, a.start.vsInvoiced, startWhen)}` : ''}`)}
+      ${wipStat('overview', 'vsPaid', 'Work vs Paid now', wipMoney(a.vsPaid, { sign: true }), `${wipUnder(a.vsPaid, true)}${a.start ? `<br>${wipSince(a.vsPaid, a.start.vsPaid, startWhen)}` : ''}`)}
+      ${wipStat('overview', 'workIn', `Value of work done ${rangeLabel}`, wipMoney(a.workIn), avg(a.workIn))}
+      ${wipStat('overview', 'invoicedIn', `Invoiced ${rangeLabel}`, wipMoney(a.invoicedIn), avg(a.invoicedIn))}
+      ${wipStat('overview', 'paidIn', `Paid ${rangeLabel}`, wipMoney(a.paidIn), avg(a.paidIn))}
+      ${wipStat('overview', 'new', `Added to the books ${rangeLabel}`, wipMoney(a.newValue), `${n(a.newCount)} new order${a.newCount === 1 ? '' : 's'}`)}
+      ${wipStat('overview', 'finished', `Finished ${rangeLabel}`, wipMoney(a.finishedValue), `${n(a.finishedCount)} order${a.finishedCount === 1 ? '' : 's'} done`)}
+      ${wipStat('overview', 'owed', 'Invoiced, not yet paid', wipMoney(a.owed), a.start ? `Owed to us now; ${wipMoney(a.start.owed)} at the end of ${startWhen}` : 'Owed to us now')}
       ${stat('Typical time to finish', months(t.all), `Projects ${months(t.projects)}, Service ${months(t.service)}`)}
       ${stat('To invoice this month', wipMoney(d.forecast.months[0]?.value), d.forecast.late.count ? `${wipMoney(d.forecast.late.value)} past its planned date` : 'Nothing past its planned date')}
-    </dl>`;
+    </dl>${p.complete ? '' : '<p class="help">Some of these months only have the old sheet\'s totals, so they add nothing to the figures for what happened.</p>'}` : '';
   // Months with orders kept for them: those the hub has, not the old sheet's totals alone.
   const drillFor = (chart) => ({ chart, months: shown.map((m) => (m.hasOrders === false ? null : m.month)) });
   const flowNote = '<p class="help wipc-help">Months before the hub took over come from the old sheet\'s tabs; a month needs the month before it to show what changed.</p>';
+  const statDrill = (key) => ({ chart: `stat:${key}`, months: shown.map((m) => (byMonth.get(m.month)?.hasOrders ? m.month : null)) });
   const charts = [
+    wipColumns({ title: 'Work done against invoiced and paid', labels, tips, drill: statDrill('workIn'),
+      sub: 'Each month\'s value of work done (value times non admin progress made), against what was invoiced and paid that month.',
+      series: Object.assign([{ name: 'Work done', color: WIP_C.blue, values: pcol((x) => x.all.workIn) }, { name: 'Invoiced', color: WIP_C.orange, values: pcol((x) => x.all.invoicedIn) },
+        { name: 'Paid', color: WIP_C.aqua, values: pcol((x) => x.all.paidIn) }],
+      { extra: (i) => { const x = byMonth.get(shown[i].month)?.totals?.all; return x ? [`Work less invoiced: ${wipMoney(x.vsInvoicedIn, { sign: true })}`] : []; } }) }),
+    wipColumns({ title: 'Work vs Invoiced and Work vs Paid at month end', labels, tips, drill: statDrill('vsInvoiced'),
+      sub: 'Above nothing, work done that isn\'t invoiced (or paid for) yet; below, invoiced (or paid) ahead of the work. Orders counted that month, parked ones with nothing done left out.',
+      series: [{ name: 'Work vs Invoiced', color: WIP_C.blue, values: pend((x) => x.all.vsInvoiced) }, { name: 'Work vs Paid', color: WIP_C.orange, values: pend((x) => x.all.vsPaid) }] }),
     wipColumns({ title: 'Value added and finished', labels, tips, drill: drillFor('flow'),
       sub: 'New orders accepted each month, against orders that reached Done. The gap between them is how much the books really grew or shrank.',
       series: Object.assign([{ name: 'Added', color: WIP_C.blue, values: col('added') }, { name: 'Finished', color: WIP_C.orange, values: col('finished') }],
@@ -12639,8 +12802,8 @@ async function wipChartsHtml() {
       sub: 'Money owed to us on orders at the end of each month.',
       series: [{ name: 'Owed', color: WIP_C.blue, values: col('endAwaiting') }] }),
     wipColumns({ title: 'Value of work done each month', labels, tips, drill: drillFor('work'),
-      sub: 'Each order\'s value times how much further it got that month.',
-      series: [{ name: 'Projects', color: WIP_C.blue, values: col('projectsValue') }, { name: 'Service', color: WIP_C.orange, values: col('serviceValue') }] }),
+      sub: 'Each order\'s value times how much further its non admin progress got that month.',
+      series: [{ name: 'Projects', color: WIP_C.blue, values: pcol((x) => x.projects.workIn) }, { name: 'Service', color: WIP_C.orange, values: pcol((x) => x.service.workIn) }] }),
     wipColumns({ title: 'Progress each month, Projects', labels, tips, pct: true, drill: drillFor('progress-projects'),
       sub: 'Average progress made on each order: Jira progress counts every item; non admin leaves out invoices and paperwork.',
       series: [{ name: 'Jira progress', color: WIP_C.blue, values: col('projectsProgress') }, { name: 'Non admin', color: WIP_C.orange, values: col('projectsWork') }] }),
@@ -12692,6 +12855,7 @@ view.addEventListener('mouseover', (e) => { const el = e.target.closest?.(TIP_AT
 view.addEventListener('mouseout', (e) => { if (e.target.closest?.(TIP_AT) && !e.relatedTarget?.closest?.(TIP_AT)) wipTip(null); });
 view.addEventListener('focusin', (e) => { const el = e.target.closest?.(TIP_AT); if (el) wipTip(el); });
 view.addEventListener('focusout', () => wipTip(null));
+view.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.wip-stat-click, .wipc-col.drill')) { e.preventDefault(); e.target.click(); } });
 addEventListener('scroll', () => wipTip(null), { passive: true });
 
 // ---------- WIP: Excel ----------
@@ -12715,15 +12879,17 @@ function wipMonthSheet(m, colName) {
   const P = (v, s = pct) => (v === null || v === undefined ? null : { v: Math.round(v * 10000) / 10000, s });
   const D = (v) => (v ? { v: String(v).slice(0, 10), s: date } : null);
   const head = ['OrderID', 'Custom Quote Number', 'Acceptance Date', 'Ordered Date', 'Date Complete', 'Organisation', 'Title', 'Upfront Total', 'Quote Status', 'Division',
-    'WIP Value', 'Percentage Complete', 'This month Percentage Change', 'Non Admin Progress', 'This month Change', 'Promtek SA time',
-    'Invoiced Value (excl VAT)', 'Percentage Invoiced', 'Percentage Paid', 'Amount paid (Excl VAT)', 'Amount Remaining'];
+    'WIP Value (Non Admin)', 'Percentage Complete', 'This month Percentage Change', 'Non Admin Progress', 'This month Change', 'Promtek SA time',
+    'Invoiced Value (excl VAT)', 'Percentage Invoiced', 'Percentage Paid', 'Amount paid (Excl VAT)', 'Amount Remaining',
+    'Work Value This Month', 'Invoiced This Month', 'Paid This Month', 'Work vs Invoiced', 'Work vs Paid', 'Counted As'];
   const rows = [head];
   for (const r of m.rows) {
     rows.push([{ v: r.key, link: `${WIP_XL.jira}${encodeURIComponent(r.key)}` }, r.quoteNo || null, D(r.accepted), D(r.ordered || r.accepted), D(r.doneAt), r.org, r.title,
       r.tokens !== null ? `${r.tokens} Token${r.tokens === 1 ? '' : 's'}` : M(r.value), r.status, r.division, M(r.wipValue), P(r.progress),
       P(r.lastProgress === null || r.lastProgress === undefined ? null : (r.progress || 0) - r.lastProgress), P(r.nonAdmin),
       P(r.nonAdmin === null || r.nonAdmin === undefined || r.lastNonAdmin === null || r.lastNonAdmin === undefined ? null : r.nonAdmin - r.lastNonAdmin),
-      P(r.saShare, { fmt: 'pct0' }), M(r.invoicedValue), P(r.invoiced), P(r.paid), M(r.paidValue), M(r.remaining)]);
+      P(r.saShare, { fmt: 'pct0' }), M(r.invoicedValue), P(r.invoiced), P(r.paid), M(r.paidValue), M(r.remaining),
+      r.flowsKnown ? M(r.workIn) : null, r.flowsKnown ? M(r.invoicedIn) : null, r.flowsKnown ? M(r.paidIn) : null, M(r.vsInvoiced), M(r.vsPaid), r.why || null]);
   }
   const last = rows.length;   // the last order's row
   // The totals, four rows below the orders, in the columns they're about.
@@ -12748,12 +12914,28 @@ function wipMonthSheet(m, colName) {
   three(0, 16, ['Invoiced', 'Service', 'Projects'], 'invoiced', M);
   three(3, 16, ['Total Paid', 'Service', 'Projects'], 'paid', M);
   three(6, 16, ['Awaiting Payment', 'Service', 'Projects'], 'awaiting', M);
+  // Work vs Invoiced and Paid, under the columns for them.
+  if (m.value) {
+    const tv = m.value;
+    const threeV = (r, c, labels, f) => labels.forEach((l, i) => { label(r + i, c, l); put(r + i, c + 1, M(f([tv.all, tv.service, tv.projects][i]))); });
+    threeV(0, 22, ['Work vs Invoiced', 'Service', 'Projects'], (x) => x.vsInvoiced);
+    threeV(3, 22, ['Work vs Paid', 'Service', 'Projects'], (x) => x.vsPaid);
+    if (m.flowsKnown) {
+      threeV(6, 22, ['Work Value This Month', 'Service', 'Projects'], (x) => x.workIn);
+      threeV(9, 22, ['Invoiced This Month', 'Service', 'Projects'], (x) => x.invoicedIn);
+      threeV(12, 22, ['Paid This Month', 'Service', 'Projects'], (x) => x.paidIn);
+    }
+    label(15, 22, 'Parked, Not Counted'); put(15, 23, { v: tv.all.parked.orders, s: { fmt: 'int', align: 'right' } });
+    label(16, 22, 'Parked Work vs Invoiced'); put(16, 23, M(tv.all.parked.vsInvoiced));
+    label(17, 22, 'Parked Work vs Paid'); put(17, 23, M(tv.all.parked.vsPaid));
+  }
   // A line under each group of three in the totals, and under the counts.
+  for (const at of [11, 14]) for (const c of [22, 23]) if (block[at]?.[c]) block[at][c] = { ...block[at][c], s: { ...block[at][c].s, border: 'bottom' } };
   for (const at of [2, 5, 8, 12]) block[at] = (block[at] || []).map((c) => (c ? { ...c, s: { ...c.s, border: 'bottom' } } : c));
   const start = last + 4;
   while (rows.length < start) rows.push([]);
   rows.push(...block.map((r) => r || []));
-  const widths = [21, 22.22, 12.22, 11.78, 23.89, 27.56, 59.22, 33, 23.56, 31, 18, 36, 22.89, 36, 16.78, 13.89, 19.78, 16.67, 14, 17.44, 17];
+  const widths = [21, 22.22, 12.22, 11.78, 23.89, 27.56, 59.22, 33, 23.56, 31, 22, 36, 22.89, 36, 16.78, 13.89, 19.78, 16.67, 14, 17.44, 17, 18, 17, 15, 24, 17, 36];
   const statuses = [...new Set([...WIP_XL.statuses, ...m.rows.map((r) => r.status).filter(Boolean)])];
   return {
     name: wipTabName(m.month), cols: head.length, widths, freeze: { rows: 1, cols: 1 }, filter: `A1:${colName(head.length - 1)}${last}`,
@@ -12812,6 +12994,43 @@ async function wipExport(button, { fy = null } = {}) {
     sheets.push({ name: 'Overall Data', freeze: { rows: 1, cols: 1 }, widths: [26.89, 14.22, 14, 14.22, 14.33, 24.89, 16.67, 16.89, 17.78, 18.44, 18, 23.89, 23.67, 19.89, 19.89, 19.89, 13.67, 18.22, 14.89, 25.44, 23],
       rows: [hk.map(([l]) => ({ v: l, s: { bold: true } })),
         ...hist.rows.filter((r) => r.month <= upTo).map((r) => hk.map(([, k, f], i) => (i === 0 ? `${WIP_XL.months[Number(r.month.slice(5, 7)) - 1]} '${r.month.slice(2, 4)}` : (f || ((v) => v))(r[k] ?? null))))] });
+    if (fy !== null && book.year) {
+      // The whole year: every order counted in any of its months, where it started and ended, and what happened in between.
+      const yo = book.year.orders.filter((o) => o.counted);
+      const yh = ['OrderID', 'Custom Quote Number', 'Acceptance Date', 'Date Complete', 'Organisation', 'Title', 'Upfront Total', 'Quote Status', 'Division', 'Counted As at Year End',
+        'Months Counted', 'Non Admin Progress at Start', 'Non Admin Progress at End', 'WIP Value (Non Admin) at Start', 'WIP Value (Non Admin) at End',
+        'Work Value in Year', 'Invoiced in Year', 'Paid in Year', 'Invoiced Value (excl VAT)', 'Amount paid (Excl VAT)', 'Work vs Invoiced', 'Work vs Paid'];
+      const yRows = yo.map((o) => [{ v: o.key, link: `${WIP_XL.jira}${encodeURIComponent(o.key)}` }, o.quoteNo || null, D(o.accepted), D(o.doneAt), o.org, o.title,
+        o.tokens !== null && o.value === null ? 'Tokens' : M(o.value), o.status, o.division, o.gone ? 'Off the WIP before the year end' : o.why, { v: o.monthsCounted, s: { fmt: 'int' } },
+        P(o.start?.work, { fmt: 'pct' }), P(o.work, { fmt: 'pct' }), M(o.start?.workValue), M(o.workValue), M(o.workIn), M(o.invoicedIn), M(o.paidIn),
+        M(o.invoicedValue), M(o.paidValue), M(o.vsInvoiced), M(o.vsPaid)]);
+      const yt = book.year.totals;
+      const sumRow = (name, x) => [null, null, null, null, null, { v: name, s: { bold: true, align: 'right' } }, M(x.orderBook), null, null, null, null, null, null, null, M(x.workValue),
+        M(x.workIn), M(x.invoicedIn), M(x.paidIn), M(x.invoiced), M(x.paid), M(x.vsInvoiced), M(x.vsPaid)];
+      sheets.splice(book.months.length, 0, {
+        name: `Year ${wipFyLabel(Number(fy))}`, cols: yh.length, freeze: { rows: 1, cols: 1 }, filter: `A1:${colName(yh.length - 1)}${yRows.length + 1}`,
+        widths: [21, 22.22, 12.22, 12.22, 27.56, 52, 15, 23.56, 15, 36, 10, 14, 14, 18, 18, 16, 16, 16, 18, 18, 17, 17],
+        rows: [yh, ...yRows, [], [], sumRow('Year End Total', yt.all), sumRow('Service', yt.service), sumRow('Projects', yt.projects)],
+        rowStyle: (r) => (r === 0 ? { fill: WIP_XL.blue, bold: true, color: '000000' } : r <= yRows.length ? { fill: r % 2 ? WIP_XL.band : WIP_XL.white } : {}),
+      });
+      // The year's months side by side.
+      const mh = ['Month', 'Orders Counted', 'Active', 'Parked, Counted', 'Parked, Not Counted', 'Order Book', 'WIP Value (Non Admin)', 'Work Value This Month', 'Projects Work Value',
+        'Service Work Value', 'Invoiced This Month', 'Paid This Month', 'Work less Invoiced This Month', 'Work vs Invoiced at Month End', 'Work vs Paid at Month End',
+        'Invoiced, Not Yet Paid', 'New Orders', 'New Order Value', 'Finished', 'Finished Value'];
+      const int = (v) => ({ v: v || 0, s: { fmt: 'int' } });
+      const mRows = [...book.months].reverse().filter((m) => m.value).map((m) => {
+        const a = m.value.all; const f = (v) => (m.flowsKnown ? M(v) : null);
+        return [`${WIP_XL.months[Number(m.month.slice(5, 7)) - 1]} '${m.month.slice(2, 4)}${m.live ? ' (so far)' : ''}`, int(a.orders), int(a.active), int(a.parkedCounted), int(a.parked.orders),
+          M(a.orderBook), M(a.workValue), f(a.workIn), f(m.value.projects.workIn), f(m.value.service.workIn), f(a.invoicedIn), f(a.paidIn), f(a.vsInvoicedIn),
+          M(a.vsInvoiced), M(a.vsPaid), M(a.owed), int(a.newCount), M(a.newValue), int(a.finishedCount), M(a.finishedValue)];
+      });
+      sheets.splice(book.months.length + 1, 0, {
+        name: 'Work vs Invoiced', cols: mh.length, freeze: { rows: 1, cols: 1 }, widths: [14, 12, 9, 12, 14, 15, 17, 17, 16, 16, 16, 15, 19, 19, 19, 17, 11, 15, 9, 15],
+        rows: [mh, ...mRows, [], [{ v: 'Year', s: { bold: true } }, null, null, null, null, null, null, M(yt.all.workIn), M(yt.projects.workIn), M(yt.service.workIn), M(yt.all.invoicedIn), M(yt.all.paidIn),
+          M(yt.all.vsInvoicedIn), M(yt.all.vsInvoiced), M(yt.all.vsPaid), M(yt.all.owed), int(yt.all.newCount), M(yt.all.newValue), int(yt.all.finishedCount), M(yt.all.finishedValue)]],
+        rowStyle: (r) => (r === 0 ? { fill: WIP_XL.blue, bold: true, color: '000000' } : r <= mRows.length ? { fill: r % 2 ? WIP_XL.band : WIP_XL.white } : {}),
+      });
+    }
     const where = region === 'sa' ? 'SA' : 'UK';
     await saveFile(writeBook(sheets), fy !== null ? `Promtek ${where} Orders ${wipFyLabel(Number(fy))}.xlsx` : `Promtek ${where} WIP ${newest.month}.xlsx`);
   } catch (err) { toast(err.message); }
@@ -12823,6 +13042,14 @@ async function wipClick(event) {
   const t = (sel) => event.target.closest(sel);
   const tab = t('[data-wip-tab]');
   if (tab) { wipTab = tab.dataset.wipTab; wipOpen = null; return render(); }
+  const statEl = t('[data-wip-stat]');
+  if (statEl) {
+    const src = statEl.dataset.wipSrc;
+    wipStatOpen(wipPeriods[src], statEl.dataset.wipStat, statEl.dataset.wipDiv || 'all', wipPeriods[src]?.label);
+    return true;
+  }
+  const spanEl = t('[data-wip-span]');
+  if (spanEl) { wipSpan = spanEl.dataset.wipSpan; return render(); }
   const range = t('[data-wip-range]');
   if (range) { wipRange = Number(range.dataset.wipRange); return render(); }
   const region = t('[data-wip-region]');
@@ -12860,10 +13087,28 @@ async function wipClick(event) {
 
 // ---------- WIP: the orders behind a month on the charts ----------
 async function wipDrillOpen(chart, month) {
+  // A figure from the Work vs Invoiced charts: that month's orders from the period figures.
+  if (chart.startsWith('stat:')) {
+    const host = wipDrillHost(wipMonthName(month));
+    try {
+      const p = await api(`/api/wip/period?region=${wipRegion}&from=${month}&to=${month}`);
+      wipDrillFill(host, wipStatData(p, chart.slice(5)), wipMonthName(month));
+    } catch (err) { host.querySelector('.wip-drill').insertAdjacentHTML('beforeend', `<p class="bad">${esc(err.message)}</p>`); }
+    return;
+  }
+  const when = month === 'late' ? 'Past their planned date' : wipMonthName(month);
+  const host = wipDrillHost(when);
+  let d;
+  try { d = await api(`/api/wip/month?region=${wipRegion}&chart=${encodeURIComponent(chart)}&month=${encodeURIComponent(month)}`); }
+  catch (err) { host.querySelector('.wip-drill').insertAdjacentHTML('beforeend', `<p class="bad">${esc(err.message)}</p>`); host.querySelector('.wip-drill > .muted')?.remove(); return; }
+  wipDrillFill(host, d, when);
+}
+
+// The list's window, with Loading until its orders are in.
+function wipDrillHost(when) {
   document.querySelector('.wip-drill-host')?.remove();
   const host = document.createElement('div');
   host.className = 'modal-backdrop wip-drill-host';
-  const when = month === 'late' ? 'Past their planned date' : wipMonthName(month);
   host.innerHTML = `<div class="modal card wip-drill" role="dialog" aria-modal="true" aria-label="${esc(when)}"><div class="wip-drill-head"><h2>${esc(when)}</h2>
     <button class="icon-btn" data-wip-drill-close aria-label="Close">✕</button></div><p class="muted">Loading the orders…</p></div>`;
   document.body.appendChild(host);
@@ -12875,18 +13120,20 @@ async function wipDrillOpen(chart, month) {
     const o = e.target.closest('[data-wip-drill-order]');
     if (o) { close(); wipOpen = o.dataset.wipDrillOrder; render(); }
   });
-  let d;
-  try { d = await api(`/api/wip/month?region=${wipRegion}&chart=${encodeURIComponent(chart)}&month=${encodeURIComponent(month)}`); }
-  catch (err) { host.querySelector('.wip-drill').insertAdjacentHTML('beforeend', `<p class="bad">${esc(err.message)}</p>`); host.querySelector('.wip-drill > .muted')?.remove(); return; }
+  return host;
+}
+function wipDrillFill(host, d, when) {
   wipSymFor = d.region === 'sa' ? 'R' : '£';
   try { host.querySelector('.wip-drill').innerHTML = wipDrillHtml(d, when); } finally { wipSymFor = null; }
 }
+function wipDrillShow(when, d) { wipDrillFill(wipDrillHost(when), d, when); }
 
 function wipDrillHtml(d, when) {
   const pct = (v) => (v === null || v === undefined ? '—' : `${v > 0 ? '+' : ''}${wipAvg(v)}`);
   const order = (r) => `<button class="linklike" data-wip-drill-order="${esc(r.key)}">${esc(r.key)}</button>`;
   const sub = (r) => [r.org, r.title].filter(Boolean).map(esc).join(' · ');
   const extra = (g, r) => {
+    if (r.why !== undefined) return [r.why, ...(r.sub || [])].filter(Boolean).map((x) => `<small class="muted">${esc(x)}</small>`).join(' ');
     if (g.kind === 'book') return `<small class="muted">${wipAvg(r.progress)} done: ${wipMoney(r.done)} done, ${wipMoney(r.toDo)} to do</small>`;
     if (g.kind === 'progress') return `<small class="muted">Now ${wipAvg(r.progress)}</small>`;
     return [r.item ? `${esc(r.item)}${r.note ? ` ${esc(r.note)}` : ''}` : '', r.date ? esc(fullDate(String(r.date).slice(0, 10))) : '', r.invoiced !== undefined ? `${wipAvg(r.invoiced)} invoiced, ${wipAvg(r.paid)} paid` : '']
@@ -12906,6 +13153,11 @@ function wipDrillHtml(d, when) {
 function wipChange2(event) {
   if (event.target.matches('[data-wip-month]')) { wipMonth = event.target.value || null; render(); return true; }
   if (event.target.matches('[data-wip-fy]')) { wipFy = Number(event.target.value); return true; }
+  if (event.target.matches('[data-wip-pick]')) {
+    const k = event.target.dataset.wipPick;
+    wipSpanPick[k] = k === 'fy' ? Number(event.target.value) : event.target.value;
+    render(); return true;
+  }
   if (event.target.matches('[data-wip-division]')) { wipDivision = event.target.value; render(); return true; }
   return false;
 }
