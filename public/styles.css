@@ -3683,3 +3683,4 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 /* Suggested locations: to walk to, not to tap */
 .st-suggested .st-chip { cursor: default; }
 .st-mustscan-note { margin: .25rem 0 .6rem; }
+.st-out.st-out-inline[open] { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 60; margin: 0; box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }

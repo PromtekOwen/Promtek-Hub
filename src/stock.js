@@ -618,7 +618,7 @@ const ITEM_FIELDS = ['code', 'name', 'description', 'category', 'mode', 'unit', 
 function cleanItem(input) {
   const out = {
     code: text(input.code, 60), name: text(input.name, 160), description: text(input.description, 1000), category: text(input.category, 80),
-    mode: MODES.includes(input.mode) ? input.mode : 'batch', unit: text(input.unit, 20) || 'each', weight: WEIGHTS.includes(input.weight) ? input.weight : 'light',
+    mode: MODES.includes(input.mode) ? input.mode : 'serial', unit: text(input.unit, 20) || 'each', weight: WEIGHTS.includes(input.weight) ? input.weight : 'light',
     usual_location: num(input.usual_location), supplier: text(input.supplier, 120), supplier_part: text(input.supplier_part, 80), manufacturer: text(input.manufacturer, 120), mpn: text(input.mpn, 80),
     unit_cost: num(input.unit_cost), lead_days: num(input.lead_days), two_bin: input.two_bin ? 1 : 0, reorder_qty: num(input.reorder_qty), min_qty: num(input.min_qty), shelf_life_days: num(input.shelf_life_days),
     sellable: input.sellable ? 1 : 0, sell_price: num(input.sell_price),
@@ -1526,6 +1526,10 @@ export async function pick(env, viewer, input) {
     unit = elsewhere[0];
   }
   if (unit.expiry && unit.expiry < today() && !input.expiredOk) throw bad(`This ran out of date on ${unit.expiry}. Use it anyway?`, 409, { confirm: 'expiredOk' });
+  // A box of several: how many are being taken from it, the job's need suggested.
+  if (item.mode === 'batch' && unit.qty > 1 && input.qty == null) {
+    return { bin: true, box: true, action: 'take', item: itemBrief(item), location: unit.code, boxQty: unit.qty, suggested: Math.min(left, unit.qty) };
+  }
   const q = Math.min(unit.qty, left, input.qty != null ? qtyOf(input.qty) : unit.qty);
   const from = unit.order_id && unit.order_id !== o.id ? await orderById(env, unit.order_id) : null;
   await env.DB.batch(changePart(env, viewer, unit, q, { status: 'picked', order_id: o.id, picked_at: at, picked_by: whoOf(viewer).name },

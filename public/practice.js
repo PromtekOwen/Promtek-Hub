@@ -8,6 +8,8 @@
 // layout, the vehicle check items and the company chart, so those are read from
 // the hub as they are.
 
+import { stockAnswer } from './practice-stock.js';
+
 const READ_FROM_HUB = new Set(['/api/obs/config', '/api/obs/library', '/api/vehicles/check-schema', '/api/pow/schema', '/api/org', '/api/prefs/tiles', '/api/prefs/tours']);
 
 // ---------- time ----------
@@ -1383,6 +1385,9 @@ async function answer(p, q, method, body) {
   if (p === '/api/contracts/detail') return contractDetail(q.get('key'));
   if (p === '/api/contracts/insights') return contractInsights();
   if (p === '/api/contracts/resolve') { world.contractFlags = world.contractFlags.filter((f) => f.id !== Number(body.id)); return { ok: true }; }
+
+  // Stock
+  if (p.startsWith('/api/stock/')) return stockAnswer(p, q, post, body, me);
 
   // Employee of the Quarter
   if (p.startsWith('/api/eotq')) return eotqAnswer(p, q, post, body);

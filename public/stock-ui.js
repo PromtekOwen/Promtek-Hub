@@ -5,6 +5,8 @@
 
 import { installScanEnter } from './scan-enter.js';
 
+// The hub's walkthroughs: example data, and a pop-up the guide can sit over.
+const PRACTICE_MODE = (() => { try { return new URLSearchParams(location.search).has('practice'); } catch { return false; } })();
 let H = null; // helpers from the hub: api, esc, toast, saveFile, me, render
 const view = document.getElementById('view');
 
@@ -265,6 +267,9 @@ function binAskHtml() {
   const b = S.binAsk;
   if (b.again) return `<div class="st-ask card"><p><strong>${esc(b.item.name)}</strong>: ${qty(b.out)} ${esc(b.item.unit)} already out for this job.</p>
     <div class="row"><button class="btn" data-st-binact="take">Required</button><button class="btn secondary" data-st-binact="return">Returning</button><button class="linklike" data-st-bincancel>Cancel</button></div></div>`;
+  if (b.box) return `<form class="st-ask card" data-st-form="binqty"><p><strong>${esc(b.item.name)}</strong>: the box labelled ${esc(b.location)} holds ${qty(b.boxQty)} ${esc(b.item.unit || '')}. How many are you taking out?</p>
+    <div class="row"><input name="qty" type="number" min="0" max="${b.boxQty}" step="any" class="st-qty" value="${b.suggested ?? ''}" autofocus inputmode="decimal"> <span>${esc(b.item.unit || '')}</span>
+    <button class="btn" type="submit">Take</button><button class="linklike" type="button" data-st-bincancel>Cancel</button></div></form>`;
   return `<form class="st-ask card" data-st-form="binqty"><p><strong>${esc(b.item.name)}</strong>${b.location ? ` from ${esc(b.location)}` : ''}: how many ${b.action === 'return' ? 'coming back' : 'taken'}?</p>
     <div class="row"><input name="qty" type="number" min="0" step="any" class="st-qty" value="${b.action === 'return' ? '' : b.suggested ?? ''}" autofocus inputmode="decimal"> <span>${esc(b.item.unit || '')}</span>
     <button class="btn" type="submit">${b.action === 'return' ? 'Return' : 'Take'}</button><button class="linklike" type="button" data-st-bincancel>Cancel</button></div></form>`;
@@ -386,7 +391,7 @@ const itemFields = (i = {}, { compact = false } = {}) => `
   <div class="st-grid">
     <label>Name <input name="name" value="${esc(i.name || '')}" required></label>
     <label>Our code <input name="code" value="${esc(i.code || '')}" placeholder="Made for you if left blank"></label>
-    <label>Kind <select name="mode">${[['serial', 'One at a time (each scanned and labelled)'], ['batch', 'By quantity (boxes and packs)'], ['bin', 'Bin (screws and the like, quantity only)']].map(([k, l]) => `<option value="${k}"${(i.mode || 'batch') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label>Kind <select name="mode">${[['serial', 'One at a time: each has its own label'], ['batch', 'By quantity: one label on the box, say how many when taking from it'], ['bin', 'Bin: screws and the like, quantity only, no label']].map(([k, l]) => `<option value="${k}"${(i.mode || 'serial') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Unit <input name="unit" value="${esc(i.unit || 'each')}" placeholder="each, m, box"></label>
     <label>Weight <select name="weight">${[['light', 'Light'], ['moderate', 'Moderate'], ['heavy', 'Heavy']].map(([k, l]) => `<option value="${k}"${(i.weight || 'light') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     ${comboHtml('category', 'Category', i.category, 'Contactors, cable, PLCs')}
@@ -501,7 +506,7 @@ function locScanHtml(id) {
 function scannedLocation(form) {
   const box = form.querySelector('[data-st-mustscan]');
   if (!box) return true;
-  if (box.value.trim() && box.dataset.scanned === '1') return true;
+  if (box.value.trim() && (box.dataset.scanned === '1' || PRACTICE_MODE)) return true;
   beep(false);
   H.toast(box.value.trim() ? 'Scan the location\'s label: a typed location isn\'t taken.' : 'Scan the location\'s label where you put it.');
   box.value = ''; box.focus();
@@ -664,7 +669,7 @@ export function openScanOut(code = null, known = null) {
     if (f.dataset.outForm === 'qty') return take({ ...(st.info.single ? {} : { qty: Number(fd.qty) }), ...(st.job ? {} : { note: fd.note || '' }) });
   });
   d.addEventListener('close', () => d.remove());
-  d.showModal();
+  if (PRACTICE_MODE) { d.classList.add('st-out-inline'); d.show(); } else d.showModal();
   draw();
   if (code) scan(code);
 }

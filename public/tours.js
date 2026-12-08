@@ -511,6 +511,127 @@ export const TOURS = {
     ],
   },
 
+  '#/stock': {
+    practice: true,
+    intro: 'See what each job needs, take a delivery in and label it, put it away, and scan stock out for a job.',
+    steps: [
+      { target: '.st-tabs', title: 'Stock', text: 'Work orders are the jobs that need hardware. Intake is for deliveries, Stock is everything we hold, Checks are stock counts, Trace follows a batch or serial number, and Dashboard is the overview.' },
+      { target: '.st-orders', title: 'Work orders', text: 'Each customer job with hardware, read from its Purchase Order item in Jira: how urgent it is, and whether its stock needs ordering, is on the way or is all in.' },
+      { act: 'click', target: '[data-st-order="1"]', title: 'Open one', text: 'Tap NGB-124, Northgate Bakery\'s Line 3 control panel.' },
+      { target: () => document.querySelector('.st-head')?.nextElementSibling, title: 'Required stock', text: 'What the job needs, what\'s held for it, what\'s out on the bench and what\'s still to come. Two contactors are due in today.' },
+      { target: () => document.querySelector('#st-scan-pick')?.closest('.card'), title: 'Taking it out here', text: 'Scanning a label in this box takes it out for this job. The held stock below says which shelf to find it on.' },
+      { act: 'click', target: '[data-st-tab="intake"]', title: 'A delivery', text: 'The contactors have arrived. Tap Intake.' },
+      { target: () => document.querySelector('[data-st-form="intake"]')?.closest('.card'), title: 'Scan what\'s arrived', text: 'Scan the barcode on the box or the item. A scanner presses Enter for you, and the camera button reads it on a phone.' },
+      { act: 'type', target: '#st-scan-intake', value: '5012345678900', title: 'The box\'s barcode', text: 'Type the box\'s barcode: 5012345678900.' },
+      { act: 'click', target: '[data-st-form="intake"] button[type=submit]', title: 'Look it up', text: 'Tap Go.' },
+      { target: '[data-st-form="receive"]', title: 'It knows what it is', text: 'The contactors, and the delivery due for NGB-124 on PO-4471. Wrong kind or a typo on an item you\'ve just added? Edit the item puts it right.' },
+      { act: 'until', target: '.st-each', until: () => document.querySelectorAll('.st-eachlist li').length >= 2,
+        doIt: async (help) => { const el = help.find('#st-each-scan'); el.value = 'SN-40388'; el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await help.settle(); },
+        title: 'Each one', text: 'Each contactor gets its own label. Scan the second one\'s serial number: type SN-40388 and press Enter.' },
+      { act: 'click', target: '[data-st-form="receive"] button[type=submit]', title: 'Take them in', text: 'Tap Take it in and print the labels. The labels print on the workshop label printer, wherever you are.' },
+      { target: '.st-next', title: 'Stick them on', text: 'Stick each label on its own contactor, then scan one to say where they\'re going.' },
+      { act: 'until', target: '[data-st-form="put"]', until: () => Boolean(document.querySelector('[data-st-form="putin"]')),
+        doIt: async (help) => { const code = help.all('.st p.muted.small strong')[0]?.textContent; const el = help.find('#st-scan-put'); el.value = code; el.form.requestSubmit(); await help.settle(); },
+        title: 'Scan a label', text: 'Scan one of the labels you\'ve just stuck on. Here, Do it for me scans the first.' },
+      { target: '.st-suggested', title: 'Where it could go', text: 'Suggestions to walk to: where it usually goes, or where more of it is. They can\'t be tapped: the location is always scanned from its label, so the record matches the shelf.' },
+      { act: 'type', target: '#st-put-loc', value: 'WR1-S1', title: 'Scan the shelf', text: 'At the shelf, scan its label. Here, type WR1-S1.' },
+      { act: 'click', target: '[data-st-form="putin"] button[type=submit]', title: 'Put away', text: 'Tap Put it here. Both contactors go on WR1-S1, and the one NGB-124 is short of is held for it.' },
+      { act: 'click', target: '.st-scan-fab', title: 'Scan out', text: 'Everything going out, for a job or for our own use, starts here. Tap Scan out.' },
+      { act: 'type', target: '#st-scan-sout', value: 'S000103', title: 'A box of glands', text: 'Scan the label on the box of M20 glands: type S000103.' },
+      { act: 'click', target: 'dialog.st-out [data-out-form="scan"] button[type=submit]', title: 'Go', text: 'Tap Go.' },
+      { act: 'click', target: '[data-out-go="job"]', title: 'For a job', text: 'They\'re for a job. Tap A job.' },
+      { target: '.st-out-jobs', title: 'Which job', text: 'Jobs that need it come first, with how many. Any open work order can be chosen: if it isn\'t on its list, it\'s added.' },
+      { act: 'click', target: '[data-out-job="1"]', title: 'NGB-124', text: 'Tap NGB-124.' },
+      { act: 'type', target: 'dialog.st-out [name=qty]', value: '8', title: 'How many', text: 'The box holds 40. Say how many you\'re taking: 8. The rest stay in the box, under the same label.' },
+      { act: 'click', target: 'dialog.st-out [data-out-form="qty"] button[type=submit]', title: 'Take them out', text: 'Tap Take it out. The pop-up stays open for the next scan.' },
+      { act: 'click', target: '[data-out-close]', title: 'Done', text: 'Tap ✕ to close it.' },
+      { act: 'click', target: '[data-st-tab="stock"]', title: 'Everything we hold', text: 'Tap Stock.' },
+      { target: '.st-table', title: 'Stock', text: 'Each item: how much there is, free, held for jobs, out on jobs, on the way and to order. Tap one for where every bit of it is.' },
+      { target: '.st-scan-fab', title: 'On the workshop PC', text: 'The workshop PC does all this too: scan anything into its board, say who you are, then whether it\'s going in or out.' },
+    ],
+  },
+  '#/wip': {
+    steps: [
+      { target: '.wip-tabs', title: 'The WIP', text: 'The value of the work done on every order against what has been invoiced and paid. Summary is a month or any run of months, Overview the trends, Orders every order, Recurring the monthly contracts, History month by month.' },
+      { optional: true, target: '.wip-span', title: 'Which months', text: 'A month, a quarter, a financial year (May to April) or any months from and to. What happened is added up over them; the balances are as they stood at the end.' },
+      { optional: true, target: '.wip-divs', title: 'Projects or Service', text: 'Both divisions together, or one on its own.' },
+      { optional: true, target: '.wip-stats', title: 'Work vs Invoiced', text: 'Work value is each order\'s value times its non admin progress. Work vs Invoiced is that less what\'s been invoiced: above nothing, work done not invoiced yet; below, invoiced ahead of the work. Tap any figure for the orders behind it.' },
+      { optional: true, target: '.wip-split', title: 'Projects and Service', text: 'The same figures for each division. Each one opens its orders.' },
+      { optional: true, target: '.wip-tools', title: 'Region and downloads', text: 'UK or South Africa, and the workbook for the month or the financial year, with a tab for each month and one for the whole year.' },
+      { optional: true, act: 'click', target: '[data-wip-tab="overview"]', title: 'Overview', text: 'Tap Overview.' },
+      { target: '.wipc-grid', title: 'Over time', text: 'Work done against invoiced and paid, Work vs Invoiced at each month end, and the order book. The 12 months, 2 years or Everything switch changes the figures above them too. Tap a column for its orders.' },
+      { act: 'click', target: '[data-wip-tab="history"]', title: 'History', text: 'Tap History.' },
+      { target: '.wip-hist', title: 'Month by month', text: 'What happened in each month, not running totals. Tap a figure for its orders.' },
+    ],
+  },
+  '#/performance': {
+    steps: [
+      { target: ['.pf-score', '#view'], title: 'How each area is doing', text: 'A score out of 100 for each area, and the face says at a glance how it\'s going. Tap one to see what\'s behind it.' },
+      { optional: true, target: () => document.querySelectorAll('.pf-score')[1], title: 'Each area', text: 'Each has its own figures and the targets they\'re measured against. The targets are set from the cog at the top.' },
+    ],
+  },
+  '#/ims': {
+    steps: [
+      { target: () => document.querySelector('[data-ims-tab]')?.parentElement || document.querySelector('#view'), title: 'The IMS', text: 'Items are actions, risks and improvements; Stats shows how each area is doing; Meetings keeps the management reviews; Gap analysis checks us against the standards; Training and Policy are what everyone signs off.' },
+      { act: 'click', target: '[data-ims-tab="stats"]', title: 'Stats', text: 'Tap Stats.' },
+      { target: '#view .card', title: 'How each area is doing', text: 'What\'s open, overdue and closed, area by area.' },
+      { act: 'click', target: '[data-ims-tab="items"]', title: 'Back to the items', text: 'Tap Items.' },
+    ],
+  },
+  '#/training': {
+    steps: [
+      { target: () => document.querySelector('[data-tr-tab]')?.parentElement || document.querySelector('#view'), title: 'Training and policy', text: 'Training lists the tool box talks coming up and the ones to acknowledge; Policy is the company policies, each to read and sign off.' },
+      { optional: true, target: '#view .card', title: 'To acknowledge', text: 'Anything waiting for you is at the top. Open it, read it, and acknowledge it.' },
+      { optional: true, act: 'click', target: '[data-tr-tab="policy"]', title: 'Policies', text: 'Tap Policy.' },
+    ],
+  },
+  '#/nearmiss': {
+    steps: [
+      { target: () => document.querySelector('[data-nm-tab]')?.parentElement || document.querySelector('#view'), title: 'Near misses', text: 'Report a near miss: something that could have hurt someone or damaged something, but didn\'t. Reports lists them and what was done about each.' },
+      { optional: true, target: '#view form, #view .card', title: 'Report one', text: 'Where and when, what happened, and anything that would stop it happening again. It goes to the people who follow them up.' },
+      { optional: true, act: 'click', target: '[data-nm-tab="all"]', title: 'Reports', text: 'Tap Reports to see them and their follow-up.' },
+    ],
+  },
+  '#/invoicing': {
+    steps: [
+      { target: () => document.querySelector('[data-inv-tab]')?.parentElement || document.querySelector('#view'), title: 'Invoicing', text: 'Invoices lists what\'s due to be invoiced, waiting to be paid and paid; Insights shows payments expected and how long customers take to pay.' },
+      { optional: true, target: '#view .table-wrap', title: 'Each invoice', text: 'Its order, customer, amount and where it\'s got to.' },
+      { optional: true, act: 'click', target: '[data-inv-tab="insights"]', title: 'Insights', text: 'Tap Insights.' },
+    ],
+  },
+  '#/customers': {
+    steps: [
+      { target: '#view', title: 'Customers', text: 'Every customer: what\'s open for them, their contract, and who to call. Search for one and open it.' },
+      { optional: true, target: '[data-cust-tab="stats"]', title: 'Statistics', text: 'Inside a customer, Statistics shows their jobs, time and spend over the years.' },
+    ],
+  },
+  '#/custfeedback': {
+    steps: [
+      { target: '#view', title: 'Customer feedback', text: 'What customers say after a visit or a finished job: their scores and comments, newest first, and how the scores are moving.' },
+    ],
+  },
+  '#/coshh': {
+    steps: [
+      { target: '#view', title: 'COSHH', text: 'A risk assessment for each hazardous substance we keep, with its safety data sheet and when it\'s next due for review. Open one to read it before using the substance.' },
+    ],
+  },
+  '#/capacity': {
+    steps: [
+      { target: '#view', title: 'Capacity', text: 'Who has what on and who has room, person by person: the work booked against them and the hours they have free. Handy before promising a start date.' },
+    ],
+  },
+  '#/feedback': {
+    steps: [
+      { target: () => document.querySelector('[data-fb-tab]')?.parentElement || document.querySelector('#view'), title: 'Anonymous feedback', text: 'The Board shows feedback that has been shared and the replies; Give feedback sends something without your name on it; Yours keeps what you\'ve sent and any conversation about it.' },
+      { optional: true, act: 'click', target: '[data-fb-tab="new"]', title: 'Give feedback', text: 'Tap Give feedback. Nobody, admins included, can see who sent it.' },
+    ],
+  },
+  '#/features': {
+    steps: [
+      { target: () => document.querySelector('[data-ft-tab]')?.parentElement || document.querySelector('#view'), title: 'What\'s new', text: 'Release notes are what each tile you use can do, newest first, with the new ones marked. Working on is what\'s planned and not built yet.' },
+      { optional: true, target: '.ft-intro', title: 'Open or fold', text: 'Each tile\'s notes open and fold. Open all shows everything at once.' },
+    ],
+  },
   '#/org': {
     steps: [
       { target: ['.org-scroll', '#view'], title: 'The company chart', text: 'Who reports to whom, and each person\'s role. Scroll sideways on a small screen.' },
