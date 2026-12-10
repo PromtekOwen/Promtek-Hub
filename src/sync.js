@@ -932,6 +932,8 @@ export async function runScheduled(rawEnv) {
   await attempt('WIP', async () => (await import('./wip.js')).quick(env));
   // Attachments on customer jobs filed in the job's Drive folder, once switched on in Job documents.
   if ((await getState(env, 'drive_filing')) === 'on') await attempt('Drive filing', async () => (await import('./drive-filing.js')).run(env));
+  // The Content Library's Drive folder re-read every 15 minutes, once the tile has been opened.
+  if (env.GOOGLE_SERVICE_ACCOUNT && await getState(env, 'content_read')) await attempt('Content Library', async () => (await import('./content.js')).run(env));
   // One of the last 14 days is re-read every 10 minutes, so each day is checked every couple of hours.
   if (Date.now() - Number((await getState(env, 'reconcile_at')) || 0) >= RECONCILE_EVERY_MS) {
     await setState(env, 'reconcile_at', Date.now());

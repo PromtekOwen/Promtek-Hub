@@ -1631,6 +1631,44 @@ The card folds away by clicking its title, and stays as you left it. Stopped one
 
 **WIP "too many SQL variables".** D1 takes at most 100 values in one query. A WIP read of many changed items under different parents went over that, and the WIP job stopped there each time. Those reads are now split into smaller batches.
 
+## Part 27: Content Library
+
+The **Content Library** tile shows the Marketing team's Drive folder, organised the same way as in Drive, as picture tiles rather than Drive's folder list. Each folder is a category tile, with a picture and its name below; each file has a picture card.
+
+**Category pictures.** A category's tile shows the newest picture inside it. If there are no pictures, it shows a coloured tile with its initials. The Marketing team can choose the picture instead:
+- the picture button on a tile (it shows on hover) opens a choice of every picture in that category, or goes back to the newest;
+- **Use as the picture for…** does the same from a file you've opened.
+
+**Turning it on**
+1. Run `schema-107.sql` in the D1 console.
+2. Share the Drive folder with the hub's Google account (the `client_email` in GOOGLE_SERVICE_ACCOUNT) as an **Editor**. Editor is needed for uploads, renames and moves.
+3. The folder is set already (`1p3yRgkmFyy4h4tl_ZWwIb947QiYm_8a3`). An admin can change it in the tile's settings by pasting another folder's Drive link.
+
+Opening the tile the first time reads the folder from Drive. After that, it's read again every 15 minutes, or straight away with **Refresh**. Files added, renamed, moved or deleted in Drive show in the tile after that read.
+
+**Uploads need a shared drive.** Google gives service accounts no storage of their own, so the hub's account can only add files to a folder in a **shared drive**. If the folder is in someone's own My Drive, browsing and downloading work, but uploads and new folders are refused. In that case the tile says to move the folder into a shared drive, with the hub's account as a member.
+
+**Who can do what**
+- **Everyone** can open the tile. They can browse, search, filter, preview and download. Change this under Admin, Who can use what.
+- **The Marketing team and admins** can also upload, rename, move, make folders and add descriptions and tags. This is the **Manage the Content Library** permission; give it to others there.
+
+**Finding content**
+- **Search** looks at names, descriptions, tags, folder names and who added a file. It covers the folder you're in and every folder inside it, so search from the top to cover everything.
+- **Filters:** kind of file, tag, and when it was added. **Sort** by name, newest, recently changed or largest.
+- **Views:** pictures or a list. The choice is remembered on that device.
+
+**Opening a file**
+- **Previews:** pictures, videos, sound, PDFs, and Google Docs, Sheets and Slides (shown as PDFs) open in the hub. The arrows, or the arrow keys, step through the folder.
+- **Download** saves the file. Google's own files download as Word, Excel or PowerPoint.
+- **Open in Drive** opens it in Drive, for those with access there.
+- **Copy link** gives a hub link that opens the file in the tile.
+
+**Uploading and changing files**
+- **Upload:** files of up to 100 MB each go straight into the folder you're in, or the one chosen. Several can be uploaded at once, and files can be dropped onto the page. Put bigger files straight into Drive.
+- **Descriptions** are saved in Drive's own description field, so they show in Drive too. **Tags** are kept in the hub.
+- **Rename** keeps the file's ending if it's left off. **Move** goes to any folder in the library.
+- Uploads, renames, moves, new folders, category pictures and changes to descriptions and tags are recorded in the audit log. Files show as added by whoever uploaded them in the hub.
+
 ## Adding more apps later
 
 Each app lives in its own folder under `public/apps/`, and gets one entry in `public/modules.js` with a name, description, link and icon. Set `comingSoon: true` to show a placeholder tile, or `adminOnly: true` to show it only to admins. Apps that need to save data get their own API routes in `src/index.js` and tables in the same database.

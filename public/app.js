@@ -776,6 +776,14 @@ const pages = {
     },
   },
 
+  '#/content': {
+    band: () => '<h1>Content Library</h1><p>Marketing content from the shared Drive: find it, preview it and download it.</p>',
+    async render() {
+      const ui = await contentUi();
+      return ui.render();
+    },
+  },
+
   '#/performance': {
     band: () => '<h1>Performance</h1><p>What each department costs, what its time is worth in Units, and how it\'s doing.</p>',
     async render() {
@@ -2510,6 +2518,7 @@ async function renderSettings(route) {
   if (route === '#/jobs' && !jsData) await jobsSettingsLoad();
   if (route === '#/stock') settingsData.stock = await (await stockUi()).settingsRender();
   if (route === '#/assets') settingsData.assets = await (await assetsUi()).settingsRender();
+  if (route === '#/content') settingsData.content = await (await contentUi()).settingsRender();
   if (route === '#/performance') settingsData.performance = await (await perfUi()).settingsRender();
   const back = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-settings="close">Back to the app</button></div>`;
   if (me.user.isAdmin) await loadAccess().catch(() => null);
@@ -18943,6 +18952,7 @@ const WAITING_FOR = {
   '#/custfeedback': () => 'Loading customer feedback',
   '#/stock': () => 'Loading stock',
   '#/assets': () => 'Loading the asset register',
+  '#/content': () => 'Loading the Content Library',
   '#/performance': () => 'Loading performance',
   '#/features': () => 'Loading features',
   '#/quotes': () => (quotesView?.kind === 'new' ? 'Fetching customers from Jira' : quotesOpenRefresh ? 'Reading quotes from Jira' : 'Loading'),
@@ -18984,6 +18994,7 @@ const TILE_SETTINGS = {
   '#/invoicing': { label: 'Invoicing settings', render: () => settingsInvoicingHtml(), who: 'Admins and management.', can: 'wip' },
   '#/wip': { label: 'WIP settings', render: () => settingsWipHtml(), who: 'Management and admins.', can: 'wip' },
   '#/jobs': { label: 'Jobs settings', render: () => settingsJobsHtml(), who: 'Admins, team leads, Management and developers.', can: 'jobDocs' },
+  '#/content': { label: 'Content Library settings', render: () => settingsData.content || '' },
   '#/assets': { label: 'Asset settings', render: () => settingsData.assets || '', who: 'Admins, and those given Manage assets.', can: 'assetsManage' },
   '#/stock': { label: 'Stock settings', render: () => settingsData.stock || '', who: 'Admins, team leads, management and developers.', can: 'stockManage' },
   '#/performance': { label: 'Performance settings', render: () => settingsData.performance || '', who: 'Admins and the people given access below.', tile: 'performance' },
@@ -21719,6 +21730,13 @@ async function assetsUi() {
   assetsMod ||= await import('./assets-ui.js');
   assetsMod.init({ api, esc, toast, saveFile, me: () => me, openIt: (kind, asset) => itControl(kind === 'maint' ? 'maint' : 'help', asset) });
   return assetsMod;
+}
+
+let contentMod = null;
+async function contentUi() {
+  contentMod ||= await import('./content-ui.js');
+  contentMod.init({ api, esc, toast });
+  return contentMod;
 }
 
 let stockMod = null;

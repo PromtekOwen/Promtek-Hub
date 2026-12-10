@@ -315,7 +315,7 @@ async function devRoute(request, env, url, real) {
 
 // The requests that belong to one tile alone.
 const TILE_APIS = {
-  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'], assets: ['/api/assets/'],
+  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'], assets: ['/api/assets/'], content: ['/api/content/'],
   requests: ['/api/requests'], feedback: ['/api/feedback'], stock: ['/api/stock'], performance: ['/api/performance/'], vehicles: ['/api/vehicles'], eotq: ['/api/eotq'], nearmiss: ['/api/nearmiss'],
 };
 
@@ -1175,6 +1175,41 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/it/assets') return json({ assets: await It.myAssets(env, user.accountId, url.searchParams.get('q')) });
     if (method === 'GET' && pathname === '/api/it/requests') return json(await It.myRequests(env, user, { all: url.searchParams.get('all') === '1' }));
     if (method === 'POST' && pathname === '/api/it/raise') return json(await It.raise(env, user, body));
+  }
+
+  if (pathname.startsWith('/api/content/')) {
+    const C = await import('./content.js');
+    const what = pathname.slice('/api/content/'.length);
+    const q = (k) => url.searchParams.get(k);
+    if (method === 'GET') {
+      if (what === 'list') return json(await C.list(env, user));
+      if (what === 'settings') return json(await C.settings(env, user));
+      if (what === 'thumb') return await C.thumbnail(env, q('id'), Math.min(800, Math.max(100, Number(q('size')) || 400)));
+      if (what === 'file') return await C.file(env, q('id'), { download: q('download') === '1', range: request.headers.get('range') });
+    }
+    if (method === 'POST' && what === 'upload') {
+      const r = await C.upload(env, user, request, url);
+      await Audit.record(env, user, { area: 'Content Library', action: 'Uploaded a file', subjectType: 'content', subjectId: r.id, label: r.name }).catch(() => {});
+      return json(r);
+    }
+    if (method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const posts = {
+        rename: [C.rename, (r) => ({ action: 'Renamed', label: `${r.before} → ${r.name}` })],
+        move: [C.move, (r) => ({ action: 'Moved', label: `${r.name} → ${r.to}` })],
+        details: [C.details, (r) => ({ action: 'Changed the description or tags of', label: r.name })],
+        folder: [C.newFolder, (r) => ({ action: 'Made a folder', label: r.name })],
+        cover: [C.cover, (r) => ({ action: 'Changed the picture on a folder', label: r.picture ? `${r.name}: ${r.picture}` : `${r.name}: the newest picture in it` })],
+        settings: [C.saveSettings, (r) => ({ action: 'Set the Content Library\'s Drive folder', label: r.name })],
+        refresh: [C.refresh, null],
+      };
+      if (posts[what]) {
+        const [fn, note] = posts[what];
+        const r = await fn(env, user, body);
+        if (note && !r.unchanged) { const n = note(r); await Audit.record(env, user, { area: 'Content Library', action: n.action, subjectType: 'content', subjectId: body.id || r.id || '', label: n.label }).catch(() => {}); }
+        return json(r);
+      }
+    }
   }
 
   if (pathname.startsWith('/api/assets/')) {

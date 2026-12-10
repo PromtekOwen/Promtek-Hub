@@ -90,6 +90,13 @@ export const MODULES = [
     detail: () => 'Every asset we own: who has it, where it is, and its life from registered to disposed of.',
   },
   {
+    id: 'content',
+    name: 'Content Library',
+    route: '#/content',
+    icon: icon('<path d="M3.5 6.5a1 1 0 011-1h4.6l1.8 2h8.6a1 1 0 011 1v10a1 1 0 01-1 1h-15a1 1 0 01-1-1z"/><path d="M8 16.5l2.8-3.2 2 2.2 1.6-1.7 2.6 2.7"/><circle cx="9.3" cy="11" r="1"/>'),
+    detail: () => 'Marketing content from the shared Drive: brochures, photos, videos and more',
+  },
+  {
     id: 'stock',
     name: 'Stock',
     route: '#/stock',

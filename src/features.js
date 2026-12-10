@@ -11,7 +11,7 @@
 
 export const FEATURE_TILES = {
   general: 'General', xp: 'XP & rank', time: 'My time', condor: 'Condor Dev', quotes: 'Sales', jobs: 'Jobs', obsolescence: 'Obsolescence',
-  pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', assets: 'Assets', coshh: 'COSHH', nearmiss: 'Near misses',
+  pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', assets: 'Assets', content: 'Content Library', coshh: 'COSHH', nearmiss: 'Near misses',
   psc: 'PSC', contracts: 'Service contracts', capacity: 'Capacity', ims: 'IMS', training: 'Training & Policy', wip: 'WIP', invoicing: 'Invoicing',
   calls: '8x8 calls', it: 'IT support', requests: 'Requests', feedback: 'Feedback', vehicles: 'Vehicles', eotq: 'Employee of the Quarter',
   shop: 'XP shop', org: 'Company chart', reports: 'Reports', performance: 'Performance', admin: 'Admin',
@@ -55,6 +55,12 @@ export const FEATURES = [
   f('assets', 'disposal', 'Disposal records how, when, a certificate or reference, and whether the data was wiped', '2026-11-28'),
   f('assets', 'value', 'Cost, book value by straight-line depreciation over a useful life by category, and end of life', '2026-11-28'),
   f('assets', 'due', 'Reminders of warranties ending, end of life and IT tickets resolved on assets in for repair', '2026-11-28'),
+  f('content', 'browse', 'The Marketing team\'s Drive folder as picture tiles: each category with a picture and its name, and a picture of each file', '2026-11-28'),
+  f('content', 'covers', 'The Marketing team choose the picture on each category\'s tile, or it shows the newest picture inside', '2026-11-28'),
+  f('content', 'search', 'Search names, descriptions, tags and folders; filter by kind of file, tag and when it was added', '2026-11-28'),
+  f('content', 'preview', 'Preview pictures, videos, PDFs and Google files in the hub, and download any file', '2026-11-28'),
+  f('content', 'upload', 'The Marketing team upload files (drop them on the page), make folders, rename and move files, straight into Drive', '2026-11-28'),
+  f('content', 'tags', 'Descriptions (saved in Drive too) and tags on each file, to find content by product, customer or campaign', '2026-11-28'),
   f('general', 'itassets', 'IT support lists the assets assigned to you, to request maintenance or ask for support on one', '2026-11-28'),
   f('time', 'holiday', 'Holiday counts as a normal day in the overtime balance, and holiday beyond the year\'s allowance is taken as time off in lieu', '2026-11-28'),
   f('time', 'bankholidays', 'Bank holidays count as days off, so nothing is expected and any work on them is overtime', '2026-11-28'),

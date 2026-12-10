@@ -620,6 +620,14 @@ export const TOURS = {
       { target: '[data-as-add]', title: 'Add an asset', text: 'Anyone can add one. Category, make and model narrow as you type, a category to the makes used under it and a make to its models; anything new is added to the list, here and in Jira.' },
     ],
   },
+  '#/content': {
+    steps: [
+      { target: () => document.querySelector('.cl-crumbs') || document.querySelector('#view'), title: 'The Content Library', text: 'The Marketing team\'s shared Drive folder, laid out just as it is in Drive. Tap a folder to go into it, and the names along the top to come back out.' },
+      { optional: true, target: '.cl-bar', title: 'Find something', text: 'Search looks at names, descriptions, tags and folder names, in this folder and every folder inside it. Narrow it by kind of file, tag or when it was added, and switch between pictures and a list.' },
+      { optional: true, target: '.cl-grid, .cl-table', title: 'Preview and download', text: 'Tap a file to see it: pictures, videos, PDFs and Google files open in the hub. Download saves it; Copy link gives a link that opens it here.' },
+      { optional: true, target: '[data-cl-upload]', title: 'Add content', text: 'Upload puts files straight into the Drive folder you\'re in; you can also drop files on the page. Give them a description and tags so others can find them.' },
+    ],
+  },
   '#/coshh': {
     steps: [
       { target: '#view', title: 'COSHH', text: 'A risk assessment for each hazardous substance we keep, with its safety data sheet and when it\'s next due for review. Open one to read it before using the substance.' },

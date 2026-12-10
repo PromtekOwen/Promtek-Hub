@@ -56,6 +56,7 @@ export const PERMISSIONS = {
   trainingManage: { name: 'Manage training and policies', about: 'Arrange tool box talks, publish policies, keep the training matrix and see who has acknowledged each', groups: ['management'], tile: 'training' },
   stockManage: { name: 'Manage stock', about: 'Stock items, locations, panel defaults and labels, and applying stock check counts', groups: ['developer', 'management', 'lead'], tile: 'stock' },
   assetsManage: { name: 'Manage assets', about: 'Assign, hand back, retire and dispose of assets, edit them, close off repairs, and see their cost and value', groups: ['developer', 'management'], tile: 'assets' },
+  contentManage: { name: 'Manage the Content Library', about: 'Upload files to the Content Library, rename and move them, make folders, and add descriptions and tags', groups: [], teams: ['Marketing'], tile: 'content' },
   stockLead: { name: 'Stock overrides', about: 'Set a work order\'s priority, move stock between work orders, and take stock back after Hardware complete', groups: ['developer', 'management', 'lead'], tile: 'stock' },
   jobDocs: { name: 'Job document settings', about: 'The Jobs settings cog: the kinds of job document, which are usual on each kind of category, and making new ones', groups: ['management', 'lead', 'developer'], tile: 'jobs' },
   featuresEdit: { name: 'Edit features', about: 'Change the wording on the Features page, hide or add lines, and write what\'s being worked on', groups: ['developer'] },
@@ -96,6 +97,7 @@ export const TILES = {
   reports: { name: 'Reports', groups: ['management', 'lead'] },
   stock: { name: 'Stock', groups: ['developer'] },
   assets: { name: 'Assets' },
+  content: { name: 'Content Library' },
   // Opened only by the people named in its own settings (and hub admins), never by a group.
   performance: { name: 'Performance', named: true },
 };
@@ -115,7 +117,7 @@ export const defaultTileRule = (id) => {
   if (t.named) return { open: false, groups: [], teams: [], leads: [] };
   return { open: !t.groups && !t.teams && !t.leads, groups: t.groups || [], teams: t.teams || [], leads: t.leads || [] };
 };
-export const defaultPermissionRule = (key) => ({ open: false, groups: PERMISSIONS[key]?.groups || [], teams: [], leads: PERMISSIONS[key]?.leads || [] });
+export const defaultPermissionRule = (key) => ({ open: false, groups: PERMISSIONS[key]?.groups || [], teams: PERMISSIONS[key]?.teams || [], leads: PERMISSIONS[key]?.leads || [] });
 
 // What's in force: the defaults, with whatever admins have changed on top.
 export function rulesFrom(config) {
