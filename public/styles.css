@@ -3804,3 +3804,4 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .psc-sdd-menu button { text-align: left; font: inherit; font-size: .9rem; padding: .45rem .6rem; border: 0; border-radius: 5px; background: none; color: inherit; cursor: pointer; }
 .psc-sdd-menu button:hover, .psc-sdd-menu button:focus-visible { background: var(--brand-hover); outline: none; }
 .psc-sdd-note { padding: .45rem .6rem; color: var(--muted); font-size: .85rem; }
+.psc-waiting ul { margin: 0; padding-left: 1.1rem; } .psc-waiting li { margin: .35rem 0; } .psc-waiting small { display: block; word-break: break-word; }

@@ -15489,8 +15489,6 @@ function pscTabsHtml(data) {
 function pscHeadLine(data) {
   return `<div class="psc-headline"><p class="help">${data.reading ? `Reading everything from Jira: ${data.reading.count} items so far. The rest follows over the next few minutes.` : `Read from Jira ${data.syncedAt ? agoText(data.syncedAt) : 'not yet'}.`}</p>
       <button class="btn secondary" data-psc-refresh="1">Refresh</button></div>
-    ${data.pending.length ? `<div class="card notice"><p><strong>Waiting for Jira:</strong> ${data.pending.map((w) => `${esc(w.label || 'A change')} on ${esc(w.issue_key)}${w.error ? ` <span class="muted">(${esc(String(w.error).slice(0, 140))})</span>` : ''}`).join('; ')}. ${data.pending.some((w) => w.attempts >= 10) ? 'Some have stopped: Admin, Changes waiting for Jira, says why and can try them again.' : 'The hub keeps trying.'}</p></div>` : ''}
-    ${(data.handoffs || []).length ? `<div class="card notice"><p><strong>Waiting for Jira:</strong> ${data.handoffs.map((h) => `${esc(h.issue_key)} ${h.kind === 'condor' ? 'to Condor Dev' : h.kind === 'prospect' ? 'to Prospects' : 'to a quote'}${h.error ? ` (${esc(h.error)})` : ''}`).join('; ')}. The hub keeps trying.</p></div>` : ''}
     ${pscOrgFlagsHtml(data)}`;
 }
 
@@ -17457,7 +17455,20 @@ function settingsPscHtml() {
       ${s.error ? `<div class="notice error"><p>${esc(s.error)}</p></div>` : ''}
     </section>
     ${pscCopySettingsHtml()}
-    ${pscContactsHtml()}`;
+    ${pscContactsHtml()}
+    ${pscWaitingHtml(s)}`;
+}
+
+// Changes to PSCs that Jira hasn't taken yet, at the foot of the settings.
+function pscWaitingHtml(s) {
+  const rows = [...(s.pending || []).map((w) => ({ key: w.issue_key, what: w.label || 'A change', error: w.error, stopped: w.attempts >= 10 })),
+    ...(s.handoffs || []).map((h) => ({ key: h.issue_key, what: h.kind === 'condor' ? 'To Condor Dev' : h.kind === 'prospect' ? 'To Prospects' : 'To a quote', error: h.error, stopped: false }))];
+  if (!rows.length) return '';
+  return `<section class="card psc-waiting">
+      <h2 style="margin-top:0">Waiting for Jira (${rows.length})</h2>
+      <p class="muted">Changes Jira hasn't taken yet; the hub tries again by itself. Stopped ones can be tried again or dropped in Admin, Changes waiting for Jira.</p>
+      <ul>${rows.map((r) => `<li><strong>${esc(r.key)}</strong> ${esc(r.what)}${r.stopped ? ' <span class="psc-chip bad">Stopped</span>' : ''}${r.error ? `<small class="muted">${esc(String(r.error).slice(0, 200))}</small>` : ''}</li>`).join('')}</ul>
+    </section>`;
 }
 
 // Customer contacts: who is in which Organization in Jira, and customers who raised a

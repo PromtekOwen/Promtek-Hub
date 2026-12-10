@@ -254,6 +254,9 @@ export const FEATURES = [
   f('ims', 'stats', 'Statistics for each area'),
   f('ims', 'meetings', 'Meetings, with a gap analysis for each'),
   f('ims', 'gaps', 'Gap analysis: skills needed, people assessed by their line manager, and the actions that follow'),
+  f('ims', 'mediacopy', 'Descriptions with pictures or files are kept in step, with a note on each copy saying which issue they\'re on', '2026-11-28'),
+  f('ims', 'suggestpriority', 'Priority isn\'t kept in step with Suggestions; copies move through Admin when there\'s no step straight to a status; someone Jira won\'t assign is left off that copy without retrying', '2026-11-28'),
+  f('psc', 'waitingsettings', 'Changes Jira hasn\'t taken yet are at the foot of the PSC settings; moves with no step go through Admin; "cannot be assigned" stops at once', '2026-11-28'),
   f('ims', 'marketing', 'Marketing work kept out of the statistics, with its own counts when looking at Marketing', '2026-11-24'),
 
   // Training & Policy

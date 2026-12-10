@@ -140,6 +140,61 @@ export const SYNCED = {
 const optionValues = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((o) => (typeof o === 'object' ? o?.value ?? o?.name : o)).filter((x) => x != null).map(String);
 const hash = (s) => { let h = 5381; const t = String(s); for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36); };
 
+// Pictures and files in Jira's rich text point at that issue's own attachments, and Jira refuses
+// them on another issue (ATTACHMENT_VALIDATION_ERROR). Copies get a note in their place instead.
+const MEDIA_BLOCK = new Set(['mediaSingle', 'mediaGroup', 'media']);
+const MEDIA_NOTE = /^\[Picture or file on [A-Z][A-Z0-9_]*-\d+\]$/;
+const noteText = (key) => ({ type: 'text', text: `[Picture or file on ${key}]` });
+const isNote = (n) => n?.type === 'text' && MEDIA_NOTE.test(n.text || '');
+export function withoutMedia(v, key) {
+  if (Array.isArray(v)) return v.map((x) => withoutMedia(x, key));
+  if (!v || typeof v !== 'object') return v;
+  if (MEDIA_BLOCK.has(v.type)) return { type: 'paragraph', content: [noteText(key)] };
+  if (v.type === 'mediaInline') return noteText(key);
+  const out = {};
+  for (const [k, x] of Object.entries(v)) out[k] = withoutMedia(x, key);
+  return out;
+}
+// A change coming back to the issue the pictures belong to: its notes are swapped back for its own pictures, in order.
+function mediaOf(v, blocks = [], inlines = []) {
+  if (Array.isArray(v)) { v.forEach((x) => mediaOf(x, blocks, inlines)); return { blocks, inlines }; }
+  if (!v || typeof v !== 'object') return { blocks, inlines };
+  if (v.type === 'mediaSingle' || v.type === 'mediaGroup') { blocks.push(v); return { blocks, inlines }; }
+  if (v.type === 'mediaInline') { inlines.push(v); return { blocks, inlines }; }
+  for (const x of Object.values(v)) mediaOf(x, blocks, inlines);
+  return { blocks, inlines };
+}
+const noteFor = (n, key) => n?.type === 'text' && n.text === `[Picture or file on ${key}]`;
+export function hasNotesFor(v, key) { return JSON.stringify(v ?? null).includes(`[Picture or file on ${key}]`); }
+export function restoreMedia(v, current, key) {
+  const own = mediaOf(current);
+  const walk = (x) => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (!x || typeof x !== 'object') return x;
+    if (x.type === 'paragraph' && x.content?.length === 1 && noteFor(x.content[0], key)) {
+      if (own.blocks.length) return own.blocks.shift();
+      if (own.inlines.length) return { ...x, content: [own.inlines.shift()] };
+      return x;
+    }
+    if (noteFor(x, key) && own.inlines.length) return own.inlines.shift();
+    const out = {};
+    for (const [k, y] of Object.entries(x)) out[k] = walk(y);
+    return out;
+  };
+  return walk(v);
+}
+const isAdf = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && v.type === 'doc');
+const forCopy = (v, key) => (isAdf(v) ? withoutMedia(v, key) : v);
+// Compared without pictures, files or the notes left for them, so a copy and its source still match.
+function comparable(v) {
+  if (Array.isArray(v)) return v.filter((x) => !(x && (MEDIA_BLOCK.has(x.type) || x.type === 'mediaInline' || isNote(x)
+    || (x.type === 'paragraph' && x.content?.length === 1 && isNote(x.content[0]))))).map(comparable);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) out[k] = comparable(x);
+  return out;
+}
+
 // Each synced field as a comparable value.
 export function syncValue(name, fields, F) {
   const def = SYNCED[name];
@@ -148,7 +203,7 @@ export function syncValue(name, fields, F) {
     case 'select': return optionValues(raw)[0] || null;
     case 'multi': return optionValues(raw).sort();
     case 'date': return raw ? String(raw).slice(0, 10) : null;
-    case 'text': return raw == null || raw === '' ? null : `#${hash(JSON.stringify(raw))}`;
+    case 'text': return raw == null || raw === '' ? null : `#${hash(JSON.stringify(comparable(raw)))}`;
     default: return raw ?? null;
   }
 }
@@ -303,20 +358,34 @@ const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 // What each group's copies need, given their values and what was last agreed.
 // Returns { base, writes: [{ field, value, from, to: [keys] }], conflicts: [field] }.
 // Copies still waiting for a change from the hub aren't taken as having been changed themselves.
-export function plan(group, baseRows, waiting = new Set()) {
-  const members = group.members.map((m) => ({ ...m, v: JSON.parse(m.vals || '{}') }));
+// Fields some projects don't take part in: their copies are neither changed nor copied from.
+export const NOT_SYNCED_IN = { priority: new Set(['SUGGEST']) };
+const projectOf = (m) => m.project_key || String(m.issue_key || '').split('-')[0];
+export const notSynced = (field, key) => Boolean(NOT_SYNCED_IN[field]?.has(String(key || '').split('-')[0]));
+
+// holds: copies Jira won't give a particular assignee ("cannot be assigned issues"), by issue key.
+export function plan(group, baseRows, waiting = new Set(), holds = new Map()) {
+  const everyone = group.members.map((m) => ({ ...m, v: JSON.parse(m.vals || '{}') }));
   const base = Object.fromEntries(baseRows.map((r) => [r.field, { value: JSON.parse(r.value ?? 'null'), conflict: Boolean(r.conflict) }]));
   const out = { base: {}, writes: [], conflicts: [] };
-  const known = members.filter((m) => m.sync_seen);
   for (const field of Object.keys(SYNCED)) {
     const b = base[field];
+    const members = everyone.filter((m) => !NOT_SYNCED_IN[field]?.has(projectOf(m)));
+    if (!members.length) continue;
+    // A copy left with the assignee it had, because Jira won't give it someone: still showing that one,
+    // it hasn't been changed; and that someone isn't sent to it again.
+    const hold = (m) => (field === 'assignee' ? holds.get(m.issue_key) : null);
+    const stale = (m) => { const h = hold(m); return Boolean(h) && same(m.v[field], h.had ?? null); };
+    const refused = (m, value) => { const h = hold(m); return Boolean(h) && same(value, h.want); };
+    const known = members.filter((m) => m.sync_seen && !stale(m));
     if (!b || b.conflict) {
       // Not agreed yet: agreed now if every copy the hub knows (or all, at first) has the same value.
-      const pool = known.length ? known : members;
+      const pool = known.length ? known : members.filter((m) => !stale(m));
+      if (!pool.length) continue;
       const values = pool.map((m) => m.v[field]);
       if (values.every((v) => same(v, values[0]))) {
         out.base[field] = { value: values[0], conflict: false };
-        const behind = members.filter((m) => !same(m.v[field], values[0])).map((m) => m.issue_key);
+        const behind = members.filter((m) => !same(m.v[field], values[0]) && !refused(m, values[0])).map((m) => m.issue_key);
         if (behind.length) out.writes.push({ field, value: values[0], from: pool[0].issue_key, to: behind });
       } else {
         out.base[field] = { value: null, conflict: true };
@@ -332,7 +401,7 @@ export function plan(group, baseRows, waiting = new Set()) {
       const latest = [...moved].sort((x, y) => ms(y.updated_at) - ms(x.updated_at))[0];
       value = latest.v[field]; from = latest.issue_key;
     }
-    const to = members.filter((m) => !same(m.v[field], value)).map((m) => m.issue_key);
+    const to = members.filter((m) => !same(m.v[field], value) && !refused(m, value)).map((m) => m.issue_key);
     if (to.length) out.writes.push({ field, value, from: from || known[0]?.issue_key || members[0].issue_key, to });
     if (!same(value, b.value)) out.base[field] = { value, conflict: false };
   }
@@ -353,6 +422,8 @@ async function saveBase(env, key, base) {
 // Works out what each group needs, and queues it.
 export async function syncGroups(env, groups) {
   let queued = 0;
+  const { results: held } = await env.DB.prepare("SELECT key, value FROM sync_state WHERE key LIKE 'ims_noassign:%'").all();
+  const holds = new Map(held.map((r) => { try { return [r.key.slice('ims_noassign:'.length), JSON.parse(r.value)]; } catch { return [null, null]; } }).filter(([k, v]) => k && v));
   for (const g of groups) {
     const before = await baseOf(env, g.key);
     const oldCats = before.find((r) => r.field === 'categories' && !r.conflict);
@@ -366,7 +437,7 @@ export async function syncGroups(env, groups) {
       continue;
     }
     const { results: w } = await env.DB.prepare(`SELECT target_key FROM ims_writes WHERE kind = 'sync' AND done_at IS NULL AND attempts < ${MAX_TRIES} AND group_key = ?`).bind(g.key).all();
-    const p = plan(g, before, new Set(w.map((x) => x.target_key)));
+    const p = plan(g, before, new Set(w.map((x) => x.target_key)), holds);
     await saveBase(env, g.key, p.base);
     // One queued change per copy, with every field it needs.
     const per = new Map();
@@ -473,26 +544,56 @@ const rawOf = (name, f, F) => (SYNCED[name].get ? (name === 'summary' ? f.summar
   : name === 'assignee' ? f.assignee : name === 'priority' ? f.priority : name === 'labels' ? f.labels : null) : f[F[SYNCED[name].field]]);
 const jiraFieldId = (name, F) => (SYNCED[name].field ? F[SYNCED[name].field] : name);
 
+// No step straight there: through Admin, which can reach every status, then on to it.
 async function moveTo(call, key, status) {
-  const t = (await call(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions`))?.transitions || [];
-  const to = t.find((x) => String(x.to?.name).toLowerCase() === String(status).toLowerCase());
+  const path = `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`;
+  const named = (t, name) => t.find((x) => String(x.to?.name || x.name).toLowerCase() === String(name).toLowerCase());
+  const t = (await call(path))?.transitions || [];
+  let to = named(t, status);
+  if (!to && String(status).toLowerCase() !== 'admin') {
+    const admin = named(t, 'Admin');
+    if (admin) {
+      await call(path, { method: 'POST', body: JSON.stringify({ transition: { id: admin.id } }) });
+      to = named((await call(path))?.transitions || [], status);
+      if (!to) throw new Error(`${key} can't be moved to ${status}, even from Admin, so it's been left in Admin.`);
+    }
+  }
   if (!to) throw new Error(`${key} can't be moved to ${status} from where it is.`);
-  await call(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: to.id } }) });
+  await call(path, { method: 'POST', body: JSON.stringify({ transition: { id: to.id } }) });
 }
+
+// Jira's answer when someone can't be given issues in that project: trying again won't change it.
+export const cantAssign = (err) => /cannot be assigned issues/i.test(String(err?.message || ''));
 
 // Makes one copy match: the fields given, taken from the source copy as Jira has them now.
 async function applySync(env, call, w, F) {
   const wanted = JSON.parse(w.payload || '{}');
-  const names = Object.keys(wanted).filter((n) => n !== 'status');
+  const names = Object.keys(wanted).filter((n) => n !== 'status' && !notSynced(n, w.target_key));
   if (names.length) {
     const src = await call(`/rest/api/3/issue/${encodeURIComponent(w.source_key)}?fields=${names.map((n) => jiraFieldId(n, F)).join(',')}`);
     const fields = {};
     for (const n of names) {
       if (n === 'categories') continue;  // each copy keeps its own areas list in step below
-      fields[jiraFieldId(n, F)] = writeValue(n, rawOf(n, src?.fields || {}, F));
+      fields[jiraFieldId(n, F)] = forCopy(writeValue(n, rawOf(n, src?.fields || {}, F)), w.source_key);
     }
     if (wanted.categories) fields[F.categories] = writeValue('categories', wanted.categories);
-    await call(`/rest/api/3/issue/${encodeURIComponent(w.target_key)}`, { method: 'PUT', body: JSON.stringify({ fields }) });
+    const back = Object.keys(fields).filter((id) => isAdf(fields[id]) && hasNotesFor(fields[id], w.target_key));
+    if (back.length) {
+      const cur = (await call(`/rest/api/3/issue/${encodeURIComponent(w.target_key)}?fields=${back.join(',')}`))?.fields || {};
+      for (const id of back) fields[id] = restoreMedia(fields[id], cur[id], w.target_key);
+    }
+    const put = () => call(`/rest/api/3/issue/${encodeURIComponent(w.target_key)}`, { method: 'PUT', body: JSON.stringify({ fields }) });
+    try {
+      await put();
+      if ('assignee' in fields) await env.DB.prepare('DELETE FROM sync_state WHERE key = ?').bind(`ims_noassign:${w.target_key}`).run();
+    } catch (err) {
+      if (!cantAssign(err) || !fields.assignee) throw err;
+      // Kept with the assignee it has; everything else still goes.
+      const had = (await call(`/rest/api/3/issue/${encodeURIComponent(w.target_key)}?fields=assignee`))?.fields?.assignee?.accountId || null;
+      await setState(env, `ims_noassign:${w.target_key}`, JSON.stringify({ want: fields.assignee.accountId, had }));
+      delete fields.assignee;
+      if (Object.keys(fields).length) await put();
+    }
   }
   if (wanted.status) await moveTo(call, w.target_key, wanted.status);
 }
@@ -568,15 +669,15 @@ async function makeCopy(env, call, groupKey, areaKey, F) {
   if (!typeId) throw new Error(`${areaKey} has no ${isSub ? 'sub-task' : f.issuetype?.name} type.`);
   const fields = { project: { key: areaKey }, issuetype: { id: typeId }, summary: f.summary, [F.origin]: groupKey };
   if (underParent) fields.parent = { key: underParent };
-  if (f.description) fields.description = f.description;
+  if (f.description) fields.description = forCopy(f.description, groupKey);
   for (const n of ['imsType', 'subTypes', 'categories', 'rootCause', 'rootRequired', 'start', 'target', 'containment', 'analysis', 'actions', 'persons', 'finalise', 'fiveWhys']) {
-    const id = jiraFieldId(n, F); if (id && f[id] != null) fields[id] = writeValue(n, f[id]);
+    const id = jiraFieldId(n, F); if (id && f[id] != null) fields[id] = forCopy(writeValue(n, f[id]), groupKey);
   }
   if (F.staff && f[F.staff]?.length) fields[F.staff] = f[F.staff].map((u) => ({ accountId: u.accountId }));
   for (const n of COPIED_AS_IS) {
     const v = F[n] ? f[F[n]] : null;
     if (v == null || v === '') continue;
-    fields[F[n]] = Array.isArray(v) ? v.map((o) => (o && typeof o === 'object' && 'value' in o ? { value: o.value } : o)) : v && typeof v === 'object' && 'value' in v ? { value: v.value } : v;
+    fields[F[n]] = isAdf(v) ? forCopy(v, groupKey) : Array.isArray(v) ? v.map((o) => (o && typeof o === 'object' && 'value' in o ? { value: o.value } : o)) : v && typeof v === 'object' && 'value' in v ? { value: v.value } : v;
   }
   if (f.assignee) fields.assignee = { accountId: f.assignee.accountId };
   if (f.labels?.length) fields.labels = f.labels;
@@ -585,14 +686,28 @@ async function makeCopy(env, call, groupKey, areaKey, F) {
     if (folder) fields.parent = { key: folder.issue_key };
   }
   let made;
-  if (isSub) made = (await postIssue(call, fields)).made;
-  else {
-    try { made = await call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) }); } catch (err) {
-      if (err.status !== 400) throw err;
-      delete fields.parent;
-      made = await call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
+  let unassigned = null;
+  const post = async () => {
+    if (isSub) {
+      const want = fields.assignee?.accountId;
+      const r = await postIssue(call, fields);
+      if (want && r.left.includes('assignee')) unassigned = want;
+      return r.made;
     }
+    try { return await call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) }); } catch (err) {
+      if (err.status !== 400 || cantAssign(err)) throw err;
+      delete fields.parent;
+      return call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
+    }
+  };
+  try { made = await post(); } catch (err) {
+    // Made without an assignee when that person can't be given issues in this project.
+    if (!cantAssign(err) || !fields.assignee) throw err;
+    unassigned = fields.assignee.accountId;
+    delete fields.assignee;
+    made = await post();
   }
+  if (unassigned) await setState(env, `ims_noassign:${made.key}`, JSON.stringify({ want: unassigned, had: null }));
   const { syncLinkType, linkBody } = await import('./psc-handoff.js');
   await call('/rest/api/3/issueLink', { method: 'POST', body: JSON.stringify(linkBody(await syncLinkType(env), groupKey, made.key)) });
   if (f.status?.name && f.status.statusCategory?.key !== 'new') await moveTo(call, made.key, f.status.name).catch(() => {});

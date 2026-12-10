@@ -454,10 +454,15 @@ async function applyWrite(b, w) {
       await put(false);
     }
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
-    const go = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase());
+    const pick = (t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase();
+    let go = transitions.find(pick);
     if (!go) {
       const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       if (String(now?.fields?.status?.name || '').toLowerCase() === RESOLVE_TO.toLowerCase()) return;   // already there
+      go = await viaAdmin(b, w.issue_key, pick);
+    }
+    if (!go) {
+      const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       throw Object.assign(new Error(`Jira's workflow has no step to ${RESOLVE_TO} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
@@ -468,21 +473,31 @@ async function applyWrite(b, w) {
   } else if (w.kind === 'progress') {
     // Moves it to In Progress, which is what counts as its first look.
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
-    const go = transitions.find((t) => IN_PROGRESS.test(t.to?.name || t.name || ''));
+    const pick = (t) => IN_PROGRESS.test(t.to?.name || t.name || '');
+    let go = transitions.find(pick);
+    let now = null;
     if (!go) {
       // Already being worked on, or finished, in Jira: its first look has happened.
-      const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
+      now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       const cat = now?.fields?.status?.statusCategory?.key;
       if (IN_PROGRESS.test(now?.fields?.status?.name || '') || cat === 'indeterminate' || cat === 'done') return;
+      go = await viaAdmin(b, w.issue_key, pick);
+    }
+    if (!go) {
       throw Object.assign(new Error(`Jira's workflow has no step to In Progress from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
   } else if (w.kind === 'move') {
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
-    const go = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === String(p.to).toLowerCase());
+    const pick = (t) => String(t.to?.name || t.name || '').toLowerCase() === String(p.to).toLowerCase();
+    let go = transitions.find(pick);
+    let now = null;
     if (!go) {
-      const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
+      now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       if (String(now?.fields?.status?.name || '').toLowerCase() === String(p.to).toLowerCase()) return;   // already there
+      if (String(p.to).toLowerCase() !== 'admin') go = await viaAdmin(b, w.issue_key, pick);
+    }
+    if (!go) {
       throw Object.assign(new Error(`Jira's workflow has no step to ${p.to} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
@@ -492,13 +507,27 @@ async function applyWrite(b, w) {
     if (now?.fields?.status?.statusCategory?.key === 'done') return;
     if (Date.parse(now?.fields?.updated || 0) > Date.parse(p.quietSince)) return;
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
+    const pick = (t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase() || /closed|resolved/i.test(t.to?.name || t.name || '');
     const go = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase())
-      || transitions.find((t) => /closed|resolved/i.test(t.to?.name || t.name || ''));
+      || transitions.find(pick) || await viaAdmin(b, w.issue_key, pick);
     if (!go) throw Object.assign(new Error(`Jira's workflow has no step to ${RESOLVE_TO} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     await b.call(`/rest/api/3/issue/${w.issue_key}/comment`, { method: 'POST', body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text',
       text: `Closed automatically by the Promtek Hub: no activity for ${p.months} months. Reopen it, or raise a new one, if it's still needed.` }] }] } }) });
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
   } else throw new Error(`Unknown change ${w.kind}`);
+}
+
+// No step straight to a status: through Admin, which can reach every status, then the step from there.
+async function viaAdmin(b, key, pick) {
+  const path = `/rest/api/3/issue/${key}/transitions`;
+  const { transitions = [] } = await b.call(path);
+  const admin = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === 'admin');
+  if (!admin) return null;
+  await b.call(path, { method: 'POST', body: JSON.stringify({ transition: { id: admin.id } }) });
+  const { transitions: next = [] } = await b.call(path);
+  const go = next.find(pick);
+  if (!go) throw Object.assign(new Error('Jira\'s workflow has no step there even from Admin, so it\'s been left in Admin.'), { noPath: true });
+  return go;
 }
 
 // Jira's Symptom field, found by its name once a day.
@@ -524,8 +553,10 @@ async function queueWrite(env, viewer, key, kind, payload, label) {
     try { await refreshOne(env, b, key); } catch { /* the next read picks it up */ }
     return { ok: true, saved: true };
   } catch (err) {
-    await env.DB.prepare('UPDATE psc_writes SET attempts = 1, error = ? WHERE id = ?').bind(String(err.message).slice(0, 400), w.id).run();
+    const never = /cannot be assigned issues/i.test(String(err.message));
+    await env.DB.prepare('UPDATE psc_writes SET attempts = ?, error = ? WHERE id = ?').bind(never ? 10 : 1, `${never ? 'Stopped: ' : ''}${String(err.message).slice(0, 380)}`, w.id).run();
     await changed(env);
+    if (never) return { ok: true, saved: false, message: 'Jira won\'t give issues in this project to that person, so it hasn\'t been changed.' };
     return { ok: true, saved: false, message: 'Jira didn\'t take it just now. The hub keeps it and tries again.' };
   }
 }
@@ -549,6 +580,11 @@ async function retryWrites(env, b) {
         continue;
       }
       const attempts = w.attempts + 1;
+      // Someone Jira won't give issues to in that project: that won't change by trying again.
+      if (/cannot be assigned issues/i.test(String(err.message))) {
+        await env.DB.prepare('UPDATE psc_writes SET attempts = ?, error = ? WHERE id = ?').bind(10, `Stopped: ${String(err.message).slice(0, 380)}`, w.id).run();
+        continue;
+      }
       // No step in Jira's workflow: trying again won't change that, so after three it stops and says so.
       if (err.noPath && attempts >= 3) {
         await env.DB.prepare('UPDATE psc_writes SET attempts = ?, error = ? WHERE id = ?').bind(10, `Stopped: ${String(err.message).slice(0, 380)}`, w.id).run();
@@ -1141,8 +1177,10 @@ export async function insights(env, viewer) {
 
 export async function getSettings(env, viewer) {
   if (!viewer.isAdmin) { const err = new Error('Admin only.'); err.status = 403; throw err; }
+  const { results: pending } = await env.DB.prepare("SELECT issue_key, label, error, attempts FROM psc_writes WHERE done_at IS NULL AND kind != 'reporter' ORDER BY id").all();
+  const { results: handoffs } = await env.DB.prepare("SELECT issue_key, kind, error FROM psc_handoffs WHERE status != 'done'").all().catch(() => ({ results: [] }));
   return { settings: await loadSettings(env), defaults: DEFAULTS, tiers: TIERS, error: (await getState(env, 'psc_error')) || null,
-    syncedAt: Number((await getState(env, 'psc_items_at')) || 0) || null };
+    syncedAt: Number((await getState(env, 'psc_items_at')) || 0) || null, pending, handoffs };
 }
 
 export async function saveSettings(env, viewer, input) {

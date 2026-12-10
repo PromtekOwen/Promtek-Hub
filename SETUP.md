@@ -740,9 +740,12 @@ An open ticket's page has a status list beside the owner: **<its status>: move t
 
 **Changes that can't go through.** A change Jira refuses is tried again every few minutes, and the reason is shown in the Waiting for Jira note at the top. Some refusals are handled by the hub:
 - **Moving to In Progress** (a first look): if the ticket is already in progress or finished in Jira, the change counts as done.
-- **A move with no step in Jira's workflow** from where the ticket is: the hub stops after three tries and says so. Add the step in Jira's workflow, or move the ticket by hand, then **Try again** or **Drop** it in Admin, Changes waiting for Jira.
+- **A move with no step in Jira's workflow** from where the ticket is: the hub moves it to Admin first, then on to the status. If even Admin has no step there, it's left in Admin and the hub stops after three tries and says so. Add the step in Jira's workflow, or move the ticket by hand, then **Try again** or **Drop** it in Admin, Changes waiting for Jira.
+- **"User cannot be assigned issues"**: that person can't be given issues in that project in Jira, which trying again won't change, so the hub stops at once and says so.
 - **Setting the Organization**: if Jira refuses because that Organization isn't on the PSC service desk, the hub adds it there and sets it again.
 - **Deleted tickets**: anything Jira says "does not exist" is treated as deleted and dropped.
+
+Changes Jira hasn't taken yet are listed under **Waiting for Jira**, at the foot of the PSC settings.
 
 **Condor Dev.** Items sent to Condor Dev (MES), from the PSC tile or a customer portal, are given the Fix version of the next MES release due (the unreleased version with the soonest release date), which MES requires. **Admin** is only offered to admins, here, after logging time, and on Jobs.
 
@@ -825,6 +828,10 @@ The **IMS** tile treats the ten IMS projects (GOALS, LEGAL, HEALTH, COMPLIANCE, 
 **One item, many copies.** Copies of an item in several areas are joined by Sync (or clone) links, or name the same item in IMS Origin Item. The tile shows each such item once, with a chip for each area it's in. Filter by area to see one area's items, as in its own project.
 
 **Keeping copies in step.** The hub remembers, for each item, the value of each of these fields that all its copies had: summary, description, status, assignee, priority, labels, IMS Task Type, sub-type, areas, root cause, root cause required, start date, target end, and the 8D text fields.
+
+**What isn't kept in step.** Priority isn't sent to Suggestions (SUGGEST), whose copies keep their own, and a change of priority there isn't copied to the other areas. A status a copy's workflow has no step to from where it is goes through Admin first, then on. If Jira says someone "cannot be assigned issues" in an area, that copy keeps the assignee it has (everything else still goes), the hub doesn't try again, and that copy's old assignee isn't taken as a change to copy back; the next assignee chosen goes to it as usual.
+
+**Pictures and files in text.** A picture or file placed in a description (or one of the 8D text fields) belongs to that issue's own attachments, and Jira won't take it on another issue (it answers ATTACHMENT_VALIDATION_ERROR). So the other copies get the text with a note in its place, "[Picture or file on LEGAL-8]", pointing to where it is. The note and the picture count as the same when comparing copies, so nothing goes back and forth. When a copy's text is changed and goes back to the issue the picture belongs to, the note there is swapped back for its own picture.
 - A change made to one copy, in Jira or the hub, is made to the others: from the hub straight away; from Jira at the next read (within about 10 minutes). The hub records what it wrote, so nothing bounces back.
 - Copies that already disagreed when the hub first looked are left alone, marked **Copies differ**, and the item shows each copy's value with **Use this**. **See the list** (Items tab) lists them all to tidy by hand; **Make every copy match its latest version** settles them all in favour of each item's most recently updated copy (as Jira last saw it changed).
 - A copy the hub hasn't seen before (one just made, say) is brought in line with the others.
