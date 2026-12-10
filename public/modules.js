@@ -87,7 +87,7 @@ export const MODULES = [
     name: 'Assets',
     route: '#/assets',
     icon: icon('<rect x="3.5" y="4.5" width="17" height="11" rx="1.5"/><path d="M8.5 19.5h7M12 15.5v4"/><path d="M7 8.5h4M7 11.5h7"/>'),
-    detail: () => 'Our laptops, phones and kit: who has them, and their repairs',
+    detail: () => 'Every asset we own: who has it, where it is, and its life from registered to disposed of.',
   },
   {
     id: 'stock',
