@@ -4877,7 +4877,7 @@ async function customersHtml() {
       </div>
       <div class="cust-counts">${pill(c.quotes, c.quotes === 1 ? 'quote' : 'quotes')}${pill(c.pscs, c.pscs === 1 ? 'PSC' : 'PSCs')}${pill(c.jobs, c.jobs === 1 ? 'job' : 'jobs')}</div>
       <p class="cust-when muted">Last update ${esc(custWhen(c.lastUpdate))}</p>
-      <div class="cust-card-contact">${custContactHtml(c.contact, { compact: true })}</div>
+      <div class="cust-card-contact">${c.contact?.primaryFor ? `<small class="cust-primary-for">${esc(c.contact.primaryFor)}</small>` : ''}${custContactHtml(c.contact, { compact: true })}${c.primaries > 1 ? `<small class="muted">and ${c.primaries - 1} more primary contact${c.primaries === 2 ? '' : 's'}</small>` : ''}</div>
     </article>`;
   const shows = custData.bothCountries === false ? [['all', 'All'], ['psc', 'Open PSCs']] : [['all', 'All'], ['uk', 'UK'], ['sa', 'Africa'], ['psc', 'Open PSCs']];
   if (!shows.some(([k]) => k === custShow)) custShow = 'all';
@@ -4902,7 +4902,9 @@ async function customerHtml() {
         <div class="cust-name"><h2 style="margin:0">${esc(d.name)}</h2><span class="muted">${esc(d.key)}${d.region === 'sa' ? ' · South Africa' : ''} · last update ${esc(custWhen(d.lastUpdate))}</span></div></div>
       <dl class="psc-facts cust-facts">
         <div><dt>Service contract</dt><dd>${active ? `${custJira(active.key)} ${esc(active.status)}${active.tier ? `, ${esc(active.tier)}` : ''}${active.end ? `, until ${esc(fullDate(active.end))}` : ''}` : 'None active'}</dd></div>
-        <div><dt>Primary contact</dt><dd>${custContactHtml(d.contact)}</dd></div>
+        <div><dt>Primary contact${(d.primaries || []).length > 1 ? 's' : ''}</dt><dd>${(d.primaries || []).length
+          ? `<span class="cust-primaries">${d.primaries.map((c) => `<span class="cust-primary">${c.primaryFor ? `<small class="cust-primary-for">${esc(c.primaryFor)}</small>` : ''}${custContactHtml(c)}</span>`).join('')}</span>`
+          : custContactHtml(d.contact)}</dd></div>
         <div><dt>Open</dt><dd>${d.quotes.length} quote${d.quotes.length === 1 ? '' : 's'}, ${d.pscs.length} PSC${d.pscs.length === 1 ? '' : 's'}, ${d.jobs.length} job${d.jobs.length === 1 ? '' : 's'}</dd></div>
       </dl>
     </section>
@@ -4933,11 +4935,14 @@ function custContactsHtml(d) {
       <label>Phone<input type="tel" data-cust-f="phone" maxlength="40" value="${esc(c.phone || '')}"></label>
       <label>Email<input type="email" data-cust-f="email" maxlength="160" value="${esc(c.email || '')}"></label>
       ${siteSelect(c.siteId || null)}</div>
+      <div class="psc-new-row cust-primary-row">
+        <label class="inline-check"><input type="checkbox" data-cust-f="isPrimary"${c.primary || custEdit?.makePrimary ? ' checked' : ''}> Primary contact</label>
+        <label>Primary contact for <small class="muted">(optional)</small><input type="text" data-cust-f="primaryFor" maxlength="120" value="${esc(c.primaryFor || '')}" placeholder="Invoicing, site visits, service, Condor…"></label></div>
       <div class="row"><button class="btn" data-cust-save="contact" data-id="${c.id || ''}">Save</button><button class="btn secondary" data-cust-cancel="1">Cancel</button></div></div>`;
   const rows = d.contacts.map((c) => (editing(c.id) ? `<li class="cust-item">${form(c)}</li>` : `<li class="cust-item cust-person${c.isPrimary ? ' primary' : ''}">
-      <div class="cust-item-head"><span>${custContactHtml(c)}</span>${c.isPrimary ? `<span class="psc-chip info">${d.primaryChosen ? 'Primary contact' : 'Primary contact (chosen by the hub)'}</span>` : ''}</div>
+      <div class="cust-item-head"><span>${custContactHtml(c)}</span>${c.isPrimary ? `<span class="psc-chip info">${d.primaryChosen ? `Primary contact${c.primaryFor ? ` for ${esc(c.primaryFor)}` : ''}` : 'Primary contact (chosen by the hub)'}</span>` : ''}</div>
       <div class="muted cust-item-sub">${[d.sites.length > 1 && c.site ? `Site: ${c.site}` : '', c.items.length ? `On ${c.items.slice(-4).join(', ')}${c.items.length > 4 ? ` and ${c.items.length - 4} more` : ''}` : 'Added in the hub'].filter(Boolean).map(esc).join(' · ')}</div>
-      ${d.canManage ? `<div class="cust-actions">${c.isPrimary && d.primaryChosen ? '<button class="chip-btn" data-cust-primary="">Let the hub choose</button>' : c.isPrimary ? '' : `<button class="chip-btn" data-cust-primary="${c.id}">Make primary</button>`}
+      ${d.canManage ? `<div class="cust-actions">${c.isPrimary && d.primaryChosen ? `<button class="chip-btn" data-cust-primary-off="${c.id}">No longer primary</button>` : `<button class="chip-btn" data-cust-make-primary="${c.id}">${c.isPrimary ? 'Choose as primary' : 'Make primary'}</button>`}
         <button class="chip-btn" data-cust-edit="contact" data-id="${c.id}">Edit</button><button class="chip-btn" data-cust-remove="contact" data-id="${c.id}">Remove</button></div>` : ''}</li>`));
   const body = `${rows.length ? `<ul class="cust-items">${rows.join('')}</ul>` : '<p class="muted" style="margin:0">No contacts on their jobs or contracts in Jira.</p>'}
     ${d.canManage ? (custEdit?.kind === 'contact' && !custEdit.id ? form() : '<div class="row" style="margin-top:.6rem"><button class="btn secondary" data-cust-edit="contact" data-id="">＋ Add a contact</button></div>') : ''}`;
@@ -5124,7 +5129,7 @@ async function customersClick(event) {
   const save = t('[data-cust-save]');
   if (save) {
     const form = save.closest('[data-cust-form]');
-    const v = Object.fromEntries([...form.querySelectorAll('[data-cust-f]')].map((el) => [el.dataset.custF, el.value]));
+    const v = Object.fromEntries([...form.querySelectorAll('[data-cust-f]')].map((el) => [el.dataset.custF, el.type === 'checkbox' ? el.checked : el.value]));
     return busy(save, async () => {
       await api(`/api/customers/${save.dataset.custSave === 'site' ? 'site-save' : 'contact-save'}`, { method: 'POST', body: JSON.stringify({ key: custOpen, id: save.dataset.id ? Number(save.dataset.id) : null, ...v }) });
       toast('Saved'); custEdit = null; await custReload(); render();
@@ -5155,6 +5160,19 @@ async function customersClick(event) {
       custPortal = { key: custOpen, ...r }; custSecs.add('portal');
       toast({ make: 'Portal link made', reset: 'New link made; the old one no longer works', on: 'Portal switched on', off: 'Portal switched off' }[act]);
       render();
+    });
+  }
+  // Making someone primary opens their details, with Primary ticked, to say what they're the contact for.
+  const makePrimary = t('[data-cust-make-primary]');
+  if (makePrimary) {
+    custEdit = { kind: 'contact', id: Number(makePrimary.dataset.custMakePrimary), makePrimary: true }; custSecs.add('contacts');
+    await render(); view.querySelector('[data-cust-form] [data-cust-f="primaryFor"]')?.focus(); return true;
+  }
+  const primaryOff = t('[data-cust-primary-off]');
+  if (primaryOff) {
+    return busy(primaryOff, async () => {
+      await api('/api/customers/contact-primary', { method: 'POST', body: JSON.stringify({ key: custOpen, id: Number(primaryOff.dataset.custPrimaryOff), on: false }) });
+      toast('No longer a primary contact'); await custReload(); render();
     });
   }
   const primary = t('[data-cust-primary]');

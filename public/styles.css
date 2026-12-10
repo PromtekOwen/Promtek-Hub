@@ -3738,3 +3738,10 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cust-portal-secs { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .35rem 1rem; }
 .cust-portal-secs .inline-check { font-weight: 500; }
 .cust-portal-secs input { width: auto; margin: 0; flex: none; }
+/* Customers: several primary contacts, each for something */
+.cust-primaries { display: flex; flex-direction: column; gap: .55rem; }
+.cust-primary { display: flex; flex-direction: column; gap: .1rem; }
+.cust-primary-for { display: block; font-weight: 700; color: var(--blue-deep); font-size: .8rem; text-transform: none; }
+.cust-primary-row { align-items: end; }
+.cust-primary-row .inline-check { padding-bottom: .55rem; }
+.cust-primary-row .inline-check input { width: auto; margin: 0; flex: none; }

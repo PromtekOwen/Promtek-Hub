@@ -135,6 +135,7 @@ export const FEATURES = [
   f('customers', 'list', 'Every customer with their open quotes, PSCs and jobs, and their service contract'),
   f('customers', 'contacts', 'Site addresses and contacts, with a primary contact'),
   f('customers', 'stats', 'Statistics for each customer: money and time by month, open work and response times'),
+  f('customers', 'primaries', 'Several primary contacts for a customer, each with what they\'re the contact for, such as Invoicing or Site visits', '2026-11-28'),
   f('customers', 'portal', 'Customer portals: a private page for each customer, by a secret link, with their jobs, invoicing milestones as percentages, documents for the customer, PSCs, quotes and contract', '2026-11-28'),
   f('customers', 'portalrequests', 'Customers can raise a PSC or ask for a quote from their portal, with their contact details on the item', '2026-11-28'),
   f('customers', 'portalcontrol', 'Choose what each portal shows, see who has looked and what was sent, and replace or switch off the link', '2026-11-28'),

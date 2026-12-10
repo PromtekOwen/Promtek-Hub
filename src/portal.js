@@ -111,12 +111,176 @@ function milestoneState(i) {
 const pct = (v) => (v == null ? null : Math.max(0, Math.min(100, Math.round(Number(v) * 100))));
 
 // ---------- the page's data ----------
+//
+// Read from the hub's copy, then checked against Jira as the page opens (at most once a minute for each
+// customer), so it's as near live as can be: statuses, sub-tasks and milestones as they are now, and
+// anything deleted in Jira gone (from the hub's copy too). If Jira can't be reached, the hub's copy is shown.
 
-export async function dashboard(env, portal) {
+const taskState = (i) => (i.status_cat === 'done' ? 'done' : i.status_cat === 'indeterminate' ? 'doing' : 'todo');
+const isCat = (i) => /^category\s*-/i.test(i.issuetype || '');
+const isInv = (i) => /\binvoice\b/i.test(i.issuetype || '');
+const isAdmin = (i) => isInv(i) || /documentation check phase/i.test(i.issuetype || '');
+const byMade = (a, b) => String(a.created || '').localeCompare(String(b.created || '')) || String(a.issue_key || '').localeCompare(String(b.issue_key || ''), 'en', { numeric: true });
+const visible = (i) => !HIDDEN_STATUSES.includes(lower(i.status));
+const taskOut = (i, kids = []) => ({ key: i.issue_key, title: clean(i.summary), status: i.status_cat === 'done' && !i.status ? 'Done' : i.status || '', state: taskState(i),
+  ...(kids.length ? { tasks: kids.map((k) => taskOut(k)) } : {}) });
+
+// One job, as the customer sees it, from the order and everything under it.
+function jobOf(o, items, show, docs) {
+  const { computeOrder } = WIP;
+  // Items kept from customers (the admin status) don't count towards what they see either.
+  const r = computeOrder({ status: o.status, labels: '[]' }, items.filter(visible));
+  const lvl1 = items.filter((i) => i.level === 1).filter(visible).sort(byMade);
+  const lvl2 = items.filter((i) => i.level === 2).filter(visible).sort(byMade);
+  const under = (p) => lvl2.filter((x) => String(x.parent_id) === String(p.issue_id));
+  const done = (i) => i.status_cat === 'done' || lower(i.status) === 'complete';
+  const cats = lvl1.filter(isCat);
+  const parts = cats.map((c) => {
+    const subs = under(c);
+    const p = done(c) ? 100 : subs.length ? Math.round((subs.filter(done).length / subs.length) * 100) : 0;
+    return { name: partName(c.issuetype), title: clean(c.summary), percent: p, state: p >= 100 ? 'Complete' : p > 0 ? 'In progress' : 'Not started', tasks: subs.map((x) => taskOut(x)) };
+  });
+  // Older jobs have no parts: their tasks sit straight under the job.
+  const tasks = cats.length ? [] : lvl1.filter((i) => !isAdmin(i)).map((i) => taskOut(i, under(i)));
+  const milestones = lvl1.filter((i) => isInv(i) && !invoiceState(i).cancelled && !isTokenInvoice(i))
+    .map((i, n) => ({ name: clean(i.summary) || `Milestone ${n + 1}`, percent: pct(i.share), ...milestoneState(i), date: invoiceState(i).invoiced ? i.inv_date || null : null }));
+  const doneOrder = o.status_cat === 'done';
+  return {
+    key: o.issue_key, title: clean(o.summary), stage: stageOf(o), done: doneOrder,
+    percent: doneOrder ? 100 : pct(r.non_admin ?? r.progress) ?? 0, started: o.created || null, finished: doneOrder ? (o.done_at || null) : null, updated: o.updated || null,
+    parts: show.jobs ? parts : [], tasks: show.jobs ? tasks : [],
+    invoicing: show.invoicing ? { milestones, invoiced: pct(r.invoiced) ?? 0, paid: pct(r.paid) ?? 0 } : null,
+    documents: docs.filter((d) => d.orderKey === o.issue_key),
+  };
+}
+let WIP = null;
+
+const PSC_SHOWN = () => PSC_TYPES.filter((t) => !ORDER_TYPES.includes(t));
+const CACHE_MS = 60_000;
+
+export async function dashboard(env, portal, { live = true } = {}) {
   const k = portal.project_key;
   const show = sectionsOf(portal);
+  // Read from Jira at most once a minute for each customer; in between, the last read is shown.
+  const cacheKey = `portal_page:${k}`;
+  if (live) {
+    const kept = json((await env.DB.prepare('SELECT value FROM sync_state WHERE key = ?').bind(cacheKey).first().catch(() => null))?.value, null);
+    if (kept && Date.now() - kept.t < CACHE_MS && kept.s === JSON.stringify(show)) return kept.d;
+  }
+  WIP ||= await import('./wip.js');
+  const raw = await fromHub(env, k, show);
+  if (live) raw.live = await fromJira(env, k, show, raw).then(() => true, (err) => { console.warn(`Portal live read for ${k}:`, err.message); return false; });
+  const out = await shape(env, k, show, raw);
+  if (live) await env.DB.prepare('INSERT INTO sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .bind(cacheKey, JSON.stringify({ t: Date.now(), s: JSON.stringify(show), d: out })).run().catch(() => {});
+  return out;
+}
+export const forget = (env, k) => env.DB.prepare('DELETE FROM sync_state WHERE key = ?').bind(`portal_page:${k}`).run().catch(() => {});
+
+// What the hub already holds.
+async function fromHub(env, k, show) {
+  const raw = { orders: [], items: [], pscs: [], quotes: [], contract: null, live: false };
+  if (show.jobs || show.invoicing) {
+    raw.orders = (await env.DB.prepare(`SELECT issue_id, issue_key, summary, status, status_cat, created, done_at, updated FROM wip_orders
+      WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL AND (status_cat IS NOT 'done' OR done_at >= ?)
+      ORDER BY CASE WHEN status_cat = 'done' THEN 1 ELSE 0 END, created DESC`).bind(k, daysAgo(120).slice(0, 10)).all()).results;
+    for (const part of chunk(raw.orders.map((o) => String(o.issue_id)), 90)) {
+      raw.items.push(...(await env.DB.prepare(`SELECT issue_id, issue_key, order_id, parent_id, level, issuetype, subtask, status, status_cat, summary, share, inv_date, created FROM wip_items WHERE order_id IN (${marks(part.length)})`).bind(...part).all()).results);
+    }
+  }
+  if (show.pscs) {
+    const types = PSC_SHOWN();
+    raw.pscs = (await env.DB.prepare(`SELECT issue_key, summary, issuetype, status, done, created_at, updated_at, resolved_at FROM psc_items
+      WHERE project_key = ? AND issuetype IN (${marks(types.length)}) AND (done = 0 OR resolved_at >= ?) ORDER BY done, updated_at DESC LIMIT 100`).bind(k, ...types, daysAgo(60)).all()).results;
+  }
+  if (show.quotes) raw.quotes = (await env.DB.prepare('SELECT issue_key, summary, status, created_at, updated_at FROM jira_quotes WHERE project_key = ? AND done = 0 ORDER BY created_at DESC LIMIT 50').bind(k).all()).results;
+  if (show.contract) {
+    const { results } = await env.DB.prepare('SELECT issue_key, status, tier, start_date, renewal_date, end_date, f_available, f_used, f_overdraft FROM contracts WHERE project_key = ? ORDER BY start_date DESC').bind(k).all();
+    raw.contract = results.find((x) => ['in contract', 'requires renewal'].includes(lower(x.status))) || null;
+  }
+  return raw;
+}
+
+const LIVE_ITEM = ['summary', 'status', 'issuetype', 'created', 'parent'];
+const itemFrom = (i, level) => {
+  const f = i.fields || {};
+  return { issue_id: String(i.id), issue_key: i.key, parent_id: f.parent?.id ? String(f.parent.id) : null, level, issuetype: f.issuetype?.name || '', subtask: f.issuetype?.subtask ? 1 : 0,
+    status: f.status?.name || '', status_cat: f.status?.statusCategory?.key || 'new', summary: f.summary || '', share: f[WIP.F.share] == null || f[WIP.F.share] === '' ? null : Number(f[WIP.F.share]),
+    inv_date: f[WIP.F.invoiceDate] ? String(f[WIP.F.invoiceDate]).slice(0, 10) : null, created: f.created || null };
+};
+const keyList = (keys) => keys.map((x) => `"${x}"`).join(', ');
+
+// Jira as it is now, over what the hub holds. Deleted items are dropped here and from the hub's copy.
+async function fromJira(env, k, show, raw) {
+  const { searchJql } = await import('./jira.js');
+  const q = (jql, fields, limit = 500) => searchJql(env, jql, fields, { limit });
+  if (raw.orders.length) {
+    const held = raw.orders.slice(0, 90);
+    const now = new Map((await q(`key in (${keyList(held.map((o) => o.issue_key))})`, ['summary', 'status', 'created', 'updated', 'statuscategorychangedate'], 90)).map((i) => [i.key, i]));
+    const gone = held.filter((o) => !now.has(o.issue_key)).map((o) => o.issue_key);
+    if (gone.length) await env.DB.prepare(`UPDATE wip_orders SET gone = 1 WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
+    raw.orders = held.filter((o) => now.has(o.issue_key)).map((o) => {
+      const f = now.get(o.issue_key).fields || {};
+      const cat = f.status?.statusCategory?.key || o.status_cat;
+      return { ...o, summary: f.summary ?? o.summary, status: f.status?.name || o.status, status_cat: cat, updated: f.updated || o.updated,
+        done_at: cat === 'done' ? (o.done_at || String(f.statuscategorychangedate || f.updated || '').slice(0, 10) || null) : null };
+    });
+    if (raw.orders.length) {
+      const level1 = (await q(`parent in (${keyList(raw.orders.map((o) => o.issue_key))})`, [...LIVE_ITEM, WIP.F.share, WIP.F.invoiceDate], 1000)).map((i) => itemFrom(i, 1));
+      const parents = level1.filter((i) => !isInv(i)).map((i) => i.issue_key);
+      const level2 = [];
+      for (const part of chunk(parents, 90)) level2.push(...(await q(`parent in (${keyList(part)})`, LIVE_ITEM, 1000)).map((i) => itemFrom(i, 2)));
+      const orderOf = new Map(raw.orders.map((o) => [String(o.issue_id), o]));
+      const lvl1Order = new Map(level1.map((i) => [i.issue_id, i.parent_id]));
+      for (const i of level1) i.order_id = i.parent_id;
+      for (const i of level2) i.order_id = lvl1Order.get(i.parent_id) || null;
+      const fresh = [...level1, ...level2].filter((i) => orderOf.has(String(i.order_id)));
+      // What the hub held under these orders that Jira no longer has.
+      const have = new Set(fresh.map((i) => i.issue_id));
+      const lost = raw.items.filter((i) => !have.has(String(i.issue_id))).map((i) => String(i.issue_id));
+      for (const part of chunk(lost, 90)) await env.DB.prepare(`DELETE FROM wip_items WHERE issue_id IN (${marks(part.length)})`).bind(...part).run();
+      raw.items = fresh;
+    }
+  }
+  if (show.pscs) {
+    const held = raw.pscs.map((p) => p.issue_key).slice(0, 90);
+    const jql = `project = "${k}" AND issuetype in (${keyList(PSC_SHOWN())}) AND (statusCategory != Done OR resolved >= -60d${held.length ? ` OR key in (${keyList(held)})` : ''}) ORDER BY updated DESC`;
+    const now = await q(jql, ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'], 100);
+    const seen = new Set(now.map((i) => i.key));
+    const gone = held.filter((x) => !seen.has(x));
+    if (gone.length) await env.DB.prepare(`DELETE FROM psc_items WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
+    raw.pscs = now.map((i) => { const f = i.fields || {}; const done = f.status?.statusCategory?.key === 'done';
+      return { issue_key: i.key, summary: f.summary || '', issuetype: f.issuetype?.name || '', status: f.status?.name || '', done: done ? 1 : 0, created_at: f.created, updated_at: f.updated, resolved_at: done ? (f.resolutiondate || f.updated) : null }; })
+      .filter((p) => !p.done || (p.resolved_at && p.resolved_at >= daysAgo(60)));
+  }
+  if (show.quotes) {
+    const held = raw.quotes.map((x) => x.issue_key).slice(0, 90);
+    const jql = `project = "${k}" AND issuetype = Quote AND (statusCategory != Done${held.length ? ` OR key in (${keyList(held)})` : ''}) ORDER BY created DESC`;
+    const now = await q(jql, ['summary', 'status', 'created', 'updated'], 50);
+    const seen = new Set(now.map((i) => i.key));
+    const gone = held.filter((x) => !seen.has(x));
+    if (gone.length) await env.DB.prepare(`DELETE FROM jira_quotes WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
+    raw.quotes = now.filter((i) => i.fields?.status?.statusCategory?.key !== 'done')
+      .map((i) => ({ issue_key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || '', created_at: i.fields?.created, updated_at: i.fields?.updated }));
+  }
+  if (show.contract && raw.contract) {
+    const { FIELDS } = await import('./contracts.js');
+    const [c] = await q(`key = "${raw.contract.issue_key}"`, ['status', FIELDS.available, FIELDS.used, FIELDS.overdraft], 1);
+    if (!c) raw.contract = null;
+    else {
+      const f = c.fields || {};
+      const n = (v) => (v == null || v === '' ? null : Number(v));
+      raw.contract = { ...raw.contract, status: f.status?.name || raw.contract.status, f_available: n(f[FIELDS.available]) ?? raw.contract.f_available, f_used: n(f[FIELDS.used]) ?? raw.contract.f_used, f_overdraft: n(f[FIELDS.overdraft]) ?? raw.contract.f_overdraft };
+      if (!['in contract', 'requires renewal'].includes(lower(raw.contract.status))) raw.contract = null;
+    }
+  }
+}
+
+const TOKEN_REASON = { clock: 'Support time', end: 'Support time at the end of the contract' };
+
+async function shape(env, k, show, raw) {
   const cust = await customerName(env, k);
-  const out = { customer: cust?.name || k, sections: show, at: nowIso(), jobs: [], documents: [], pscs: [], quotes: [], contract: null,
+  const out = { customer: cust?.name || k, sections: show, at: nowIso(), live: raw.live, jobs: [], documents: [], pscs: [], quotes: [], contract: null,
     pscChoices: show.raisePsc ? PSC_CHOICES.map(({ type, label, about }) => ({ type, label, about })) : [], quoteAreas: show.requestQuote ? QUOTE_AREAS : [] };
 
   // Documents for the customer, by the order they're on.
@@ -131,37 +295,12 @@ export async function dashboard(env, portal) {
       order: clean(d.order_summary), files: json(d.attachments, []).map((_, n) => ({ n, kind: n === 0 ? 'PDF' : 'Spreadsheet' })),
     }));
   }
-
   if (show.jobs || show.invoicing) {
-    const { results: orders } = await env.DB.prepare(`SELECT issue_id, issue_key, summary, status, status_cat, created, done_at, updated, progress, non_admin, invoiced, paid
-      FROM wip_orders WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL AND (status_cat IS NOT 'done' OR done_at >= ?)
-      ORDER BY CASE WHEN status_cat = 'done' THEN 1 ELSE 0 END, created DESC`).bind(k, daysAgo(120).slice(0, 10)).all();
-    const items = [];
-    for (const part of chunk(orders.map((o) => String(o.issue_id)), 90)) {
-      const { results } = await env.DB.prepare(`SELECT issue_id, order_id, parent_id, level, issuetype, subtask, status, status_cat, summary, share, inv_date, created FROM wip_items WHERE order_id IN (${marks(part.length)})`).bind(...part).all();
-      items.push(...results);
+    const recent = daysAgo(120).slice(0, 10);
+    for (const o of raw.orders.filter((x) => x.status_cat !== 'done' || !x.done_at || x.done_at >= recent)) {
+      out.jobs.push(jobOf(o, raw.items.filter((i) => String(i.order_id) === String(o.issue_id)), show, docs));
     }
-    for (const o of orders) {
-      const mine = items.filter((i) => String(i.order_id) === String(o.issue_id));
-      const lvl2 = mine.filter((i) => i.level === 2);
-      const done = (i) => i.status_cat === 'done' || lower(i.status) === 'complete';
-      const parts = mine.filter((i) => i.level === 1 && /^category\s*-/i.test(i.issuetype || '')).map((c) => {
-        const subs = lvl2.filter((x) => String(x.parent_id) === String(c.issue_id));
-        const p = done(c) ? 100 : subs.length ? Math.round((subs.filter(done).length / subs.length) * 100) : 0;
-        return { name: partName(c.issuetype), title: clean(c.summary), percent: p, state: p >= 100 ? 'Complete' : p > 0 ? 'In progress' : 'Not started' };
-      });
-      const milestones = mine.filter((i) => i.level === 1 && /\binvoice\b/i.test(i.issuetype || '') && !invoiceState(i).cancelled && !isTokenInvoice(i))
-        .sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')))
-        .map((i, n) => ({ name: clean(i.summary) || `Milestone ${n + 1}`, percent: pct(i.share), ...milestoneState(i), date: invoiceState(i).invoiced ? i.inv_date || null : null }));
-      const doneOrder = o.status_cat === 'done';
-      out.jobs.push({
-        key: o.issue_key, title: clean(o.summary), stage: stageOf(o), done: doneOrder,
-        percent: doneOrder ? 100 : pct(o.non_admin ?? o.progress) ?? 0, started: o.created || null, finished: doneOrder ? o.done_at : null, updated: o.updated || null,
-        parts: show.jobs ? parts : [],
-        invoicing: show.invoicing ? { milestones, invoiced: pct(o.invoiced) ?? 0, paid: pct(o.paid) ?? 0 } : null,
-        documents: docs.filter((d) => d.orderKey === o.issue_key),
-      });
-    }
+    out.jobs.sort((a, b) => Number(a.done) - Number(b.done) || String(b.started || '').localeCompare(String(a.started || '')));
   }
   if (show.documents) {
     const onJobs = new Set(out.jobs.map((j) => j.key));
@@ -169,23 +308,27 @@ export async function dashboard(env, portal) {
   }
   for (const d of [...out.documents, ...out.jobs.flatMap((j) => j.documents)]) delete d.orderKey;
 
-  if (show.pscs) {
-    const types = PSC_TYPES.filter((t) => !ORDER_TYPES.includes(t));
-    const { results } = await env.DB.prepare(`SELECT issue_key, summary, issuetype, status, done, created_at, updated_at, resolved_at FROM psc_items
-      WHERE project_key = ? AND issuetype IN (${marks(types.length)}) AND (done = 0 OR resolved_at >= ?) ORDER BY done, updated_at DESC LIMIT 100`).bind(k, ...types, daysAgo(60)).all();
-    out.pscs = results.filter((p) => !HIDDEN_STATUSES.includes(lower(p.status))).map((p) => ({
-      key: p.issue_key, title: clean(p.summary), type: (PSC_CHOICES.find((c) => c.type === p.issuetype)?.label) || p.issuetype, status: p.status, open: !p.done,
-      raised: p.created_at, updated: p.updated_at, resolved: p.resolved_at || null,
-    }));
-  }
-  if (show.quotes) {
-    const { results } = await env.DB.prepare('SELECT issue_key, summary, status, created_at, updated_at FROM jira_quotes WHERE project_key = ? AND done = 0 ORDER BY created_at DESC LIMIT 50').bind(k).all();
-    out.quotes = results.map((q) => ({ key: q.issue_key, title: clean(q.summary), status: q.status, asked: q.created_at, updated: q.updated_at }));
-  }
-  if (show.contract) {
-    const { results } = await env.DB.prepare('SELECT issue_key, status, tier, start_date, renewal_date, end_date FROM contracts WHERE project_key = ? ORDER BY start_date DESC').bind(k).all();
-    const c = results.find((x) => ['in contract', 'requires renewal'].includes(lower(x.status)));
-    if (c) out.contract = { tier: c.tier || null, start: c.start_date, renewal: c.renewal_date, end: c.end_date, renewalDue: lower(c.status) === 'requires renewal' };
+  out.pscs = raw.pscs.filter(visible).map((p) => ({
+    key: p.issue_key, title: clean(p.summary), type: (PSC_CHOICES.find((c) => c.type === p.issuetype)?.label) || p.issuetype, status: p.status, open: !p.done,
+    raised: p.created_at, updated: p.updated_at, resolved: p.resolved_at || null,
+  }));
+  out.quotes = raw.quotes.map((x) => ({ key: x.issue_key, title: clean(x.summary), status: x.status, asked: x.created_at, updated: x.updated_at }));
+
+  const c = raw.contract;
+  if (show.contract && c) {
+    // Tokens: how many there are, and what used each one.
+    const { results: items } = await env.DB.prepare("SELECT issue_key, summary, status, done FROM contract_items WHERE contract_key = ? AND kind = 'token'").bind(c.issue_key).all().catch(() => ({ results: [] }));
+    const { results: charges } = await env.DB.prepare('SELECT seq, reason, trigger_key, trigger_summary, token_key, overdraft, created_at, done_at FROM contract_charges WHERE contract_key = ? ORDER BY seq DESC LIMIT 100').bind(c.issue_key).all().catch(() => ({ results: [] }));
+    const charged = new Set(charges.map((x) => x.token_key).filter(Boolean));
+    const used = charges.map((x) => ({ date: String(x.done_at || x.created_at || '').slice(0, 10), why: TOKEN_REASON[x.reason] || 'Support time', key: x.trigger_key || null, title: clean(x.trigger_summary), overdraft: Boolean(x.overdraft) }));
+    // Tokens set aside for a job, or used outside the support clock.
+    for (const t of items.filter((x) => !charged.has(x.issue_key) && (/allocated/i.test(x.status) || (x.done && !/expired/i.test(x.status))))) {
+      used.push({ date: null, why: /allocated/i.test(t.status) ? 'Set aside for a job' : 'Used', key: null, title: clean(String(t.summary || '').replace(/\[OVERDRAFT\]/i, '')).replace(/^token\s*\d*$/i, ''), overdraft: /\[OVERDRAFT\]/i.test(t.summary || '') });
+    }
+    const total = items.length || null;
+    const usedN = c.f_used ?? (items.length ? items.filter((x) => x.done || /allocated/i.test(x.status)).length : null);
+    out.contract = { tier: c.tier || null, start: c.start_date, renewal: c.renewal_date, end: c.end_date, renewalDue: lower(c.status) === 'requires renewal',
+      tokens: total || c.f_available != null || usedN != null ? { available: c.f_available ?? null, used: usedN, overdraft: c.f_overdraft || 0, total, hoursEach: 4, uses: used } : null };
   }
   return out;
 }
@@ -204,14 +347,15 @@ async function note(env, portal, kind, request, extra = {}) {
     .bind(portal.project_key, nowIso(), kind, request ? await visitorOf(request) : null, request?.cf?.country || null, extra.name || null, extra.email || null, extra.phone || null, extra.key || null, extra.detail || null).run();
 }
 
-// A visit, counted once per person every half hour.
+// A visit, counted once per person every half hour (checked and written in one go, so loads at the same moment count once).
 export async function viewed(env, portal, request) {
   const visitor = await visitorOf(request);
-  const seen = await env.DB.prepare("SELECT 1 FROM customer_portal_events WHERE project_key = ? AND kind = 'view' AND visitor = ? AND at >= ? LIMIT 1")
-    .bind(portal.project_key, visitor, new Date(Date.now() - 30 * 60_000).toISOString()).first();
-  if (seen) return false;
-  await note(env, portal, 'view', request);
-  await env.DB.prepare('UPDATE customer_portals SET last_seen_at = ?, views = views + 1 WHERE project_key = ?').bind(nowIso(), portal.project_key).run();
+  const at = nowIso();
+  const r = await env.DB.prepare(`INSERT INTO customer_portal_events (project_key, at, kind, visitor, country)
+      SELECT ?, ?, 'view', ?, ? WHERE NOT EXISTS (SELECT 1 FROM customer_portal_events WHERE project_key = ? AND kind = 'view' AND visitor = ? AND at >= ?)`)
+    .bind(portal.project_key, at, visitor, request?.cf?.country || null, portal.project_key, visitor, new Date(Date.now() - 30 * 60_000).toISOString()).run();
+  if (!r.meta?.changes) return false;
+  await env.DB.prepare('UPDATE customer_portals SET last_seen_at = ?, views = views + 1 WHERE project_key = ?').bind(at, portal.project_key).run();
   return true;
 }
 
@@ -292,6 +436,7 @@ export async function raisePsc(env, portal, request, form) {
   const failed = files.length ? await P.attach(env, key, files) : [];
   await readOne(env, key).catch(() => changed(env).catch(() => {}));
   await note(env, portal, 'psc', request, { ...contact, key, detail: `${choice.type}: ${summary}` });
+  await forget(env, k);
   try {
     const N = await import('./notify.js');
     const cust = await customerName(env, k);
@@ -323,6 +468,7 @@ export async function requestQuote(env, portal, request, body) {
   const parts = contact.name.split(/\s+/);
   await env.DB.prepare('UPDATE quotes SET contact = ? WHERE id = ?').bind(JSON.stringify({ firstName: parts[0], lastName: parts.slice(1).join(' '), email: contact.email, phone: contact.phone, organization: cust?.name || '' }), r.id).run().catch(() => {});
   await note(env, portal, 'quote', request, { ...contact, key: r.quoteKey || null, detail: title });
+  await forget(env, k);
   try {
     const N = await import('./notify.js');
     await N.fanOut(env, { tile: 'quotes', kind: 'quote-portal', dedupe: `quote-portal:${r.id}`, subject: `${cust?.name || k} asked for a quote through their portal: ${title}`,
@@ -392,6 +538,7 @@ export async function setSections(env, viewer, raw, input, origin) {
   const next = { ...sectionsOf(row) };
   for (const key of Object.keys(SECTIONS)) if (input && key in input) next[key] = Boolean(input[key]);
   await env.DB.prepare('UPDATE customer_portals SET sections = ? WHERE project_key = ?').bind(JSON.stringify(next), k).run();
+  await forget(env, k);
   return status(env, viewer, k, origin);
 }
 

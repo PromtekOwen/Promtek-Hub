@@ -161,14 +161,18 @@ export async function learnPeopleAndPlaces(env, onlyKey = null) {
   return { sites: sites.size, contacts: people.size };
 }
 
-// The primary contact: the one chosen, or else the one on their active service contract, or else on their latest open job.
-function primaryOf(contacts) {
+// The primary contacts: those chosen (there can be several, each for something), or else the hub's pick:
+// the one on their active service contract, or else on their latest open job.
+function primariesOf(contacts) {
+  const chosen = contacts.filter((c) => !c.hidden && c.is_primary).sort((a, b) => a.id - b.id);
+  if (chosen.length) return chosen;
   const usable = contacts.filter((c) => !c.hidden && (c.phone || c.email));
-  return usable.find((c) => c.is_primary)
-    || [...usable].sort((a, b) => b.seen_contract - a.seen_contract || b.seen_open - a.seen_open || String(b.seen_at || '').localeCompare(String(a.seen_at || '')) || b.id - a.id)[0] || null;
+  const pick = [...usable].sort((a, b) => b.seen_contract - a.seen_contract || b.seen_open - a.seen_open || String(b.seen_at || '').localeCompare(String(a.seen_at || '')) || b.id - a.id)[0];
+  return pick ? [pick] : [];
 }
+const primaryOf = (contacts) => primariesOf(contacts)[0] || null;
 const contactOut = (c, sites = []) => (c ? { id: c.id, name: c.name, phone: c.phone, email: c.email, jobTitle: c.job_title || null, siteId: c.site_id || null,
-  site: sites.find((x) => x.id === c.site_id)?.address || null, primary: Boolean(c.is_primary), source: c.source, items: JSON.parse(c.items || '[]') } : null);
+  site: sites.find((x) => x.id === c.site_id)?.address || null, primary: Boolean(c.is_primary), primaryFor: c.is_primary ? c.primary_for || null : null, source: c.source, items: JSON.parse(c.items || '[]') } : null);
 
 // ---------- the list ----------
 
@@ -210,7 +214,7 @@ export async function list(env, viewer) {
       quotes: quotes.get(k)?.n || 0, pscs: pscs.get(k)?.n || 0, jobs: jobs.get(k)?.n || 0,
       contract: active.length ? { key: active[0].issue_key, status: active[0].status, tier: active[0].tier || null, end: active[0].end_date || null } : null,
       lastUpdate: maxIso(c.last_update, quotes.get(k)?.last, pscs.get(k)?.last, jobs.get(k)?.last, lastItem.get(k)),
-      contact: contactOut(primaryOf(peopleBy.get(k) || [])),
+      contact: contactOut(primaryOf(peopleBy.get(k) || [])), primaries: primariesOf(peopleBy.get(k) || []).length,
     };
   });
   return { customers: rows, syncedAt: Number((await getState(env, 'customers_at')) || 0) || null, canStats: canStats(viewer), bothCountries: !only };
@@ -269,12 +273,14 @@ export async function detail(env, viewer, raw) {
     return x ? (x.hidden ? null : x.address) : a;
   };
   const visible = people.filter((x) => !x.hidden);
-  const primary = primaryOf(visible);
+  const primaries = primariesOf(visible);
+  const primary = primaries[0] || null;
+  const primaryIds = new Set(primaries.map((x) => x.id));
   return {
     key: k, name: c.name, region: c.region, lastUpdate: maxIso(c.last_update, quotes[0]?.updated_at, pscs[0]?.updated_at, jobs[0]?.updated, items[0]?.updated),
-    contact: contactOut(primary, sites), primaryChosen: Boolean(primary?.is_primary),
+    contact: contactOut(primary, sites), primaries: primaries.map((x) => contactOut(x, sites)), primaryChosen: Boolean(primary?.is_primary),
     sites,
-    contacts: visible.map((x) => ({ ...contactOut(x, sites), isPrimary: primary?.id === x.id })),
+    contacts: visible.map((x) => ({ ...contactOut(x, sites), isPrimary: primaryIds.has(x.id) })),
     contracts: newestStart(contracts).map((x) => ({ key: x.issue_key, summary: x.summary, status: x.status, tier: x.tier, start: x.start_date, renewal: x.renewal_date, end: x.end_date,
       active: isActiveContract(x), contact: contactFor(x.issue_key), site: siteFor(x.issue_key) })),
     jobs: jobs.map((j) => ({ key: j.issue_key, summary: j.summary, status: j.status, progress: j.progress, updated: j.updated, contact: contactFor(j.issue_key), site: siteFor(j.issue_key) })),
@@ -358,7 +364,7 @@ export async function removeSite(env, viewer, { key, id }) {
   return { ok: true };
 }
 
-export async function saveContact(env, viewer, { key, id, name, phone, email, jobTitle, siteId }) {
+export async function saveContact(env, viewer, { key, id, name, phone, email, jobTitle, siteId, isPrimary, primaryFor }) {
   const c = await mustManage(env, viewer, key);
   const v = { name: clip(name, 120) || null, phone: clip(phone, 40) || null, email: clip(email, 160).toLowerCase() || null, job: clip(jobTitle, 100) || null };
   if (!v.name && !v.email && !v.phone) throw refuse('Give at least a name, phone or email.');
@@ -370,6 +376,7 @@ export async function saveContact(env, viewer, { key, id, name, phone, email, jo
     const r = await env.DB.prepare('UPDATE customer_contacts SET name = ?, phone = ?, email = ?, job_title = ?, site_id = ?, edited = 1, updated_at = ?, updated_by = ? WHERE id = ? AND project_key = ? AND hidden = 0')
       .bind(v.name, v.phone, v.email, v.job, site?.id || null, now, who, Number(id), c.project_key).run();
     if (!r.meta.changes) throw refuse('That contact has gone.', 404);
+    await primaryFields(env, Number(id), isPrimary, primaryFor);
     await note(env, viewer, c, 'changed a contact', v.name || v.email || v.phone);
     return { ok: true, id: Number(id) };
   }
@@ -379,34 +386,51 @@ export async function saveContact(env, viewer, { key, id, name, phone, email, jo
   if (was) {
     await env.DB.prepare('UPDATE customer_contacts SET name = ?, phone = ?, email = ?, job_title = ?, site_id = ?, hidden = 0, edited = 1, updated_at = ?, updated_by = ? WHERE id = ?')
       .bind(v.name, v.phone, v.email, v.job, site?.id || null, now, who, was.id).run();
+    await primaryFields(env, was.id, isPrimary, primaryFor);
     await note(env, viewer, c, 'added a contact', v.name || v.email || v.phone);
     return { ok: true, id: was.id };
   }
   const r = await env.DB.prepare(`INSERT INTO customer_contacts (project_key, match_key, name, phone, email, job_title, site_id, source, edited, created_at, updated_at, updated_by)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'hub', 1, ?, ?, ?)`).bind(c.project_key, match, v.name, v.phone, v.email, v.job, site?.id || null, now, now, who).run();
+  await primaryFields(env, r.meta.last_row_id, isPrimary, primaryFor);
   await note(env, viewer, c, 'added a contact', v.name || v.email || v.phone);
   return { ok: true, id: r.meta.last_row_id };
+}
+
+// Whether they're a primary contact, and what for, when the form says.
+async function primaryFields(env, id, isPrimary, primaryFor) {
+  if (isPrimary === undefined && primaryFor === undefined) return;
+  const on = isPrimary === undefined ? null : Boolean(isPrimary) && isPrimary !== 'false';
+  const what = primaryFor === undefined ? undefined : clip(primaryFor, 120) || null;
+  if (on === false) await env.DB.prepare('UPDATE customer_contacts SET is_primary = 0, primary_for = NULL WHERE id = ?').bind(id).run();
+  else if (on) await env.DB.prepare(`UPDATE customer_contacts SET is_primary = 1${what === undefined ? '' : ', primary_for = ?'} WHERE id = ?`).bind(...(what === undefined ? [id] : [what, id])).run();
+  else if (what !== undefined) await env.DB.prepare('UPDATE customer_contacts SET primary_for = ? WHERE id = ? AND is_primary = 1').bind(what, id).run();
 }
 
 export async function removeContact(env, viewer, { key, id }) {
   const c = await mustManage(env, viewer, key);
   const p = await env.DB.prepare('SELECT * FROM customer_contacts WHERE id = ? AND project_key = ?').bind(Number(id), c.project_key).first();
   if (!p) return { ok: true };
-  if (p.source === 'jira') await env.DB.prepare('UPDATE customer_contacts SET hidden = 1, is_primary = 0, updated_at = ?, updated_by = ? WHERE id = ?').bind(new Date().toISOString(), viewer.employee?.name || viewer.email, p.id).run();
+  if (p.source === 'jira') await env.DB.prepare('UPDATE customer_contacts SET hidden = 1, is_primary = 0, primary_for = NULL, updated_at = ?, updated_by = ? WHERE id = ?').bind(new Date().toISOString(), viewer.employee?.name || viewer.email, p.id).run();
   else await env.DB.prepare('DELETE FROM customer_contacts WHERE id = ?').bind(p.id).run();
   await note(env, viewer, c, 'removed a contact', p.name || p.email || p.phone || '');
   return { ok: true };
 }
 
-// The primary contact chosen, or (with no id) back to the hub choosing.
-export async function setPrimary(env, viewer, { key, id }) {
+// A primary contact added (with what they're the contact for) or taken off; with no id, all of them taken
+// off, so the hub chooses again. There can be several, each for something different.
+export async function setPrimary(env, viewer, { key, id, on = true, primaryFor }) {
   const c = await mustManage(env, viewer, key);
-  await env.DB.prepare('UPDATE customer_contacts SET is_primary = 0 WHERE project_key = ?').bind(c.project_key).run();
-  if (id) {
-    const r = await env.DB.prepare('UPDATE customer_contacts SET is_primary = 1 WHERE id = ? AND project_key = ? AND hidden = 0').bind(Number(id), c.project_key).run();
-    if (!r.meta.changes) throw refuse('That contact has gone.', 404);
+  if (!id) {
+    await env.DB.prepare('UPDATE customer_contacts SET is_primary = 0, primary_for = NULL WHERE project_key = ?').bind(c.project_key).run();
+    await note(env, viewer, c, 'let the hub choose the primary contact', '');
+    return { ok: true };
   }
-  await note(env, viewer, c, id ? 'chose the primary contact' : 'let the hub choose the primary contact', String(id || ''));
+  const p = await env.DB.prepare('SELECT id, name, email, phone FROM customer_contacts WHERE id = ? AND project_key = ? AND hidden = 0').bind(Number(id), c.project_key).first();
+  if (!p) throw refuse('That contact has gone.', 404);
+  await primaryFields(env, p.id, Boolean(on), primaryFor);
+  const who = p.name || p.email || p.phone || '';
+  await note(env, viewer, c, on ? 'made a primary contact' : 'took off a primary contact', primaryFor && on ? `${who} (${clip(primaryFor, 120)})` : who);
   return { ok: true };
 }
 

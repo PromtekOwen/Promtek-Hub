@@ -27,6 +27,13 @@
   const remembered = () => { try { return JSON.parse(localStorage.getItem('promtek-portal-contact') || '{}'); } catch { return {}; } };
   const remember = (c) => { try { localStorage.setItem('promtek-portal-contact', JSON.stringify(c)); } catch { /* not kept */ } };
   const section = (title, body, { sub = '', id = '' } = {}) => `<section class="pt-section"${id ? ` id="${id}"` : ''}><h2>${title}</h2>${sub ? `<p class="pt-sub">${sub}</p>` : ''}${body}</section>`;
+  // Sections that fold away, remembered on this device.
+  const folded = (() => { try { return new Set(JSON.parse(localStorage.getItem('promtek-portal-folded') || '[]')); } catch { return new Set(); } })();
+  const fold = (id, title, count, body, { startShut = false } = {}) => `<details class="pt-section pt-fold" data-fold="${id}"${folded.has(id) || (startShut && !folded.has(`${id}:open`)) ? '' : ' open'}>
+      <summary><h2>${title}</h2>${count === null ? '' : `<span class="pt-count">${count}</span>`}</summary>${body}</details>`;
+  const STATE_WORD = { done: 'Done', doing: 'In progress', todo: 'To do' };
+  const taskList = (tasks, cls = '') => (tasks.length ? `<ul class="pt-tasks ${cls}">${tasks.map((t) => `<li class="${t.state}"><span class="pt-task-dot" aria-hidden="true"></span><span class="pt-task-name">${esc(t.title || t.key)}</span><span class="pt-task-status">${esc(t.status || STATE_WORD[t.state])}</span>
+      ${t.tasks?.length ? taskList(t.tasks, 'sub') : ''}</li>`).join('')}</ul>` : '');
 
   async function load() {
     try {
@@ -51,7 +58,10 @@
 
   function jobHtml(j) {
     const s = data.sections;
-    const parts = s.jobs && j.parts.length ? `<ul class="pt-parts">${j.parts.map((p) => `<li><span>${esc(p.name)}${p.title && p.title.toLowerCase() !== p.name.toLowerCase() ? ` <small>${esc(p.title)}</small>` : ''}</span>${bar(p.percent, 'small')}<span class="pt-pct">${p.percent}%</span></li>`).join('')}</ul>` : '';
+    const parts = s.jobs && j.parts.length ? `<div class="pt-parts">${j.parts.map((p) => `<details class="pt-part"${p.state === 'In progress' ? ' open' : ''}>
+        <summary><span class="pt-part-name">${esc(p.name)}${p.title && p.title.toLowerCase() !== p.name.toLowerCase() ? ` <small>${esc(p.title)}</small>` : ''}</span>${bar(p.percent, 'small')}<span class="pt-pct">${p.percent}%</span></summary>
+        ${p.tasks.length ? taskList(p.tasks) : '<p class="pt-empty pt-small">No tasks listed yet.</p>'}</details>`).join('')}</div>` : '';
+    const tasks = s.jobs && j.tasks.length ? `<details class="pt-part pt-legacy" open><summary><span class="pt-part-name">Tasks</span><span class="pt-sub">${j.tasks.filter((t) => t.state === 'done').length} of ${j.tasks.length} done</span></summary>${taskList(j.tasks)}</details>` : '';
     const inv = j.invoicing;
     const invoicing = s.invoicing && inv && inv.milestones.length ? `<div class="pt-inv"><h4>Invoicing</h4>
         <p class="pt-sub">${inv.invoiced}% invoiced, ${inv.paid}% paid</p>
@@ -60,8 +70,22 @@
     return `<article class="pt-card pt-job${j.done ? ' done' : ''}">
       <div class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div><span class="pt-chip stage">${esc(j.stage)}</span></div>
       ${s.jobs ? `<div class="pt-job-progress">${bar(j.percent)}<span class="pt-big">${j.percent}%</span></div>` : ''}
-      ${parts}${invoicing}${docs}
+      ${parts}${tasks}${invoicing}${docs}
     </article>`;
+  }
+
+  function tokensHtml(t) {
+    if (!t) return '';
+    const uses = t.uses || [];
+    return `<div class="pt-tokens">
+        <div class="pt-token-counts">
+          <div><b>${t.available ?? '—'}</b><span>available</span></div>
+          <div><b>${t.used ?? '—'}</b><span>used</span></div>
+          ${t.overdraft ? `<div class="over"><b>${t.overdraft}</b><span>overdraft</span></div>` : ''}
+        </div>
+        <p class="pt-sub">Each token covers ${t.hoursEach} hours of support time.</p>
+        ${uses.length ? `<details class="pt-fold-inline"><summary>What used them (${uses.length})</summary><ul class="pt-token-uses">${uses.map((u) => `<li><span>${u.date ? `<small>${esc(day(u.date))}</small>` : ''}${esc(u.why)}${u.key || u.title ? `: ${u.key ? `<span class="pt-key">${esc(u.key)}</span> ` : ''}${esc(u.title || '')}` : ''}</span>${u.overdraft ? '<span class="pt-chip overdue">Overdraft</span>' : ''}</li>`).join('')}</ul></details>` : ''}
+      </div>`;
   }
 
   function pscHtml(p) {
@@ -81,18 +105,18 @@
         ${s.raisePsc ? `<button class="pt-btn" data-open="psc"${open === 'psc' ? ' aria-pressed="true"' : ''}>Raise a support request</button>` : ''}
         ${s.requestQuote ? `<button class="pt-btn alt" data-open="quote"${open === 'quote' ? ' aria-pressed="true"' : ''}>Ask for a quote</button>` : ''}</div>` : '';
     main.innerHTML = `
-      <section class="pt-hello"><h1>${esc(d.customer)}</h1><p>Your work with Promtek, kept up to date. Updated ${esc(new Date(d.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</p>
+      <section class="pt-hello"><h1>${esc(d.customer)}</h1><p>Your work with Promtek, kept up to date. ${d.live === false ? 'Our systems couldn\'t be reached just now, so this is as of our last check' : 'Checked'} ${esc(new Date(d.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</p>
         <div class="pt-stats">${s.jobs || s.invoicing ? stat(active.length, active.length === 1 ? 'job in progress' : 'jobs in progress') : ''}${s.pscs ? stat(openPscs.length, openPscs.length === 1 ? 'open support request' : 'open support requests') : ''}${s.quotes ? stat(d.quotes.length, d.quotes.length === 1 ? 'quote in hand' : 'quotes in hand') : ''}${s.contract && d.contract ? `<div class="pt-stat"><b>${esc(d.contract.tier || 'Active')}</b><span>service contract</span></div>` : ''}</div>
         ${actions}</section>
       ${sent ? `<section class="pt-card pt-sent" role="status"><h3>${esc(sent.title)}</h3><p>${esc(sent.text)}</p><button class="pt-link" data-done>OK</button></section>` : ''}
       ${open === 'psc' ? pscForm() : open === 'quote' ? quoteForm() : ''}
-      ${s.jobs || s.invoicing ? section('Jobs in progress', active.length ? active.map(jobHtml).join('') : '<p class="pt-empty">Nothing in progress just now.</p>') : ''}
-      ${(s.jobs || s.invoicing) && finished.length ? `<details class="pt-section pt-fold"><summary><h2>Recently finished</h2><span class="pt-count">${finished.length}</span></summary>${finished.map(jobHtml).join('')}</details>` : ''}
-      ${s.pscs ? section('Support requests', `${openPscs.length ? `<ul class="pt-list">${openPscs.map(pscHtml).join('')}</ul>` : '<p class="pt-empty">No open support requests.</p>'}
+      ${s.jobs || s.invoicing ? fold('jobs', 'Jobs in progress', active.length, active.length ? active.map(jobHtml).join('') : '<p class="pt-empty">Nothing in progress just now.</p>') : ''}
+      ${(s.jobs || s.invoicing) && finished.length ? fold('finished', 'Recently finished', finished.length, finished.map(jobHtml).join(''), { startShut: true }) : ''}
+      ${s.pscs ? fold('pscs', 'Support requests', openPscs.length, `${openPscs.length ? `<ul class="pt-list">${openPscs.map(pscHtml).join('')}</ul>` : '<p class="pt-empty">No open support requests.</p>'}
           ${closedPscs.length ? `<details class="pt-fold-inline"><summary>Resolved in the last two months (${closedPscs.length})</summary><ul class="pt-list">${closedPscs.map(pscHtml).join('')}</ul></details>` : ''}`) : ''}
-      ${s.quotes ? section('Quotes', d.quotes.length ? `<ul class="pt-list">${d.quotes.map((q) => `<li><div><span class="pt-key">${esc(q.key)}</span> ${esc(q.title)}<small>Asked for ${esc(day(q.asked))}</small></div><span class="pt-chip open">${esc(q.status)}</span></li>`).join('')}</ul>` : '<p class="pt-empty">No quotes in hand.</p>') : ''}
+      ${s.quotes ? fold('quotes', 'Quotes', d.quotes.length, d.quotes.length ? `<ul class="pt-list">${d.quotes.map((q) => `<li><div><span class="pt-key">${esc(q.key)}</span> ${esc(q.title)}<small>Asked for ${esc(day(q.asked))}</small></div><span class="pt-chip open">${esc(q.status)}</span></li>`).join('')}</ul>` : '<p class="pt-empty">No quotes in hand.</p>') : ''}
       ${s.documents && d.documents.length ? section('Other documents', `<div class="pt-card">${docsHtml(d.documents)}</div>`, { sub: 'Documents from earlier jobs.' }) : ''}
-      ${s.contract && d.contract ? section('Service contract', `<div class="pt-card pt-contract"><dl>
+      ${s.contract && d.contract ? section('Service contract', `<div class="pt-card pt-contract">${tokensHtml(d.contract.tokens)}<dl>
           <div><dt>Level</dt><dd>${esc(d.contract.tier || 'Active')}</dd></div>${d.contract.start ? `<div><dt>Started</dt><dd>${esc(day(d.contract.start))}</dd></div>` : ''}
           ${d.contract.renewal ? `<div><dt>Renewal</dt><dd>${esc(day(d.contract.renewal))}${d.contract.renewalDue ? ' <span class="pt-chip ready">Due for renewal</span>' : ''}</dd></div>` : ''}${d.contract.end ? `<div><dt>Ends</dt><dd>${esc(day(d.contract.end))}</dd></div>` : ''}</dl></div>`) : ''}
       <footer class="pt-foot"><p>This page is for ${esc(d.customer)} only. Please keep the link within your company.</p></footer>`;
@@ -106,7 +130,7 @@
     return `<fieldset class="pt-contact"><legend>Your details</legend><p class="pt-sub">So we know who to reply to.</p>
       <div class="pt-row"><label>Name<input name="name" required maxlength="120" autocomplete="name" value="${esc(c.name || '')}"></label>
       <label>Email<input name="email" type="email" required maxlength="160" autocomplete="email" value="${esc(c.email || '')}"></label>
-      <label>Phone <small>(optional)</small><input name="phone" type="tel" maxlength="40" autocomplete="tel" value="${esc(c.phone || '')}"></label></div>
+      <label>Phone<input name="phone" type="tel" maxlength="40" autocomplete="tel" value="${esc(c.phone || '')}"></label></div>
       <label class="pt-hp" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label></fieldset>`;
   };
 
@@ -116,7 +140,7 @@
       <fieldset><legend>What kind of request is it?</legend><div class="pt-types">${choices.map((c) => `<label class="pt-type${pscType === c.type ? ' on' : ''}"><input type="radio" name="type" value="${esc(c.type)}"${pscType === c.type ? ' checked' : ''} required><b>${esc(c.label)}</b><span>${esc(c.about)}</span></label>`).join('')}</div></fieldset>
       <label>Summary<input name="summary" required maxlength="250" placeholder="A few words, such as: Line 2 checkweigher rejecting good packs"></label>
       <label>Details<textarea name="description" rows="5" maxlength="20000" placeholder="What's happening, where, since when, and anything you've tried"></textarea></label>
-      <label>Pictures <small>(optional, up to 5)</small><input name="files" type="file" accept="image/*" multiple></label>
+      <label>Pictures, up to 5<input name="files" type="file" accept="image/*" multiple></label>
       ${contactFields()}
       <div class="pt-actions"><button class="pt-btn" type="submit"${busy ? ' disabled' : ''}>${busy ? 'Sending…' : 'Send to Promtek'}</button><button class="pt-link" type="button" data-close>Cancel</button></div></form>`;
   }
@@ -125,7 +149,7 @@
     return `<form class="pt-card pt-form" data-form="quote"><h2>Ask for a quote</h2>
       <label>What's it for?<input name="title" required maxlength="200" placeholder="A few words, such as: Second checkweigher for line 3"></label>
       <label>What you need<textarea name="description" rows="6" required maxlength="20000" placeholder="What you'd like, where, any deadline, and anything we should know"></textarea></label>
-      <fieldset><legend>Which areas? <small>(choose any, or none if you're not sure)</small></legend><div class="pt-checks">${data.quoteAreas.map((a) => `<label class="pt-check"><input type="checkbox" name="areas" value="${esc(a.id)}"> ${esc(a.label)}</label>`).join('')}</div></fieldset>
+      <fieldset><legend>Which areas?</legend><p class="pt-sub">Choose any, or none if you're not sure.</p><div class="pt-checks">${data.quoteAreas.map((a) => `<label class="pt-check"><input type="checkbox" name="areas" value="${esc(a.id)}"> ${esc(a.label)}</label>`).join('')}</div></fieldset>
       ${contactFields()}
       <div class="pt-actions"><button class="pt-btn" type="submit"${busy ? ' disabled' : ''}>${busy ? 'Sending…' : 'Send to Promtek'}</button><button class="pt-link" type="button" data-close>Cancel</button></div></form>`;
   }
@@ -181,6 +205,14 @@
       for (const l of main.querySelectorAll('.pt-type')) l.classList.toggle('on', l.querySelector('input').checked);
     }
   });
+  document.addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('[data-fold]');
+    if (!d || e.target !== d) return;
+    const id = d.dataset.fold;
+    folded.delete(id); folded.delete(`${id}:open`);
+    if (!d.open) folded.add(id); else if (id === 'finished') folded.add(`${id}:open`);
+    try { localStorage.setItem('promtek-portal-folded', JSON.stringify([...folded])); } catch { /* not kept */ }
+  }, true);
   document.addEventListener('submit', (e) => {
     const form = e.target.closest('form[data-form]');
     if (!form) return;

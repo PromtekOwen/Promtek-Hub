@@ -312,13 +312,13 @@ The **Customers** tile lists every live customer project in Jira (the UK and Sou
 **A customer's page** has folding sections; closed, each shows how many are in it.
 - **Sites:** each address found on their jobs and contract, once each, with a map link.
 - **Contacts:** everyone named on their jobs and contracts, once each (the same email, or the same name with no email, is one person), with the items they're on.
-- **The primary contact** is the one an admin chooses, or else the contact on their active service contract, or else on their latest open job. It's the one shown on the list.
+- **Primary contacts:** a customer can have several, each with an optional note of what they're the primary contact for (e.g. Invoicing, Site visits). If none has been chosen, the hub picks one: the contact on their active service contract, or else on their latest open job. The first is shown on the list, with how many more there are, and all of them are shown at the top of the customer's page. Run `schema-106.sql` in the D1 console to turn this on.
 - **Service contracts, active jobs, open quotes and open PSCs**, each with its contact and site as put right here.
 - **Recent communications:** the emails the mail handler (the **Operations Team** Jira account) has put on their items in the last four months, read when the section is opened. Each shows who sent it and what they said: the email headers, sign-off and signature, disclaimer, earlier messages quoted below and formatting marks are left out. The account is found by its name; set `OPS_ACCOUNT_NAME` if it's ever renamed.
 
 **Putting sites and contacts right** (people with **Manage customers**: admins to begin with; Admin, Who can use what):
 - **Sites:** add an address (with an optional label such as Head office), change one, or remove one. A removed address from Jira stays removed; a changed one stays as changed.
-- **Contacts:** add someone, change their name, phone or email, give them an optional job title and (with more than one site) a site, or remove them. **Make primary** chooses the primary contact; **Let the hub choose** goes back to the hub choosing.
+- **Contacts:** add someone, change their name, phone or email, give them an optional job title and (with more than one site) a site, or remove them. **Make primary** opens the contact with **Primary contact** ticked, so you can fill in **Primary contact for**. The same two fields are on every contact's form. **No longer primary** takes them off; once nobody is chosen, the hub picks one again.
 - These changes stay in the hub, and the next read from Jira leaves them as they are. Jira keeps what it has. Each is in the audit log under Customers.
 
 **Statistics** (a tab on each customer, for people with **Customer statistics**: Management to begin with). Each section folds away; **At a glance** starts open.
@@ -1532,11 +1532,17 @@ The hub reads the register from Jira every hour, and again while the tile is in 
 Each customer can have a private page showing their work with Promtek. It's reached by a secret link, with no sign-in. The link is 43 random characters, so it can't be guessed, but **anyone with the link can see the page**. Send it only to the customer.
 
 **What the customer sees**
-- **Jobs in progress:** each job's stage, how far through it is, and each part (Software, Hardware, Site visit) as a percentage. Jobs finished in the last four months are listed separately.
+- **Jobs in progress:** each job's stage and how far through it is. Each part (Software, Hardware, Site visit) is shown as a percentage and opens to list its sub-tasks with their status. Older jobs without parts list their tasks, and any sub-tasks, straight under the job. Jobs finished in the last four months are listed separately.
 - **Invoicing:** each milestone with its percentage and where it's got to (not reached yet, being invoiced, invoiced, paid, overdue), plus how much of the job is invoiced and paid as a percentage. **No money is ever shown.** Amounts written in Jira summaries (e.g. "£3,750", "+ VAT") are taken out before the page sees them.
 - **Documents:** the latest issued version of each document whose type is marked **For the customer** in the Jobs tile, to download. Internal documents are never shown.
 - **Support requests:** open PSCs, and those resolved in the last two months. Snags and items with the admin status are left out.
-- **Quotes** that are open, and their **service contract**: level, start, renewal and end dates.
+- **Quotes** that are open, and their **service contract**: level, start, renewal and end dates, and their tokens:
+  - how many are available and used, and any overdraft;
+  - **What used them**: each token used by support time, with the date and the PSC whose time used it, plus any set aside for a job. Each token is 4 hours of support time.
+
+**Kept up to date.** Each time the page is opened, the hub checks Jira for that customer's jobs (with their parts, sub-tasks and invoice milestones), PSCs, quotes and contract token counts. This happens at most once a minute for each customer; within the minute the last check is shown. Anything deleted in Jira disappears from the page and from the hub's own copy. If Jira can't be reached, the page shows the hub's last copy and says so. Documents come from the Jobs tile.
+
+Jobs in progress, Recently finished, Support requests and Quotes each fold away, and the page remembers which are folded on that device.
 
 **What the customer can do.** The page is view-only, except for two forms:
 - **Raise a support request:** they choose what kind it is in plain words (e.g. "Something has stopped working" is an Incident), then add a summary, details and up to 5 pictures. It's made in their Jira project under their PSC & Snag List, using the hub's Jira account. Their name, email and phone are written at the bottom of the description. The Service team are told ("Raised through a customer portal").

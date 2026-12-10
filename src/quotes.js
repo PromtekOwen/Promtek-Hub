@@ -941,9 +941,9 @@ async function knownContacts(env, q) {
   const out = [];
   const split = (name) => { const parts = String(name || '').trim().split(/\s+/); return { firstName: parts.shift() || '', lastName: parts.join(' ') }; };
   if (q.project_key) {
-    const { results } = await env.DB.prepare('SELECT name, email, phone, job_title, is_primary FROM customer_contacts WHERE project_key = ? AND hidden = 0 AND email IS NOT NULL ORDER BY is_primary DESC, name')
+    const { results } = await env.DB.prepare('SELECT * FROM customer_contacts WHERE project_key = ? AND hidden = 0 AND email IS NOT NULL ORDER BY is_primary DESC, name')
       .bind(q.project_key).all().catch(() => ({ results: [] }));
-    for (const c of results) out.push({ ...split(c.name), email: c.email, phone: c.phone || '', title: c.job_title || '', organization: q.customer || '', from: c.is_primary ? 'Primary contact' : 'Customers tile' });
+    for (const c of results) out.push({ ...split(c.name), email: c.email, phone: c.phone || '', title: c.job_title || '', organization: q.customer || '', from: c.is_primary ? `Primary contact${c.primary_for ? ` for ${c.primary_for}` : ''}` : 'Customers tile' });
     const { results: past } = await env.DB.prepare("SELECT contact FROM quotes WHERE project_key = ? AND contact IS NOT NULL AND id != ? ORDER BY id DESC LIMIT 10").bind(q.project_key, q.id).all().catch(() => ({ results: [] }));
     for (const r of past) { const c = parse(r.contact, null); if (c?.email) out.push({ ...c, from: 'An earlier quote' }); }
   }
