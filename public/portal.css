@@ -146,4 +146,10 @@ h1, h2, h3, h4 { line-height: 1.2; }
   .pt-list li { flex-direction: column; gap: .4rem; }
 }
 .pt-contract h3 { margin: 0 0 .75rem; font-size: 1.1rem; }
-.pt-token-other { color: var(--muted); white-space: nowrap; }
+.pt-token-what { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+.pt-token-what small { color: var(--muted); }
+.pt-token-side { display: flex; gap: .6rem; align-items: center; white-space: nowrap; }
+.pt-token-side small { color: var(--muted); }
+.pt-chip.order { background: rgba(140, 90, 200, .14); color: #6b3fb0; }
+.pt-chip.service { background: var(--tint); color: var(--blue-deep); }
+@media (prefers-color-scheme: dark) { .pt-chip.order { color: #c6a8f2; } }

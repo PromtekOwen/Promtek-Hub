@@ -720,7 +720,7 @@ async function linkType(env, b) {
 
 async function pickToken(env, contractKey) {
   return env.DB.prepare(
-    `SELECT * FROM contract_items WHERE contract_key = ? AND kind = 'token' AND status = ? AND done = 0
+    `SELECT * FROM contract_items WHERE contract_key = ? AND kind = 'token' AND status = ? AND done = 0 AND summary NOT LIKE '%[OVERDRAFT]%'
        AND issue_key NOT IN (SELECT token_key FROM contract_charges WHERE token_key IS NOT NULL)`
   ).bind(contractKey, TOKEN.available).all().then(({ results }) => results.sort((a, b) => issueNum(a.issue_key) - issueNum(b.issue_key))[0] || null);
 }
@@ -809,8 +809,44 @@ async function processCharges(env, b) {
   return done;
 }
 
+// Overdraft tokens used when the customer had (or now has, a token having been moved there by hand) an
+// active contract with a token free: that token is used instead, and the overdraft token removed (through
+// the refunds, which delete overdraft tokens). The time stays on its own contract's clock.
+async function settleOverdraft(env) {
+  const { results } = await env.DB.prepare(`SELECT ch.*, ci.contract_key AS owner FROM contract_charges ch JOIN contract_items ci ON ci.issue_key = ch.token_key AND ci.kind = 'token'
+    WHERE ch.step >= 3 AND ci.summary LIKE '%[OVERDRAFT]%' ORDER BY ch.id LIMIT 10`).all().catch(() => ({ results: [] }));
+  const today = new Date().toISOString().slice(0, 10);
+  let settled = 0;
+  for (const ch of results) {
+    const contract = await env.DB.prepare('SELECT * FROM contracts WHERE issue_key = ?').bind(ch.contract_key).first();
+    if (!contract) continue;
+    // The contract it's been moved to first, then their other active contracts.
+    const owner = ch.owner !== ch.contract_key ? await env.DB.prepare('SELECT * FROM contracts WHERE issue_key = ? AND project_key = ? AND status IN (?, ?) AND (end_date IS NULL OR end_date >= ?)')
+      .bind(ch.owner, contract.project_key, STATUS.inContract, STATUS.renewal, today).first() : null;
+    let found = owner ? { token: await pickToken(env, owner.issue_key), from: owner } : null;
+    if (!found?.token) found = await siblingToken(env, contract);
+    if (!found?.token) continue;
+    const now = new Date().toISOString();
+    const ok = await env.DB.batch([
+      env.DB.prepare(`INSERT INTO contract_refunds (contract_key, seq, reason, token_key, trigger_key, trigger_summary, overdraft, charge_step, charged_at, requested_at, clock_seconds)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL)`).bind(ch.contract_key, ch.seq, ch.reason, ch.token_key, ch.trigger_key, ch.trigger_summary, ch.step, ch.done_at || ch.created_at, now),
+      env.DB.prepare('UPDATE contract_charges SET token_key = ?, overdraft = 0, step = 0, attempts = 0, error = NULL, done_at = NULL WHERE id = ?').bind(found.token.issue_key, ch.id),
+    ]).then(() => true, () => false);
+    if (!ok) continue;
+    await event(env, ch.contract_key, `${found.token.issue_key} from ${found.from.issue_key} used in place of overdraft token ${ch.token_key}${ch.trigger_key ? ` (${ch.trigger_key})` : ''}, which is removed`);
+    if (found.from.issue_key !== ch.contract_key) await event(env, found.from.issue_key, `${found.token.issue_key} used for time on ${ch.contract_key}${ch.trigger_key ? ` (${ch.trigger_key})` : ''}, in place of overdraft token ${ch.token_key}`);
+    settled++;
+  }
+  return settled;
+}
+
 // The queued tokens used now (the scheduled job does this; also for checking it).
 export const chargeQueued = (env, calls = 40) => processCharges(env, budget(env, calls));
+export async function settleNow(env, calls = 60) {
+  const b = budget(env, calls);
+  const settled = await settleOverdraft(env);
+  return { settled, refunded: await processRefunds(env, b), charged: await processCharges(env, b) };
+}
 
 async function writeProblem(env, contractKey, what, message) {
   const dedupe = `write:${contractKey}:${what}`;
@@ -985,7 +1021,8 @@ async function updateCounts(env, b, st, clockStart) {
     if (!LIVE.includes(c.status)) continue;
     if (c.status === STATUS.expired && (!c.end_date || c.end_date < addDays(clockStart, -1))) continue;  // finished before the hub took over
     const items = st.items.filter((i) => i.contract_key === c.issue_key);
-    if (!items.some((i) => i.kind === 'token')) continue;
+    // A contract whose tokens have all been moved to another still shows their counts in Jira: put back to nothing.
+    if (!items.some((i) => i.kind === 'token') && !(c.f_available || c.f_used || c.f_overdraft)) continue;
     const n = tokenCounts(items);
     if (c.f_available === n.available && c.f_used === n.used && c.f_overdraft === n.overdraft) continue;
     if (b.left() < 2) return;
@@ -1080,6 +1117,7 @@ export async function run(env, { force = false } = {}) {
       const clocks = buildClocks(await worklogsSince(env, clockStart), st, clockStart);
       await noteClockChanges(env, clocks);
       await queueCharges(env, st, clocks, clockStart);
+      out.settled = await settleOverdraft(env);
       out.refunded = await processRefunds(env, b);
       out.charged = await processCharges(env, b);
       st = await loadState(env);

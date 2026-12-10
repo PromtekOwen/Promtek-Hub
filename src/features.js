@@ -233,6 +233,7 @@ export const FEATURES = [
   f('stock', 'lists', 'Supplier, manufacturer and category lists that narrow as you type, with new ones added to them', '2026-11-28'),
   f('stock', 'labelnudge', 'Line labels up on the printer: move the print and change its size, checked with a framed test label', '2026-11-28'),
   f('stock', 'labelsize', 'The label size is set in Stock settings, 44 × 97 mm to start with for the WAGO printer\'s labels, with a test label button', '2026-11-28'),
+  f('contracts', 'settleoverdraft', 'Overdraft tokens are swapped for a token free on another of the customer\'s active contracts, or one they\'ve been moved to, and removed', '2026-11-28'),
   f('contracts', 'borrowtokens', 'A customer with more than one active contract uses a token free on another of theirs before any overdraft token is made', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 

@@ -84,7 +84,10 @@
           ${t.overdraft ? `<div class="over"><b>${t.overdraft}</b><span>overdraft</span></div>` : ''}
         </div>
         <p class="pt-sub">Each token covers ${t.hoursEach} hours of support time.</p>
-        ${uses.length ? `<details class="pt-fold-inline"><summary>What used them (${uses.length})</summary><ul class="pt-token-uses">${uses.map((u) => `<li><span>${u.date ? `<small>${esc(day(u.date))}</small>` : ''}${esc(u.why)}${u.key || u.title ? `: ${u.key ? `<span class="pt-key">${esc(u.key)}</span> ` : ''}${esc(u.title || '')}` : ''}</span>${u.forOther ? `<small class="pt-token-other">for ${esc(u.forOther)}</small>` : ''}${u.overdraft ? '<span class="pt-chip overdue">Overdraft</span>' : ''}</li>`).join('')}</ul></details>` : ''}
+        ${uses.length ? `<details class="pt-fold-inline"><summary>What used them (${uses.length})</summary><ul class="pt-token-uses">${uses.map((u) => `<li>
+          <span class="pt-token-what"><span class="pt-chip ${u.kind === 'order' ? 'order' : 'service'}">${u.kind === 'order' ? 'Order' : 'Service request'}</span>
+            <span>${u.key ? `<span class="pt-key">${esc(u.key)}</span> ` : ''}${esc(u.title || (u.kind === 'order' ? 'An order\'s token cost' : 'Support time'))}${u.note ? ` <small>${esc(u.note)}</small>` : ''}</span></span>
+          <span class="pt-token-side">${u.overdraft ? '<span class="pt-chip overdue">Overdraft</span>' : ''}${u.date ? `<small>${esc(day(u.date))}</small>` : ''}</span></li>`).join('')}</ul></details>` : ''}
       </div>`;
   }
 

@@ -291,11 +291,32 @@ async function fromJira(env, k, show, raw) {
       const f = now.get(c.issue_key).fields || {};
       return { ...c, summary: f.summary ?? c.summary, status: f.status?.name || c.status, f_available: n(f[FIELDS.available]) ?? c.f_available, f_used: n(f[FIELDS.used]) ?? c.f_used, f_overdraft: n(f[FIELDS.overdraft]) ?? c.f_overdraft };
     }).filter((c) => ACTIVE_CONTRACT.includes(lower(c.status)));
+    // Their tokens as Jira has them now, so one moved to another contract is counted there straight away.
+    if (raw.contracts.length) {
+      const keys = raw.contracts.map((c) => c.issue_key);
+      const live = await q(`parent in (${keyList(keys)}) AND issuetype = "Service Token"`, ['summary', 'status', 'parent', 'issuelinks'], 1000);
+      // What each token is linked to: an Order it was set aside for, or the service request that used it.
+      const linkOf = (i) => (i.fields?.issuelinks || []).map((l) => l.outwardIssue || l.inwardIssue).filter(Boolean)
+        .map((x) => ({ key: x.key, summary: x.fields?.summary || '', type: x.fields?.issuetype?.name || '' }))
+        .sort((a, b) => Number(/order/i.test(b.type)) - Number(/order/i.test(a.type)))[0] || null;
+      raw.tokens = live.map((i) => ({ issue_id: String(i.id), issue_key: i.key, contract_key: i.fields?.parent?.key || '', summary: i.fields?.summary || '',
+        status: i.fields?.status?.name || '', done: i.fields?.status?.statusCategory?.key === 'done' ? 1 : 0, link: linkOf(i) }));
+      const now = new Date().toISOString();
+      const stmts = raw.tokens.map((t) => env.DB.prepare(`INSERT INTO contract_items (issue_id, issue_key, contract_key, kind, summary, status, done, synced_at) VALUES (?, ?, ?, 'token', ?, ?, ?, ?)
+        ON CONFLICT(issue_id) DO UPDATE SET issue_key = excluded.issue_key, contract_key = excluded.contract_key, summary = excluded.summary, status = excluded.status, done = excluded.done, synced_at = excluded.synced_at
+        WHERE contract_items.contract_key IS NOT excluded.contract_key OR contract_items.status IS NOT excluded.status OR contract_items.summary IS NOT excluded.summary OR contract_items.done IS NOT excluded.done`)
+        .bind(t.issue_id, t.issue_key, t.contract_key, t.summary, t.status, t.done, now));
+      for (const part of chunk(stmts, 50)) await env.DB.batch(part);
+      // Held under these contracts but not under them in Jira now: moved off (the contracts job finds where) or deleted.
+      const seen = new Set(raw.tokens.map((t) => t.issue_id));
+      const { results: held } = await env.DB.prepare(`SELECT issue_id FROM contract_items WHERE kind = 'token' AND contract_key IN (${marks(keys.length)})`).bind(...keys).all();
+      const lost = held.map((r) => String(r.issue_id)).filter((id) => !seen.has(id));
+      for (const part of chunk(lost, 90)) await env.DB.prepare(`DELETE FROM contract_items WHERE issue_id IN (${marks(part.length)})`).bind(...part).run();
+    }
   }
 }
 
 const ACTIVE_CONTRACT = ['in contract', 'requires renewal'];
-const TOKEN_REASON = { clock: 'Support time', end: 'Support time at the end of the contract' };
 
 async function shape(env, k, show, raw) {
   const cust = await customerName(env, k);
@@ -337,25 +358,37 @@ async function shape(env, k, show, raw) {
   // of their contracts (one with none left) is listed under the contract it came from.
   if (show.contract && raw.contracts.length) {
     const keys = raw.contracts.map((c) => c.issue_key);
-    const { results: items } = await env.DB.prepare(`SELECT issue_key, contract_key, summary, status, done FROM contract_items WHERE kind = 'token' AND contract_key IN (${marks(keys.length)})`).bind(...keys).all().catch(() => ({ results: [] }));
+    const items = raw.tokens || (await env.DB.prepare(`SELECT issue_key, contract_key, summary, status, done FROM contract_items WHERE kind = 'token' AND contract_key IN (${marks(keys.length)})`).bind(...keys).all().catch(() => ({ results: [] }))).results;
+    const { tokenCounts } = await import('./contracts.js');
     const tokenKeys = items.map((t) => t.issue_key);
     const charges = [];
     for (const part of chunk(tokenKeys, 90)) {
       charges.push(...(await env.DB.prepare(`SELECT contract_key, seq, reason, trigger_key, trigger_summary, token_key, overdraft, created_at, done_at FROM contract_charges WHERE token_key IN (${marks(part.length)})`).bind(...part).all().catch(() => ({ results: [] }))).results);
     }
     const owner = new Map(items.map((t) => [t.issue_key, t.contract_key]));
+    const orderKeys = new Set([...raw.orders.map((o) => o.issue_key), ...(await env.DB.prepare('SELECT issue_key FROM wip_orders WHERE project_key = ?').bind(k).all().catch(() => ({ results: [] }))).results.map((r) => r.issue_key)]);
     out.contracts = raw.contracts.map((c) => {
       const mine = items.filter((t) => t.contract_key === c.issue_key);
       const spent = charges.filter((x) => owner.get(x.token_key) === c.issue_key).sort((a, b) => String(b.done_at || b.created_at).localeCompare(String(a.done_at || a.created_at)) || b.seq - a.seq);
       const charged = new Set(spent.map((x) => x.token_key));
-      const uses = spent.map((x) => ({ date: String(x.done_at || x.created_at || '').slice(0, 10), why: TOKEN_REASON[x.reason] || 'Support time', key: x.trigger_key || null, title: clean(x.trigger_summary),
-        overdraft: Boolean(x.overdraft), forOther: x.contract_key !== c.issue_key ? (raw.contracts.find((o) => o.issue_key === x.contract_key) ? clean(raw.contracts.find((o) => o.issue_key === x.contract_key).summary) || 'another contract' : 'another contract') : null }));
+      // Overdraft is whether the token is one now (its name in Jira), not whether it was made as one.
+      const isOver = (key) => /\[OVERDRAFT\]/i.test(mine.find((t) => t.issue_key === key)?.summary || '');
+      // Support time on a service request (a PSC), counted on the hub's clock.
+      const uses = spent.map((x) => ({ kind: 'service', date: String(x.done_at || x.created_at || '').slice(0, 10), key: x.trigger_key && !keys.includes(x.trigger_key) ? x.trigger_key : null,
+        title: clean(x.trigger_summary), note: x.reason === 'end' ? 'Time left at the end of the contract' : null, overdraft: isOver(x.token_key) }));
+      // Tokens used or set aside in Jira itself: for an Order (its token cost), or a service request, by what they're linked to.
       for (const t of mine.filter((x) => !charged.has(x.issue_key) && (/allocated/i.test(x.status) || (x.done && !/expired/i.test(x.status))))) {
-        uses.push({ date: null, why: /allocated/i.test(t.status) ? 'Set aside for a job' : 'Used', key: null, title: clean(String(t.summary || '').replace(/\[OVERDRAFT\]/i, '')).replace(/^token\s*\d*$/i, ''), overdraft: /\[OVERDRAFT\]/i.test(t.summary || ''), forOther: null });
+        const allocated = /allocated/i.test(t.status);
+        const isOrder = t.link ? /order/i.test(t.link.type) || orderKeys.has(t.link.key) : allocated;
+        uses.push({ kind: isOrder ? 'order' : 'service', date: null, key: t.link?.key || null, title: clean(t.link?.summary || String(t.summary || '').replace(/\[OVERDRAFT\]/i, '').replace(/^token used for\s*/i, '')).replace(/^token\s*\d*$/i, ''),
+          note: allocated ? 'Set aside' : null, overdraft: /\[OVERDRAFT\]/i.test(t.summary || '') });
       }
-      const usedN = c.f_used ?? (mine.length ? mine.filter((x) => x.done || /allocated/i.test(x.status)).length : null);
+      // Counted from the tokens themselves (as the Service contracts tile does); Jira's count fields only where the hub holds none.
+      const n = mine.length ? tokenCounts(mine.map((t) => ({ ...t, kind: 'token' }))) : null;
+      const tokens = n ? { available: n.available, used: n.used, overdraft: n.overdraft }
+        : c.f_available != null || c.f_used != null ? { available: c.f_available ?? 0, used: c.f_used ?? 0, overdraft: c.f_overdraft || 0 } : null;
       return { key: c.issue_key, title: clean(c.summary), tier: c.tier || null, start: c.start_date, renewal: c.renewal_date, end: c.end_date, renewalDue: lower(c.status) === 'requires renewal',
-        tokens: mine.length || c.f_available != null || usedN != null ? { available: c.f_available ?? null, used: usedN, overdraft: c.f_overdraft || 0, total: mine.length || null, hoursEach: 4, uses } : null };
+        tokens: tokens && (tokens.available || tokens.used || tokens.overdraft || uses.length) ? { ...tokens, total: mine.length || null, hoursEach: 4, uses } : null };
     });
   }
   return out;
