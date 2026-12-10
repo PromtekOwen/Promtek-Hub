@@ -4871,13 +4871,16 @@ async function customersHtml() {
     && (custShow === 'all' || (custShow === 'psc' ? c.pscs > 0 : (c.region || 'uk') === custShow)));
   if (custSort === 'updated') rows = [...rows].sort((a, b) => String(b.lastUpdate || '').localeCompare(String(a.lastUpdate || '')));
   const pill = (n, label) => `<span class="cust-count${n ? '' : ' zero'}"><b>${n}</b> ${label}</span>`;
-  const card = (c) => `<article class="card cust-card" data-cust-open="${esc(c.key)}" tabindex="0" role="button" aria-label="${esc(c.name)}">
+  // Nothing changed in their Jira project for over two months: outlined in red.
+  const quietSince = (() => { const d = new Date(); d.setMonth(d.getMonth() - 2); return d.toISOString(); })();
+  const quiet = (c) => Boolean(c.lastUpdate) && c.lastUpdate < quietSince;
+  const card = (c) => `<article class="card cust-card${quiet(c) ? ' quiet' : ''}" data-cust-open="${esc(c.key)}" tabindex="0" role="button" aria-label="${esc(c.name)}${quiet(c) ? ', no updates for over two months' : ''}">
       <div class="cust-card-top">
         <span class="cust-badge" title="${c.contract ? `Service contract: ${esc(c.contract.status)}${c.contract.tier ? `, ${esc(c.contract.tier)}` : ''}` : 'No active service contract'}">${CUST_SHIELD(Boolean(c.contract))}</span>
         <div class="cust-name"><strong>${esc(c.name)}</strong><span class="muted">${esc(c.key)}${c.region === 'sa' ? ' · South Africa' : ''}</span></div>
       </div>
       <div class="cust-counts">${pill(c.quotes, c.quotes === 1 ? 'quote' : 'quotes')}${pill(c.pscs, c.pscs === 1 ? 'PSC' : 'PSCs')}${pill(c.jobs, c.jobs === 1 ? 'job' : 'jobs')}</div>
-      <p class="cust-when muted">Last update ${esc(custWhen(c.lastUpdate))}</p>
+      <p class="cust-when ${quiet(c) ? 'bad' : 'muted'}">Last update ${esc(custWhen(c.lastUpdate))}${quiet(c) ? ', over two months ago' : ''}</p>
       <div class="cust-card-contact">${c.contact?.primaryFor ? `<small class="cust-primary-for">${esc(c.contact.primaryFor)}</small>` : ''}${custContactHtml(c.contact, { compact: true })}${c.primaries > 1 ? `<small class="muted">and ${c.primaries - 1} more primary contact${c.primaries === 2 ? '' : 's'}</small>` : ''}</div>
     </article>`;
   const shows = custData.bothCountries === false ? [['all', 'All'], ['psc', 'Open PSCs']] : [['all', 'All'], ['uk', 'UK'], ['sa', 'Africa'], ['psc', 'Open PSCs']];
@@ -4887,7 +4890,7 @@ async function customersHtml() {
       <span class="segment">${shows.map(([k, l]) => `<button class="seg${custShow === k ? ' on' : ''}" data-cust-show="${k}">${l}</button>`).join('')}</span>
       <select data-cust-sort aria-label="Order"><option value="name"${custSort === 'name' ? ' selected' : ''}>Sort: A to Z</option><option value="updated"${custSort === 'updated' ? ' selected' : ''}>Sort: last updated</option></select>
     </div>
-    <p class="muted"><small>${rows.length} customer${rows.length === 1 ? '' : 's'}. ${CUST_SHIELD(true)} has an active service contract, ${CUST_SHIELD(false)} doesn't.</small></p>
+    <p class="muted"><small>${rows.length} customer${rows.length === 1 ? '' : 's'}. ${CUST_SHIELD(true)} has an active service contract, ${CUST_SHIELD(false)} doesn't. <span class="cust-quiet-key"></span>Outlined in red: no updates in their Jira project for over two months${rows.filter(quiet).length ? ` (${rows.filter(quiet).length})` : ''}.</small></p>
     <div class="cust-list">${rows.map(card).join('') || '<div class="card"><p style="margin:0">No customers match.</p></div>'}</div>`;
 }
 

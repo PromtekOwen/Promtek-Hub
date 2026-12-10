@@ -3768,3 +3768,7 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cs-file { cursor: pointer; }
 .warn-text { color: #8A5A00; }
 :where(:root[data-theme="dark"]) .warn-text, :where(:root[data-theme="dark"]) .cs-steps li.skipped { color: #f1d39c; }
+/* Customers: nothing in their Jira project for over two months */
+.cust-card.quiet { box-shadow: 0 0 0 2px var(--danger), var(--shadow); }
+.cust-card.quiet:hover, .cust-card.quiet:focus-visible { box-shadow: 0 0 0 3px var(--danger), var(--shadow); }
+.cust-quiet-key { display: inline-block; width: .9rem; height: .9rem; border-radius: 4px; box-shadow: 0 0 0 2px var(--danger); margin: 0 .35rem -.1rem .25rem; }
