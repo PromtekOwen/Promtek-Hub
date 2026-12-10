@@ -240,21 +240,58 @@ async function draftFor(env, quote, quoterId) {
   return near.length === 1 ? near[0] : null;
 }
 
+// The counts on the accepted quote, where it has them, over the draft's. What changed is kept, to show.
+const COUNTS = [['tokens', 'tokens', (s) => s.tokens], ['service', 'service visits', (s) => s.service?.visits], ['calibration', 'calibration visits', (s) => s.calibration?.visits]];
+export function fromQuoteCounts(spec, quote) {
+  const changed = [];
+  for (const [k, label, get] of COUNTS) {
+    const q = Number(get(quote) || 0);
+    const d = Number(get(spec) || 0);
+    if (q > 0 && q !== d) {
+      if (k === 'tokens') spec.tokens = q; else spec[k] = { ...(spec[k] || {}), visits: q };
+      changed.push(`${label}: ${d} in the draft, ${q} on the quote`);
+    }
+  }
+  return changed;
+}
+
 // Called for every quote Quoter sends: ties a contract quote to its draft, and queues one that's been accepted.
+// The quote PDF's link ("Data Pdf Link" in Zapier): kept from every delivery, as Quoter may only send it in a later one.
+const PDF_LINKS = 'contract_quote_pdfs';
+async function rememberPdf(env, quoterId, link) {
+  const all = json(await getState(env, PDF_LINKS), {});
+  if (link) { all[quoterId] = link; const keys = Object.keys(all); for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete all[k]; await setState(env, PDF_LINKS, JSON.stringify(all)); }
+  return all[quoterId] || null;
+}
+
 export async function fromQuoter(env, data) {
   if (!data || !P.isContractQuote(data)) return null;
   const quote = P.readQuote(data);
   const quoterId = String(data.id);
+  quote.pdf = await rememberPdf(env, quoterId, quote.pdf).catch(() => quote.pdf) || quote.pdf;
   const draft = await draftFor(env, quote, quoterId);
   if (draft && !draft.quote_number && quote.number) await env.DB.prepare("UPDATE contract_drafts SET quote_number = ?, status = 'sent', updated_at = ? WHERE id = ?").bind(quote.number, now(), draft.id).run();
   if (!WON.includes(String(data.status || '').toLowerCase())) return { linked: draft?.id || null };
-  const existing = await env.DB.prepare('SELECT id FROM contract_setups WHERE quoter_id = ?').bind(quoterId).first();
-  if (existing) return { setup: existing.id, already: true };
+  const existing = await env.DB.prepare('SELECT id, quote, steps, status, contract_key FROM contract_setups WHERE quoter_id = ?').bind(quoterId).first();
+  if (existing) {
+    // Set up already, without the quote PDF: a later delivery that has its link puts it on.
+    const had = json(existing.quote, {});
+    const steps = json(existing.steps, {});
+    const wantsPdf = quote.pdf && (!had.pdf || !steps.quotePdf || String(steps.quotePdf).startsWith('skipped'));
+    if (!wantsPdf) return { setup: existing.id, already: true };
+    if (String(steps.quotePdf || '').startsWith('skipped')) delete steps.quotePdf;
+    await env.DB.prepare(`UPDATE contract_setups SET quote = ?, steps = ?, status = CASE WHEN status = 'done' THEN 'queued' ELSE status END, updated_at = ? WHERE id = ?`)
+      .bind(JSON.stringify({ ...had, pdf: quote.pdf }), JSON.stringify(steps), now(), existing.id).run();
+    return { setup: existing.id, already: true, rerun: Boolean(existing.contract_key) && !steps.quotePdf };
+  }
 
   // The draft's contract, with what only the acceptance knows (the PO, and contact details if the draft had none).
   let spec;
   if (draft) {
     spec = json(draft.spec, {});
+    // What the customer accepted is the quote as it is in Quoter: its tokens and visits win over the draft's,
+    // which may have been changed in Quoter after it was sent.
+    spec.fromQuote = fromQuoteCounts(spec, quote);
     spec.po = quote.po || spec.po || '';
     if (!spec.contact?.name && quote.contact.name) spec.contact = quote.contact;
     if (!spec.address && quote.address) spec.address = quote.address;
@@ -325,6 +362,24 @@ export function contractFields(spec, quote, settings) {
   return fields;
 }
 
+// What's not under the contract yet, kind by kind: an item counts as there by its name or, once the hub has
+// renamed it (a token used becomes "Token used for…"), by how many of its kind there are. So nothing is made twice.
+export function missingItems(want, have) {
+  const names = new Set(have.map((h) => h.summary));
+  const out = [];
+  const byType = new Map();
+  for (const w of want) { const t = w.fields.issuetype.id; if (!byType.has(t)) byType.set(t, []); byType.get(t).push(w); }
+  for (const [type, list] of byType) {
+    const there = have.filter((h) => String(h.type) === String(type)).length;
+    const short = list.length - there;
+    if (short <= 0) continue;
+    const unnamed = list.filter((w) => !names.has(w.summary));
+    // Tokens are used lowest first, so the ones renamed are the early ones: the later ones are those missing.
+    out.push(...unnamed.slice(Math.max(0, unnamed.length - short)));
+  }
+  return out;
+}
+
 // Everything under the contract, in the order it's made.
 export function childItems(spec, accepted, settings) {
   const a = settings?.assignees || {};
@@ -339,9 +394,14 @@ export function childItems(spec, accepted, settings) {
   return out;
 }
 
-async function attach(b, key, bytes, name) {
+async function firstInvoiceOf(b, key) {
+  const r = await b.call(`/rest/api/3/search/jql?${new URLSearchParams({ jql: `parent = ${key} AND issuetype = ${TYPES.invoice} ORDER BY duedate ASC, key ASC`, fields: 'summary', maxResults: '1' })}`);
+  return r?.issues?.[0]?.key || null;
+}
+
+async function attach(b, key, bytes, name, type = 'application/pdf') {
   const form = new FormData();
-  form.append('file', new Blob([bytes], { type: 'application/pdf' }), name);
+  form.append('file', new Blob([bytes], { type }), name);
   const res = await b.raw(`/rest/api/3/issue/${key}/attachments`, { method: 'POST', headers: { 'X-Atlassian-Token': 'no-check', Accept: 'application/json' }, body: form });
   if (!res.ok) throw new Error(`Jira didn't take the ${name} attachment (${res.status}).`);
 }
@@ -408,7 +468,7 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
       const want = childItems(spec, setup.accepted_on, settings);
       const have = await b.call(`/rest/api/3/search/jql?${new URLSearchParams({ jql: `parent = ${key}`, fields: 'summary,issuetype', maxResults: '200' })}`);
       const got = new Map((have.issues || []).map((i) => [i.fields?.summary, i.key]));
-      const missing = want.filter((w) => !got.has(w.summary));
+      const missing = missingItems(want, (have.issues || []).map((i) => ({ summary: i.fields?.summary, type: i.fields?.issuetype?.id })));
       for (let i = 0; i < missing.length; i += 50) {
         const part = missing.slice(i, i + 50);
         // Bulk creation isn't a single item's path, so it goes straight to Jira rather than through the item check.
@@ -426,20 +486,25 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
       steps.items = { done: now(), count: want.length, firstInvoice: got.get(want.find((w) => w.role === 'invoice')?.summary) || null };
       await save({});
     }
-    // 4. The Order Acknowledgement, on the contract and the first invoice.
+    // 4. The Order Acknowledgement, on the first invoice milestone (the contract itself only if it has none).
     if (!steps.oa) {
       const bytes = await oaFor(setup, spec, quote, settings);
       const name = `${quote.number || key} Order Acknowledgement.pdf`;
-      await attach(b, key, bytes, name);
-      if (steps.items.firstInvoice) await attach(b, steps.items.firstInvoice, bytes, name);
-      steps.oa = now(); await save({});
+      const on = steps.items?.firstInvoice || await firstInvoiceOf(b, key) || key;
+      await attach(b, on, bytes, name);
+      steps.oa = now(); steps.oaOn = on; await save({});
     }
-    // 5. The quote itself, as Quoter made it. Not worth stopping for if Quoter's link has gone.
+    // 5. The quote itself, as Quoter made it, on the contract. Not worth stopping for if Quoter's link has gone:
+    // it can be attached by hand from the set-ups in the tile's settings.
+    if (!steps.quotePdf && !quote.pdf) { steps.quotePdf = 'skipped: Quoter sent no link to the quote PDF'; await save({}); }
     if (!steps.quotePdf && quote.pdf) {
       try {
-        const res = await fetch(quote.pdf);
+        const res = await fetch(quote.pdf, { redirect: 'follow' });
         if (!res.ok) throw new Error(`Quoter's link gave ${res.status}`);
-        await attach(b, key, new Uint8Array(await res.arrayBuffer()), `${quote.number || 'Quote'}.pdf`);
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        // A sign-in page instead of the PDF isn't attached.
+        if (!(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) throw new Error('Quoter\'s link didn\'t give a PDF');
+        await attach(b, key, bytes, `${quote.number || 'Quote'}.pdf`);
         steps.quotePdf = now();
       } catch (err) {
         if (err.outOfCalls) throw err;
@@ -820,4 +885,142 @@ export async function numberFromRead(env, quoterId, number) {
   const r = await env.DB.prepare("UPDATE contract_drafts SET quote_number = ?, updated_at = ? WHERE quoter_id = ? AND status != 'done' AND (quote_number IS NULL OR quote_number != ?)")
     .bind(String(number), now(), String(quoterId), String(number)).run().catch(() => null);
   return Boolean(r?.meta?.changes);
+}
+
+// ---------- following set-ups, in the tile's settings ----------
+
+const DELAY_MS = 15 * 60 * 1000;
+// Where a set-up has got to, in words: in progress, delayed, an error, waiting for the customer, or done.
+export function stateOf(s, at = Date.now()) {
+  const since = at - Date.parse(s.updated_at || s.created_at || 0);
+  if (s.status === 'done') return { state: 'done', label: 'Done' };
+  if (s.status === 'needs-project') return { state: 'waiting', label: 'Needs the customer chosen' };
+  if (s.status === 'failed') {
+    if ((s.attempts || 0) >= MAX_ATTEMPTS) return { state: 'error', label: 'Error: stopped trying' };
+    return { state: 'delayed', label: `Delayed: Jira refused, trying again${s.next_at ? ` at ${new Date(s.next_at).toISOString().slice(11, 16)} UTC` : ' shortly'}` };
+  }
+  if (since > DELAY_MS) return { state: 'delayed', label: 'Delayed: waiting longer than it should' };
+  return { state: 'progress', label: s.status === 'working' ? 'In progress' : 'Waiting its turn' };
+}
+
+const STEP_NAMES = [['contract', 'Contract made'], ['scon', 'Its SCON number set'], ['items', 'Invoices, visits and tokens under it'], ['oa', 'Order Acknowledgement on the first invoice'], ['quotePdf', 'Quote PDF on the contract'], ['confirmed', 'Moved to Contract Confirmed']];
+function stepsOut(s) {
+  const steps = json(s.steps, {});
+  return STEP_NAMES.map(([k, label]) => {
+    const v = steps[k];
+    const skipped = typeof v === 'string' && v.startsWith('skipped');
+    return { key: k, label, done: Boolean(v) && !skipped, skipped: skipped ? v.replace(/^skipped:\s*/, '') : null,
+      detail: k === 'items' && v?.count ? `${v.count} items` : k === 'contract' && s.contract_key ? s.contract_key : k === 'oa' && steps.oaOn ? `on ${steps.oaOn}` : null };
+  });
+}
+
+export async function setups(env, viewer) {
+  mustBuild(viewer);
+  const { results } = await env.DB.prepare("SELECT * FROM contract_setups WHERE status != 'done' OR updated_at > ? ORDER BY id DESC LIMIT 60")
+    .bind(new Date(Date.now() - 60 * 86_400_000).toISOString()).all().catch(() => ({ results: [] }));
+  const mine = countriesOf(viewer);
+  const links = json(await getState(env, PDF_LINKS), {});
+  return {
+    setups: results.filter((s) => mine.includes(s.country)).map((s) => {
+      const spec = json(s.spec, {});
+      const quote = json(s.quote, {});
+      const differs = COUNTS.map(([k, label, get]) => ({ k, label, quote: Number(get(quote) || 0), used: Number(get(spec) || 0) })).filter((x) => x.quote > 0 && x.quote !== x.used);
+      return { ...setupOut(s), ...stateOf(s), stepList: stepsOut(s), counts: { tokens: Number(spec.tokens || 0), service: Number(spec.service?.visits || 0), calibration: Number(spec.calibration?.visits || 0) },
+        quoteCounts: { tokens: Number(quote.tokens || 0), service: Number(quote.service?.visits || 0), calibration: Number(quote.calibration?.visits || 0) },
+        differs, fromQuote: spec.fromQuote || [], createdAt: s.created_at, pdfLink: Boolean(quote.pdf || links[s.quoter_id]) };
+    }),
+  };
+}
+
+async function setupRow(env, viewer, id) {
+  mustBuild(viewer);
+  const s = await env.DB.prepare('SELECT * FROM contract_setups WHERE id = ?').bind(Number(id)).first();
+  if (!s || !countriesOf(viewer).includes(s.country)) throw bad('That set-up is no longer here.', 404);
+  return s;
+}
+
+// What's under the contract in Jira against what should be, and where the PDFs are.
+export async function check(env, viewer, id) {
+  const s = await setupRow(env, viewer, id);
+  if (!s.contract_key) return { contractKey: null, missing: [], note: 'The contract hasn\'t been made in Jira yet.' };
+  const spec = json(s.spec, {});
+  const settings = (await loadSettings(env))[s.country] || {};
+  const b = budget(env, 10);
+  const have = await b.call(`/rest/api/3/search/jql?${new URLSearchParams({ jql: `parent = ${s.contract_key}`, fields: 'summary,issuetype,attachment', maxResults: '200' })}`);
+  const items = (have.issues || []).map((i) => ({ key: i.key, summary: i.fields?.summary, type: i.fields?.issuetype?.id, attachments: (i.fields?.attachment || []).map((a) => a.filename) }));
+  const want = childItems(spec, s.accepted_on, settings);
+  const missing = missingItems(want, items);
+  const contract = await b.call(`/rest/api/3/issue/${s.contract_key}?fields=attachment`);
+  const onContract = (contract?.fields?.attachment || []).map((a) => a.filename);
+  const firstInvoice = items.filter((i) => String(i.type) === TYPES.invoice).sort((a, b2) => String(a.key).localeCompare(String(b2.key), 'en', { numeric: true }))[0] || null;
+  const count = (type) => items.filter((i) => String(i.type) === type).length;
+  return {
+    contractKey: s.contract_key,
+    have: { invoices: count(TYPES.invoice), visits: count(TYPES.visit), calibrations: count(TYPES.calibration), tokens: count(TYPES.token) },
+    want: { invoices: want.filter((w) => w.role === 'invoice').length, visits: want.filter((w) => ['visit', 'obsolescence'].includes(w.role)).length, calibrations: want.filter((w) => w.role === 'calibration').length, tokens: want.filter((w) => w.role === 'token').length },
+    missing: missing.map((m) => m.summary),
+    oaOnInvoice: Boolean(firstInvoice?.attachments.some((n) => /order acknowledgement/i.test(n))), firstInvoice: firstInvoice?.key || null,
+    quoteOnContract: onContract.some((n) => /\.pdf$/i.test(n) && !/order acknowledgement/i.test(n)),
+  };
+}
+
+// Put right: the counts changed (only ever up, so nothing in Jira is removed), anything missing made, the
+// contract's own fields brought into line, and the Order Acknowledgement put on the first invoice if it isn't.
+export async function fix(env, viewer, { id, useQuote = false, tokens, service, calibration, oa = false }) {
+  const s = await setupRow(env, viewer, id);
+  const spec = json(s.spec, {});
+  const quote = json(s.quote, {});
+  const before = { tokens: Number(spec.tokens || 0), service: Number(spec.service?.visits || 0), calibration: Number(spec.calibration?.visits || 0) };
+  const want = { ...before };
+  if (useQuote) { const q = { ...spec }; fromQuoteCounts(q, quote); want.tokens = Number(q.tokens || 0); want.service = Number(q.service?.visits || 0); want.calibration = Number(q.calibration?.visits || 0); }
+  const n = (v, d) => (v === undefined || v === null || v === '' ? d : Math.max(0, Math.min(200, Math.round(Number(v)))));
+  want.tokens = n(tokens, want.tokens); want.service = n(service, want.service); want.calibration = n(calibration, want.calibration);
+  for (const k of Object.keys(want)) if (want[k] < before[k]) throw bad(`It can only add: there are already ${before[k]} ${k === 'tokens' ? 'tokens' : `${k} visits`} on the contract. Remove any extra in Jira.`);
+  spec.tokens = want.tokens; spec.service = { ...(spec.service || {}), visits: want.service }; spec.calibration = { ...(spec.calibration || {}), visits: want.calibration };
+  const steps = json(s.steps, {});
+  delete steps.items;                    // look again for what's missing
+  if (oa) delete steps.oa;
+  const changed = Object.keys(want).filter((k) => want[k] !== before[k]);
+  if (changed.length) steps.fields = null;
+  await env.DB.prepare("UPDATE contract_setups SET spec = ?, steps = ?, status = 'queued', attempts = 0, next_at = NULL, error = NULL, updated_at = ? WHERE id = ?")
+    .bind(JSON.stringify(spec), JSON.stringify(steps), now(), s.id).run();
+  // The contract's own fields: its token count and whether it has visits.
+  if (s.contract_key && changed.length) {
+    const fields = { [F.tokens]: want.tokens, [F.serviceVisit]: opt(OPTIONS.serviceVisit[want.service > 0 ? 'yes' : 'no']), [F.calibrationVisit]: opt(OPTIONS.calibrationVisit[want.calibration > 0 ? 'yes' : 'no']) };
+    await jira(env, `/rest/api/3/issue/${s.contract_key}`, { method: 'PUT', body: JSON.stringify({ fields }) });
+    await env.DB.prepare('INSERT INTO contract_events (contract_key, at, text) VALUES (?, ?, ?)').bind(s.contract_key, now(),
+      `Set-up put right by ${viewer.employee?.name || viewer.email}: ${changed.map((k) => `${k === 'tokens' ? 'tokens' : `${k} visits`} ${before[k]} to ${want[k]}`).join(', ')}`).run().catch(() => {});
+  }
+  const after = await runSetup(env, s.id);
+  return { ...setupOut(after), ...stateOf(after), changed: changed.map((k) => ({ k, from: before[k], to: want[k] })) };
+}
+
+// The quote PDF fetched from Quoter's link again (the link kept from its deliveries).
+export async function fetchQuote(env, viewer, id) {
+  const s = await setupRow(env, viewer, id);
+  if (!s.contract_key) throw bad('The contract hasn\'t been made in Jira yet.');
+  const quote = json(s.quote, {});
+  const link = quote.pdf || json(await getState(env, PDF_LINKS), {})[s.quoter_id];
+  if (!link) throw bad('Quoter hasn\'t sent a link to this quote\'s PDF. Attach it from a file instead.');
+  const steps = json(s.steps, {});
+  delete steps.quotePdf;
+  await env.DB.prepare("UPDATE contract_setups SET quote = ?, steps = ?, status = 'queued', attempts = 0, next_at = NULL, error = NULL WHERE id = ?").bind(JSON.stringify({ ...quote, pdf: link }), JSON.stringify(steps), s.id).run();
+  const after = await runSetup(env, s.id);
+  const got = json(after.steps, {}).quotePdf;
+  if (!got || String(got).startsWith('skipped')) throw bad(`It couldn't be fetched: ${String(got || '').replace(/^skipped:\s*/, '') || 'no answer from Quoter'}. Attach it from a file instead.`);
+  return { ok: true };
+}
+
+// The quote PDF, attached by hand when Quoter's link didn't give it.
+export async function attachQuote(env, viewer, { id, file }) {
+  const s = await setupRow(env, viewer, id);
+  if (!s.contract_key) throw bad('The contract hasn\'t been made in Jira yet.');
+  if (!file || typeof file === 'string' || !file.size) throw bad('Choose the quote PDF.');
+  if (file.size > 20 * 1024 * 1024) throw bad('That file is over 20 MB.');
+  const b = budget(env, 3);
+  await attach(b, s.contract_key, new Uint8Array(await file.arrayBuffer()), file.name || `${s.quote_number || 'Quote'}.pdf`, file.type || 'application/pdf');
+  const steps = json(s.steps, {});
+  steps.quotePdf = now();
+  await env.DB.prepare('UPDATE contract_setups SET steps = ?, updated_at = ? WHERE id = ?').bind(JSON.stringify(steps), now(), s.id).run();
+  return { ok: true };
 }

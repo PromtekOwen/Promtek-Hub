@@ -123,6 +123,10 @@ export async function webhook(request, env, ctx = null) {
         await logHook(env, true, `Accepted service contract: setting it up in Jira (${q.number || q.id})`, String(q.id));
         const work = CS.runSetup(env, c.setup).catch((err) => console.error('Contract set-up:', err));
         if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
+      } else if (c?.rerun) {
+        await logHook(env, true, `Quote PDF link arrived for an accepted service contract: attaching it (${q.number || q.id})`, String(q.id));
+        const work = CS.runSetup(env, c.setup).catch((err) => console.error('Contract set-up:', err));
+        if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
       } else if (c?.setup && !c.queued && !c.already) {
         await logHook(env, true, `Accepted service contract waiting for its customer to be chosen (${q.number || q.id})`, String(q.id));
       }

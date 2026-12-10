@@ -829,6 +829,14 @@ async function route(request, env, url, user) {
     }
   }
 
+  // A quote PDF attached by hand to a contract set up from Quoter (a file, so read before the JSON below).
+  if (method === 'POST' && pathname === '/api/contracts/builder/attach-quote') {
+    const CS = await import('./contractsetup.js');
+    const form = await request.formData();
+    const r = await CS.attachQuote(env, user, { id: form.get('id'), file: form.get('file') });
+    await Audit.record(env, user, { area: 'Service contracts', action: 'Quote PDF attached to a contract by hand', subjectType: 'contract-setup', subjectId: String(form.get('id')), label: String(form.get('id')) }).catch(() => {});
+    return json(r);
+  }
   if (pathname.startsWith('/api/contracts')) {
     const Con = await import('./contracts.js');
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
@@ -913,6 +921,15 @@ async function route(request, env, url, user) {
         return json({ ok: true });
       }
       if (method === 'POST' && sub === '/retry') return json(await CS.retry(env, user, body.id));
+      if (method === 'GET' && sub === '/setups') return json(await CS.setups(env, user));
+      if (method === 'POST' && sub === '/check') return json(await CS.check(env, user, body.id));
+      if (method === 'POST' && sub === '/fetch-quote') return json(await CS.fetchQuote(env, user, body.id));
+      if (method === 'POST' && sub === '/fix') {
+        const r = await CS.fix(env, user, body);
+        if (r.changed?.length || body.oa) await Audit.record(env, user, { area: 'Service contracts', action: 'Contract set-up put right', subjectType: 'contract', subjectId: r.contractKey || String(body.id), label: r.contractKey || r.customer || String(body.id),
+          changes: [...(r.changed || []).map((c) => ({ label: c.k === 'tokens' ? 'Tokens' : `${c.k} visits`, before: String(c.from), after: String(c.to) })), ...(body.oa ? [{ label: 'Order Acknowledgement', before: '', after: 'Attached again' }] : [])] });
+        return json(r);
+      }
       if (method === 'POST' && sub === '/quoter') {
         const r = await CS.sendToQuoter(env, user, { ...body, origin: url.origin });
         if (r.done) await Audit.record(env, user, { area: 'Service contracts', action: 'Contract sent to Quoter', subjectType: 'contract-draft', subjectId: String(body.id), label: r.number || r.quoterId, changes: [{ label: 'Quoter', before: '', after: r.number || r.quoterId }] });

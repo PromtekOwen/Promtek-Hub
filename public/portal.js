@@ -58,10 +58,10 @@
 
   function jobHtml(j) {
     const s = data.sections;
-    const parts = s.jobs && j.parts.length ? `<div class="pt-parts">${j.parts.map((p) => `<details class="pt-part"${p.state === 'In progress' ? ' open' : ''}>
-        <summary><span class="pt-part-name">${esc(p.name)}${p.title && p.title.toLowerCase() !== p.name.toLowerCase() ? ` <small>${esc(p.title)}</small>` : ''}</span>${bar(p.percent, 'small')}<span class="pt-pct">${p.percent}%</span></summary>
+    const parts = s.jobs && j.parts.length ? `<div class="pt-parts">${j.parts.map((p) => `<details class="pt-part"${p.state === 'doing' ? ' open' : ''}>
+        <summary><span class="pt-part-name">${esc(p.name)}${p.title && p.title.toLowerCase() !== p.name.toLowerCase() ? ` <small>${esc(p.title)}</small>` : ''}</span><span class="pt-part-status ${p.state}">${esc(p.status)}</span></summary>
         ${p.tasks.length ? taskList(p.tasks) : '<p class="pt-empty pt-small">No tasks listed yet.</p>'}</details>`).join('')}</div>` : '';
-    const tasks = s.jobs && j.tasks.length ? `<details class="pt-part pt-legacy" open><summary><span class="pt-part-name">Tasks</span><span class="pt-sub">${j.tasks.filter((t) => t.state === 'done').length} of ${j.tasks.length} done</span></summary>${taskList(j.tasks)}</details>` : '';
+    const tasks = s.jobs && j.tasks.length ? `<details class="pt-part pt-legacy" open><summary><span class="pt-part-name">Tasks</span><span></span></summary>${taskList(j.tasks)}</details>` : '';
     const inv = j.invoicing;
     const invoicing = s.invoicing && inv && inv.milestones.length ? `<div class="pt-inv"><h4>Invoicing</h4>
         <p class="pt-sub">${inv.invoiced}% invoiced, ${inv.paid}% paid</p>
@@ -69,7 +69,6 @@
     const docs = s.documents && j.documents.length ? `<div class="pt-job-docs"><h4>Documents</h4>${docsHtml(j.documents)}</div>` : '';
     return `<article class="pt-card pt-job${j.done ? ' done' : ''}">
       <div class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div><span class="pt-chip stage">${esc(j.stage)}</span></div>
-      ${s.jobs ? `<div class="pt-job-progress">${bar(j.percent)}<span class="pt-big">${j.percent}%</span></div>` : ''}
       ${parts}${tasks}${invoicing}${docs}
     </article>`;
   }

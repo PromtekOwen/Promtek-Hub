@@ -649,11 +649,30 @@ The **Service contracts** tile shows each customer's Service Contract item from 
 
 **When it's accepted.** Quoter's webhook tells the hub, and the hub:
 - creates the Service Contract item in the customer's Jira project (from the draft; otherwise from the quote number's project key, the organisation matches, or the project's name; if none fit, the contract waits under **Accepted contracts** for someone to choose the customer) with the tier, rate, UK or Africa, visit flags, start, end and chase-up dates, tokens, bank holiday cover, total, PO number, contact and address, and its own key as the SCON number;
+- takes the tokens and service and calibration visits from the accepted quote's own lines, over the draft's where they differ (the quote may have been changed in Quoter after it was sent); what changed is shown in the tile's settings;
 - creates everything under it in one go: every invoice ("Invoice 1 of 12", or one "100% Invoiced with Order Acknowledgement" when upfront) with its due date, every service and calibration visit ("Service Visit 1 of 2"), one Service Token per token, and the Obsolescence Report;
-- makes the Order Acknowledgement (MD11 for the UK, MD12 for South Africa) and attaches it to the contract and the first invoice, and attaches the quote PDF from Quoter;
+- makes the Order Acknowledgement (MD11 for the UK, MD12 for South Africa) and attaches it to the first invoice milestone (to the contract only if it has no invoices), and attaches the quote PDF from Quoter to the contract. The PDF comes from the link in Quoter's webhook (`pdf_link`, "Data Pdf Link" in Zapier). The hub keeps it from every delivery, so if the link only arrives in a later delivery, the PDF is attached then. Only a real PDF is attached, never a sign-in page;
 - moves the contract to Contract Confirmed. From there the tile moves it on by its dates as usual.
 
-The first invoice is due the day the contract is accepted; the rest fall on the start date's day of the month, each invoicing period after the start. The PO number comes from Quoter's checkout field when the customer accepted it, otherwise from the quote's notes when it was marked ordered; with neither, the field is left blank. If Jira refuses anything, the contract shows **Stopped** with Jira's reason and a **Retry** button; retrying carries on from where it stopped and never makes anything twice. The hub also retries by itself, and alerts if it has failed three times.
+The first invoice is due the day the contract is accepted; the rest fall on the start date's day of the month, each invoicing period after the start. The PO number comes from Quoter's checkout field when the customer accepted it, otherwise from the quote's notes when it was marked ordered; with neither, the field is left blank. If Jira refuses anything, the contract shows **Stopped** with Jira's reason and a **Retry** button; retrying carries on from where it stopped and never makes anything twice (what's already there is counted kind by kind, so tokens the clock has since renamed aren't made again). The hub also retries by itself, and alerts if it has failed three times.
+
+**Following set-ups.** The tile's settings (the cog) open with **Contracts set up from Quoter**, which lists every contract set up in the last 60 days, and any not finished. The heading counts those delayed or with an error. Each shows:
+- where it's got to: In progress, Delayed (waiting longer than it should, or Jira refused and it's trying again, with when), Error (stopped trying), Needs the customer chosen, or Done;
+- each step ticked as it's done: contract made, SCON number, items under it, Order Acknowledgement on the first invoice, quote PDF on the contract, Contract Confirmed. A step that was skipped says why, such as Quoter sending no link to the quote PDF;
+- Jira's error, if there is one;
+- whether the accepted quote's tokens or visits differ from what was set up.
+
+What you can do from each:
+- **Run it now** (or **Try again** after an error);
+- **Check it in Jira**: counts the invoices, visits, calibration visits and tokens under the contract against what there should be, lists what's missing, and says whether the Order Acknowledgement is on the first invoice and the quote PDF on the contract;
+- **Use the quote's…**: when the quote has more tokens or visits than were set up, adds the missing ones and updates the contract's token count;
+- **Put it right by hand**:
+  - set how many tokens, service visits and calibration visits there should be, then **Add what's missing**. This only ever adds; nothing in Jira is removed;
+  - **Fetch the quote PDF from Quoter**: shown once the hub has the link;
+  - **Put the Order Acknowledgement on the first invoice**;
+  - **Attach the quote PDF**: choose the file and it goes onto the contract.
+
+Each change is recorded in the contract's history and the audit log.
 
 **Renewal alerts** go to the Service team lead and the tile's admins on the chase-up date, and point to **Renew** on the contract.
 
@@ -1532,7 +1551,7 @@ The hub reads the register from Jira every hour, and again while the tile is in 
 Each customer can have a private page showing their work with Promtek. It's reached by a secret link, with no sign-in. The link is 43 random characters, so it can't be guessed, but **anyone with the link can see the page**. Send it only to the customer.
 
 **What the customer sees**
-- **Jobs in progress:** each job's stage and how far through it is. Each part (Software, Hardware, Site visit) is shown as a percentage and opens to list its sub-tasks with their status. Older jobs without parts list their tasks, and any sub-tasks, straight under the job. Jobs finished in the last four months are listed separately.
+- **Jobs in progress:** each job's stage. Each part (Software, Hardware, Site visit) shows its status in Jira and opens to list its sub-tasks with their status. No progress percentages are shown. Older jobs without parts list their tasks, and any sub-tasks, straight under the job. Jobs finished in the last four months are listed separately.
 - **Invoicing:** each milestone with its percentage and where it's got to (not reached yet, being invoiced, invoiced, paid, overdue), plus how much of the job is invoiced and paid as a percentage. **No money is ever shown.** Amounts written in Jira summaries (e.g. "£3,750", "+ VAT") are taken out before the page sees them.
 - **Documents:** the latest issued version of each document whose type is marked **For the customer** in the Jobs tile, to download. Internal documents are never shown.
 - **Support requests:** open PSCs, and those resolved in the last two months, plus any Condor bugs and questions they've raised from the page. Snags and items with the admin status are left out.

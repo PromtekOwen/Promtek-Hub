@@ -2499,6 +2499,7 @@ async function renderSettings(route) {
     if (!pscOrgs) pscOrgs = await api('/api/psc/orgs').catch((err) => ({ orgs: [], error: err.message }));
   }
   if (route === '#/contracts') settingsData.contracts = await api('/api/contracts/settings').catch((err) => ({ error: err.message }));
+  if (route === '#/contracts') settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
   if (route === '#/obs') settingsData.library = await api('/api/obs/library').catch(() => ({}));
   if (route === '#/eotq') settingsData.eotq = await api('/api/eotq/settings').catch((err) => ({ error: err.message }));
   if (route === '#/wip') settingsData.wip = await api('/api/wip/settings').catch((err) => ({ error: err.message }));
@@ -14835,12 +14836,65 @@ function contractsInput(event) {
 }
 
 // Settings, under the cog.
+// Contracts set up from accepted Quoter quotes: where each has got to, and putting right what didn't go.
+const csChecks = new Map();     // set-up id → what Jira has, once checked
+function contractSetupsHtml() {
+  const d = settingsData.contractSetups;
+  if (!d) return '';
+  if (d.error) return `<section class="card"><h2 style="margin-top:0">Contracts set up from Quoter</h2><p class="bad">${esc(d.error)}</p></section>`;
+  const list = d.setups || [];
+  const chip = { done: 'ok', progress: 'info', delayed: 'warn', error: 'bad', waiting: 'warn' };
+  const jiraLink = (k) => `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>`;
+  const row = (x) => {
+    const c = csChecks.get(x.id);
+    const steps = x.stepList.map((st) => `<li class="${st.done ? 'done' : st.skipped ? 'skipped' : ''}"><span class="cs-tick" aria-hidden="true">${st.done ? '✓' : st.skipped ? '!' : '○'}</span>${esc(st.label)}${st.detail ? ` <span class="muted">${st.key === 'contract' ? jiraLink(st.detail) : esc(st.detail)}</span>` : ''}${st.skipped ? ` <span class="muted">(${esc(st.skipped)})</span>` : ''}</li>`).join('');
+    const quoteSkipped = x.stepList.find((st) => st.key === 'quotePdf')?.skipped;
+    const differs = x.differs.length ? `<div class="notice warn small"><p>The accepted quote doesn't match what was set up: ${x.differs.map((f) => `${f.quote} ${esc(f.label)} on the quote, ${f.used} set up`).join('; ')}.</p>
+        ${x.contractKey ? `<p><button class="btn small" data-cs-usequote="${x.id}">Use the quote's ${x.differs.map((f) => `${f.quote} ${esc(f.label)}`).join(' and ')}</button></p>` : ''}</div>` : '';
+    const fromQuote = x.fromQuote.length ? `<p class="muted small">Taken from the quote over the draft: ${x.fromQuote.map(esc).join('; ')}.</p>` : '';
+    const checked = c ? (c.error ? `<p class="bad small">${esc(c.error)}</p>` : `<div class="cs-check">
+        <p class="small">In Jira under ${jiraLink(c.contractKey)}: ${c.have.invoices} of ${c.want.invoices} invoices, ${c.have.visits} of ${c.want.visits} visits, ${c.have.calibrations} of ${c.want.calibrations} calibration visits, ${c.have.tokens} of ${c.want.tokens} tokens.
+          Order Acknowledgement ${c.oaOnInvoice ? `on ${jiraLink(c.firstInvoice)}` : '<strong>not on the first invoice</strong>'}. Quote PDF ${c.quoteOnContract ? 'on the contract' : '<strong>not on the contract</strong>'}.</p>
+        ${c.missing.length ? `<p class="small">Missing: ${c.missing.map(esc).join(', ')}.</p>` : ''}</div>`) : '';
+    const tools = x.contractKey ? `<details class="cs-fix"><summary>Put it right by hand</summary>
+        <p class="help">Set how many there should be. Only missing ones are added, and nothing in Jira is removed. The contract's own token count is updated to match.</p>
+        <div class="row cs-counts">
+          <label>Tokens<input type="number" min="${x.counts.tokens}" max="200" value="${x.counts.tokens}" data-cs-n="tokens"></label>
+          <label>Service visits<input type="number" min="${x.counts.service}" max="50" value="${x.counts.service}" data-cs-n="service"></label>
+          <label>Calibration visits<input type="number" min="${x.counts.calibration}" max="50" value="${x.counts.calibration}" data-cs-n="calibration"></label>
+          <button class="btn secondary small" data-cs-add="${x.id}">Add what's missing</button></div>
+        <div class="row">${x.pdfLink ? `<button class="btn secondary small" data-cs-fetch="${x.id}">Fetch the quote PDF from Quoter</button>` : ''}<button class="btn secondary small" data-cs-oa="${x.id}">Put the Order Acknowledgement on the first invoice</button>
+          <label class="btn secondary small cs-file">Attach the quote PDF<input type="file" accept="application/pdf" data-cs-quote="${x.id}" hidden></label></div></details>` : '';
+    return `<li class="cs-setup ${x.state}">
+      <div class="cs-head"><span><strong>${esc(x.customer || 'Customer not known')}</strong> <span class="muted">quote ${esc(x.quoteNumber || '—')}, accepted ${esc(fullDate(x.acceptedOn))}</span></span>
+        <span class="psc-chip ${chip[x.state] || 'plain'}">${esc(x.label)}</span></div>
+      <p class="muted small">${esc(x.spec?.tier || '')} · ${x.counts.tokens} tokens · ${x.counts.service} service and ${x.counts.calibration} calibration visits</p>
+      ${x.error ? `<div class="notice error small"><p>${esc(x.error)}</p></div>` : ''}
+      ${x.state === 'waiting' ? '<p class="small">Choose the customer in the Contract builder (Service contracts, Contract builder) and it carries on.</p>' : ''}
+      ${quoteSkipped ? `<p class="small warn-text">The quote PDF wasn't attached (${esc(quoteSkipped)}). ${x.pdfLink ? 'Fetch it again, or attach it from a file, below.' : 'It goes on by itself if Quoter sends its link with a later update; or attach it from a file below.'}</p>` : ''}
+      ${differs}${fromQuote}
+      <ul class="cs-steps">${steps}</ul>
+      <div class="row">${x.state !== 'done' && x.state !== 'waiting' ? `<button class="btn small" data-cs-retry="${x.id}">${x.state === 'error' ? 'Try again' : 'Run it now'}</button>` : ''}
+        ${x.contractKey ? `<button class="btn secondary small" data-cs-check="${x.id}">Check it in Jira</button>` : ''}</div>
+      ${checked}${tools}
+    </li>`;
+  };
+  const open = list.filter((x) => x.state !== 'done');
+  const errors = open.filter((x) => x.state === 'error').length;
+  const delayed = open.filter((x) => ['delayed', 'waiting'].includes(x.state)).length;
+  return `<section class="card">
+      <h2 style="margin-top:0">Contracts set up from Quoter${errors ? ` <span class="psc-chip bad">${errors} with an error</span>` : ''}${delayed ? ` <span class="psc-chip warn">${delayed} delayed</span>` : ''}${!errors && !delayed && open.length ? ` <span class="psc-chip info">${open.length} in progress</span>` : ''}</h2>
+      <p class="help">When a contract quote is accepted in Quoter, the hub makes the contract in Jira, with every invoice, visit and token under it, the Order Acknowledgement on the first invoice and the quote PDF on the contract, then moves it to Contract Confirmed. Its tokens and visits are taken from the accepted quote. Each step is shown as it's done.</p>
+      ${list.length ? `<ul class="plain cs-setups">${list.map(row).join('')}</ul>` : '<p class="muted">None in the last 60 days.</p>'}
+    </section>`;
+}
+
 function settingsContractsHtml() {
   const s = settingsData.contracts;
   if (s.error) return `<div class="card notice error"><p>${esc(s.error)}</p></div>`;
   const leads = s.people.filter((p) => p.lead);
   const others = s.people.filter((p) => !p.lead);
-  return `<section class="card">
+  return `${contractSetupsHtml()}<section class="card" style="margin-top:1rem">
       <h2 style="margin-top:0">Tracking</h2>
       ${s.started
         ? `<p>Started ${whenText(s.started)}. Token clocks count time logged from ${fullDate(s.clockStart)}.</p>
@@ -14878,8 +14932,48 @@ function settingsContractsHtml() {
     </section>`;
 }
 
+// The quote PDF chosen to attach by hand.
+document.addEventListener('change', async (event) => {
+  const input = event.target.closest?.('[data-cs-quote]');
+  if (!input || !input.files?.length) return;
+  const form = new FormData();
+  form.append('id', input.dataset.csQuote);
+  form.append('file', input.files[0]);
+  try {
+    await api('/api/contracts/builder/attach-quote', { method: 'POST', body: form, headers: {} });
+    toast('Quote PDF attached to the contract');
+    csChecks.delete(Number(input.dataset.csQuote));
+    await contractSetupsReload(); render();
+  } catch (err) { toast(err.message); }
+});
+
+async function contractSetupsReload() {
+  settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
+}
+
 async function contractsSettingsClick(event) {
   const t = (sel) => event.target.closest(sel);
+  const busyBtn = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (err) { toast(err.message); } btn.disabled = false; };
+  const csRetry = t('[data-cs-retry]');
+  if (csRetry) return busyBtn(csRetry, async () => { const r = await api('/api/contracts/builder/retry', { method: 'POST', body: JSON.stringify({ id: Number(csRetry.dataset.csRetry) }) }); toast(r.status === 'done' ? `Set up as ${r.contractKey}` : r.error || 'Still going'); await contractSetupsReload(); render(); }).then(() => true);
+  const csCheck = t('[data-cs-check]');
+  if (csCheck) return busyBtn(csCheck, async () => { const id = Number(csCheck.dataset.csCheck); csChecks.set(id, await api('/api/contracts/builder/check', { method: 'POST', body: JSON.stringify({ id }) }).catch((err) => ({ error: err.message }))); render(); }).then(() => true);
+  const fixWith = (btn, body, done) => busyBtn(btn, async () => {
+    const r = await api('/api/contracts/builder/fix', { method: 'POST', body: JSON.stringify(body) });
+    toast(r.error ? r.error : done(r)); csChecks.delete(body.id); await contractSetupsReload(); render();
+  }).then(() => true);
+  const csQuote = t('[data-cs-usequote]');
+  if (csQuote) return fixWith(csQuote, { id: Number(csQuote.dataset.csUsequote), useQuote: true }, (r) => (r.changed?.length ? `Now ${r.changed.map((c) => `${c.to} ${c.k === 'tokens' ? 'tokens' : `${c.k} visits`}`).join(', ')}` : 'Nothing to change'));
+  const csAdd = t('[data-cs-add]');
+  if (csAdd) {
+    const box = csAdd.closest('.cs-counts');
+    const v = Object.fromEntries([...box.querySelectorAll('[data-cs-n]')].map((el) => [el.dataset.csN, el.value]));
+    return fixWith(csAdd, { id: Number(csAdd.dataset.csAdd), ...v }, (r) => (r.changed?.length ? 'Missing items added' : 'Checked: anything missing is being added'));
+  }
+  const csFetch = t('[data-cs-fetch]');
+  if (csFetch) return busyBtn(csFetch, async () => { await api('/api/contracts/builder/fetch-quote', { method: 'POST', body: JSON.stringify({ id: Number(csFetch.dataset.csFetch) }) }); toast('Quote PDF attached to the contract'); await contractSetupsReload(); render(); }).then(() => true);
+  const csOa = t('[data-cs-oa]');
+  if (csOa) return fixWith(csOa, { id: Number(csOa.dataset.csOa), oa: true }, () => 'Order Acknowledgement attached to the first invoice');
   if (t('[data-con-start]')) {
     if (!confirm('Start contract tracking now? Turn off the Jira automations for service contracts at the same time.')) return true;
     try { await api('/api/contracts/start', { method: 'POST', body: '{}' }); toast('Contract tracking started'); } catch (err) { toast(err.message); }

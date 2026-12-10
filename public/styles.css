@@ -3746,3 +3746,25 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cust-primary-row .inline-check { padding-bottom: .55rem; }
 .cust-primary-row .inline-check input { width: auto; margin: 0; flex: none; }
 .cust-contract-line { display: block; }
+/* Service contracts settings: contracts set up from Quoter */
+.cs-setups { display: grid; gap: .75rem; list-style: none; padding: 0; margin: 0; }
+.cs-setup { border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem; }
+.cs-setup.error { border-color: var(--danger); }
+.cs-setup.delayed, .cs-setup.waiting { border-color: #d6a13a; }
+.cs-head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.cs-steps { list-style: none; margin: .4rem 0 .6rem; padding: 0; display: grid; gap: .15rem; font-size: .92rem; }
+.cs-steps li { color: var(--muted); }
+.cs-steps li.done { color: var(--ink); }
+.cs-steps li.skipped { color: #8A5A00; }
+.cs-tick { display: inline-block; width: 1.3rem; font-weight: 700; }
+.cs-steps li.done .cs-tick { color: var(--ok); }
+.cs-check { background: var(--tint); border-radius: 10px; padding: .5rem .75rem; margin-top: .5rem; }
+.cs-check p { margin: .2rem 0; }
+.cs-fix { margin-top: .6rem; }
+.cs-fix summary { cursor: pointer; font-weight: 700; color: var(--blue-deep); }
+.cs-counts { align-items: end; gap: .6rem; flex-wrap: wrap; margin: .4rem 0; }
+.cs-counts label { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem; font-weight: 600; }
+.cs-counts input { width: 7rem; }
+.cs-file { cursor: pointer; }
+.warn-text { color: #8A5A00; }
+:where(:root[data-theme="dark"]) .warn-text, :where(:root[data-theme="dark"]) .cs-steps li.skipped { color: #f1d39c; }

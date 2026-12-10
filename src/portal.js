@@ -146,7 +146,9 @@ function jobOf(o, items, show, docs) {
   const parts = cats.map((c) => {
     const subs = under(c);
     const p = done(c) ? 100 : subs.length ? Math.round((subs.filter(done).length / subs.length) * 100) : 0;
-    return { name: partName(c.issuetype), title: clean(c.summary), percent: p, state: p >= 100 ? 'Complete' : p > 0 ? 'In progress' : 'Not started', tasks: subs.map((x) => taskOut(x)) };
+    // Its status in Jira, as it is; where Jira still says it's open with every task done, it's complete.
+    const status = p >= 100 && !done(c) ? 'Complete' : c.status || (p > 0 ? 'In Progress' : 'To Do');
+    return { name: partName(c.issuetype), title: clean(c.summary), status, state: done(c) || p >= 100 ? 'done' : p > 0 || taskState(c) === 'doing' ? 'doing' : 'todo', tasks: subs.map((x) => taskOut(x)) };
   });
   // Older jobs have no parts: their tasks sit straight under the job.
   const tasks = cats.length ? [] : lvl1.filter((i) => !isAdmin(i)).map((i) => taskOut(i, under(i)));
@@ -154,8 +156,7 @@ function jobOf(o, items, show, docs) {
     .map((i, n) => ({ name: clean(i.summary) || `Milestone ${n + 1}`, percent: pct(i.share), ...milestoneState(i), date: invoiceState(i).invoiced ? i.inv_date || null : null }));
   const doneOrder = o.status_cat === 'done';
   return {
-    key: o.issue_key, title: clean(o.summary), stage: stageOf(o), done: doneOrder,
-    percent: doneOrder ? 100 : pct(r.non_admin ?? r.progress) ?? 0, started: o.created || null, finished: doneOrder ? (o.done_at || null) : null, updated: o.updated || null,
+    key: o.issue_key, title: clean(o.summary), stage: stageOf(o), done: doneOrder, started: o.created || null, finished: doneOrder ? (o.done_at || null) : null, updated: o.updated || null,
     parts: show.jobs ? parts : [], tasks: show.jobs ? tasks : [],
     invoicing: show.invoicing ? { milestones, invoiced: pct(r.invoiced) ?? 0, paid: pct(r.paid) ?? 0 } : null,
     documents: docs.filter((d) => d.orderKey === o.issue_key),
