@@ -1563,8 +1563,22 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/admin/overview') return json(await adminOverview(env));
     if (pathname === '/api/admin/jira-queue' && method === 'GET') return json(await (await import('./jiraqueue.js')).list(env, user));
     if (pathname === '/api/admin/jira-queue/act' && method === 'POST') {
-      const r = await (await import('./jiraqueue.js')).act(env, user, body);
-      await Audit.record(env, user, { area: 'Admin', action: body.action === 'drop' ? 'Dropped a waiting Jira change' : 'Tried a waiting Jira change again', subjectType: 'jira-queue', subjectId: `${body.kind}:${body.id}`, label: String(body.key || body.id) }).catch(() => {});
+      const JQ = await import('./jiraqueue.js');
+      const verb = body.action === 'drop' ? 'Dropped a waiting Jira change' : 'Tried a waiting Jira change again';
+      if (Array.isArray(body.items)) {
+        if (body.items.length > 200) return json({ error: 'At most 200 at a time.' }, 400);
+        let done = 0, failed = 0;
+        for (const it of body.items) {
+          try {
+            await JQ.act(env, user, { kind: it.kind, id: it.id, action: body.action });
+            done += 1;
+            await Audit.record(env, user, { area: 'Admin', action: verb, subjectType: 'jira-queue', subjectId: `${it.kind}:${it.id}`, label: String(it.key || it.id) }).catch(() => {});
+          } catch (err) { if (err.status === 403) throw err; failed += 1; }
+        }
+        return json({ ok: true, done, failed });
+      }
+      const r = await JQ.act(env, user, body);
+      await Audit.record(env, user, { area: 'Admin', action: verb, subjectType: 'jira-queue', subjectId: `${body.kind}:${body.id}`, label: String(body.key || body.id) }).catch(() => {});
       return json(r);
     }
     // Database use is for the Developer group only, admins included only if they're in it.

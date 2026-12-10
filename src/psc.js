@@ -859,7 +859,8 @@ export async function moves(env, viewer, key) {
   const { transitions = [] } = (await jira(env, `/rest/api/3/issue/${encodeURIComponent(row.issue_key)}/transitions`)) || {};
   const names = [...new Set(transitions.map((t) => t.to?.name || t.name).filter(Boolean))]
     .filter((n) => n !== row.status && n.toLowerCase() !== RESOLVE_TO.toLowerCase() && statusAllowed(viewer, n));
-  return { key: row.issue_key, status: row.status, moves: names };
+  const resolveTo = transitions.map((t) => t.to?.name || t.name).find((n) => n && n.toLowerCase() === RESOLVE_TO.toLowerCase()) || null;
+  return { key: row.issue_key, status: row.status, moves: names, resolveTo };
 }
 
 export async function move(env, viewer, { key, to }) {

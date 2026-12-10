@@ -732,7 +732,7 @@ The customer is known, so it's raised in the customer's own project, under its P
 
 ### Moving a ticket on
 
-An open ticket's page has a status list beside the owner: **<its status>: move to…** lists the statuses Jira allows from where it is, and choosing one moves it in Jira (if Jira doesn't take it, the hub tries again). Resolved [Promtek] in the list opens **Resolve**, which asks first what the issue was (saved to Jira's Symptom field, found by its name) and what the solution was (saved to the PSC solution field), and whether it's chargeable. The same **Change status** button is on every card on the Open page: it reads the statuses Jira allows from where the ticket is, and choosing one moves it.
+An open ticket's page has a status list beside the owner: **<its status>: move to…** lists the statuses Jira allows from where it is, and choosing one moves it in Jira (if Jira doesn't take it, the hub tries again). Resolved [Promtek] in the list opens **Resolve**, which asks first what the issue was (saved to Jira's Symptom field, found by its name) and what the solution was (saved to the PSC solution field), and whether it's chargeable. On the Open page, each card shows its status at the top right. Clicking it lists the statuses Jira allows from where the ticket is (and Resolved [Promtek], which opens Resolve); choosing one moves it.
 
 **Closing inactive PSCs.** Once a day, open PSCs with no activity in Jira for 2 months are closed: the hub adds a comment ("Closed automatically by the Promtek Hub: no activity for 2 months…") and moves them to Resolved [Promtek]. Any activity since they were picked keeps them open. Order work (Snags) is left alone. The number of months is under **Closing inactive PSCs** in the PSC settings; 0 turns it off.
 
@@ -1618,7 +1618,7 @@ For each change it shows:
 - which tile it came from, how long it's waited and how many tries;
 - where it's got to: **Waiting its turn**, **Delayed** (waiting longer than 30 minutes), **Jira refused it… still trying** (with Jira's message), or **Stopped trying**.
 
-Stopped ones are listed first and marked in red. **Try again** resets one so it's tried on the next run. **Drop** stops the hub trying, so the change isn't made in Jira. Contract changes can only be tried again here; they're put right from the Service contracts tile. Each try-again and drop is recorded in the audit log.
+The card folds away by clicking its title, and stays as you left it. Stopped ones are listed first and marked in red. Tick several (or the box in the header for all) to **Try again** or **Drop** them together. **Try again** resets one so it's tried on the next run. **Drop** stops the hub trying, so the change isn't made in Jira. Contract changes can only be tried again here; they're put right from the Service contracts tile. Each try-again and drop is recorded in the audit log.
 
 **Jira's "does not exist".** The hub's Jira account can see everything, so when Jira says an item "does not exist or you do not have permission", the hub treats it as deleted. In the Jira lists job, a deleted list is forgotten (a new one is found or made) and the job carries on, rather than stopping on it every run.
 

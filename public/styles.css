@@ -3774,8 +3774,17 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cust-quiet-key { display: inline-block; width: .9rem; height: .9rem; border-radius: 4px; box-shadow: 0 0 0 2px var(--danger); margin: 0 .35rem -.1rem .25rem; }
 .psc-week-note { display: block; font-size: .78rem; }
 /* Admin: changes waiting for Jira */
+.jq > summary { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; cursor: pointer; list-style: none; }
+.jq > summary::-webkit-details-marker { display: none; }
+.jq { margin-bottom: 1rem; }
+.jq > summary::after { content: ''; margin-left: auto; width: .6rem; height: .6rem; border-right: 2px solid var(--blue-deep); border-bottom: 2px solid var(--blue-deep); transform: rotate(45deg); transition: transform .15s; margin-right: .25rem; flex: none; }
+.jq[open] > summary::after { transform: rotate(-135deg); }
+.jq > summary h2 { margin: 0; font-size: 1.1rem; }
+.jq[open] > summary { margin-bottom: .6rem; }
 .jq-counts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
-.jq-counts .btn { margin-left: auto; }
+.jq-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0 .6rem; }
+.jq-bar [data-action="jq-refresh"] { margin-left: auto; }
+.jq-table th:first-child, .jq-table td:first-child { width: 2rem; }
 .jq-table td { vertical-align: top; white-space: normal; }
 .jq-table td:last-child { max-width: 30rem; }
 .jq-table small { display: block; font-size: .8rem; margin-top: .2rem; }
@@ -3783,4 +3792,15 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .jq-table td:last-child { min-width: 18rem; }
 .jq-table tr.stopped td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
 .jq-acts { display: flex; gap: .6rem; align-items: center; margin-top: .4rem; }
-.jq-table td:first-child, .jq-table td:nth-child(4) { white-space: nowrap; }
+.jq-table td:nth-child(2), .jq-table td:nth-child(5) { white-space: nowrap; }
+.jq-bar .jq-drop:not(:disabled) { color: var(--danger); }
+
+.psc-sdd { position: relative; }
+.psc-sdd-btn { display: inline-flex; align-items: center; gap: .4rem; font: inherit; font-size: .85rem; padding: .25rem .55rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: inherit; cursor: pointer; white-space: nowrap; }
+.psc-sdd-btn:hover, .psc-sdd-btn[aria-expanded="true"] { border-color: var(--brand); }
+.psc-sdd-btn span { color: var(--muted); font-size: .75rem; }
+.psc-sdd-plain { font-size: .85rem; color: var(--muted); }
+.psc-sdd-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; min-width: 14rem; max-height: 18rem; overflow-y: auto; display: flex; flex-direction: column; padding: .3rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.15); }
+.psc-sdd-menu button { text-align: left; font: inherit; font-size: .9rem; padding: .45rem .6rem; border: 0; border-radius: 5px; background: none; color: inherit; cursor: pointer; }
+.psc-sdd-menu button:hover, .psc-sdd-menu button:focus-visible { background: var(--brand-hover); outline: none; }
+.psc-sdd-note { padding: .45rem .6rem; color: var(--muted); font-size: .85rem; }

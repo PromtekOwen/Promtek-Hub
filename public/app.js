@@ -10959,38 +10959,75 @@ function xpStartHtml(b) {
 // Every change waiting to go into Jira, from every tile: what, how long, how many tries and Jira's answer.
 function jiraQueueHtml(q) {
   if (!q) return '';
-  if (q.error) return `<div class="card"><h2 style="margin-top:0">Changes waiting for Jira</h2><p class="bad">${esc(q.error)}</p></div>`;
+  let open = true;
+  try { open = localStorage.getItem('jq-open') !== '0'; } catch { /* storage unavailable */ }
+  const shell = (summary, body) => `<details class="card jq"${open ? ' open' : ''}><summary><h2 class="jq-title">Changes waiting for Jira</h2>${summary}</summary>${body}</details>`;
+  if (q.error) return shell('', `<p class="bad">${esc(q.error)}</p>`);
   const c = q.counts;
   const chip = { stopped: 'bad', error: 'warn', delayed: 'warn', waiting: 'info' };
   const since = (iso) => (iso ? agoText(iso) : '');
   const link = (k) => (k && /^[A-Z][A-Z0-9_]*-\d+$/.test(k) ? `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : esc(k || ''));
-  return `<div class="card jq">
-      <h2 style="margin-top:0">Changes waiting for Jira</h2>
+  const counts = c.total ? `<span class="jq-counts"><strong>${c.total}</strong> waiting${c.stopped ? ` · <span class="psc-chip bad">${c.stopped} stopped</span>` : ''}${c.error ? ` · <span class="psc-chip warn">${c.error} refused, still trying</span>` : ''}${c.delayed ? ` · <span class="psc-chip warn">${c.delayed} delayed</span>` : ''}${c.waiting ? ` · ${c.waiting} waiting their turn` : ''}</span>` : '<span class="jq-counts muted">Nothing waiting</span>';
+  return shell(counts, `
       <p class="help">Everything the hub is waiting to change in Jira, from every tile. Each is tried again by itself; one that has stopped needs Jira putting right (a workflow step, a permission, a required field) and then trying again, or dropping if it's no longer wanted.</p>
-      <p class="jq-counts">${c.total ? `<strong>${c.total}</strong> waiting${c.stopped ? ` · <span class="psc-chip bad">${c.stopped} stopped</span>` : ''}${c.error ? ` · <span class="psc-chip warn">${c.error} refused, still trying</span>` : ''}${c.delayed ? ` · <span class="psc-chip warn">${c.delayed} delayed</span>` : ''}${c.waiting ? ` · ${c.waiting} waiting their turn` : ''}` : 'Nothing waiting: everything has gone into Jira.'}
-        <button class="btn secondary small" data-action="jq-refresh">Refresh</button></p>
-      ${q.items.length ? `<div class="table-wrap"><table class="jq-table"><thead><tr><th>Item</th><th>Change</th><th>Tile</th><th>Waiting</th><th>Tries</th><th>Where it's got to</th></tr></thead><tbody>
-        ${q.items.map((x) => `<tr class="${x.state}"><td>${link(x.key)}</td><td>${esc(x.what || '')}${x.who ? `<small class="muted">asked for by ${esc(x.who)}</small>` : ''}</td><td>${esc(x.area)}</td><td>${esc(since(x.since))}</td><td class="num">${x.attempts}</td>
+      <div class="jq-bar">
+        ${q.items.length ? `<span class="jq-picked muted" data-jq-picked>None selected</span>
+        <button class="btn secondary small" data-jq-bulk="retry" disabled>Try again</button>
+        <button class="btn secondary small jq-drop" data-jq-bulk="drop" disabled>Drop</button>` : '<span class="muted">Everything has gone into Jira.</span>'}
+        <button class="btn secondary small" data-action="jq-refresh">Refresh</button>
+      </div>
+      ${q.items.length ? `<div class="table-wrap"><table class="jq-table"><thead><tr><th><input type="checkbox" data-jq-all aria-label="Select all"></th><th>Item</th><th>Change</th><th>Tile</th><th>Waiting</th><th>Tries</th><th>Where it's got to</th></tr></thead><tbody>
+        ${q.items.map((x) => `<tr class="${x.state}"><td><input type="checkbox" data-jq-pick data-kind="${esc(x.kind)}" data-id="${esc(x.id)}" data-key="${esc(x.key || '')}" data-can-drop="${x.canDrop ? 1 : 0}" aria-label="Select ${esc(x.key || x.id)}"></td><td>${link(x.key)}</td><td>${esc(x.what || '')}${x.who ? `<small class="muted">asked for by ${esc(x.who)}</small>` : ''}</td><td>${esc(x.area)}</td><td>${esc(since(x.since))}</td><td class="num">${x.attempts}</td>
           <td><span class="psc-chip ${chip[x.state]}">${esc(x.label)}</span>${x.error ? `<small class="jq-error">${esc(x.error)}</small>` : ''}${x.nextAt && x.state !== 'stopped' ? `<small class="muted">Next try ${esc(new Date(x.nextAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}</small>` : ''}
           <span class="jq-acts"><button class="btn secondary small" data-jq="retry" data-kind="${esc(x.kind)}" data-id="${esc(x.id)}" data-key="${esc(x.key || '')}">Try again</button>${x.canDrop ? `<button class="linklike" data-jq="drop" data-kind="${esc(x.kind)}" data-id="${esc(x.id)}" data-key="${esc(x.key || '')}">Drop</button>` : ''}</span></td></tr>`).join('')}
-      </tbody></table></div>` : ''}
-    </div>`;
+      </tbody></table></div>` : ''}`);
 }
 let jqData = null;
+function jqPicked(box) {
+  const picks = [...box.querySelectorAll('[data-jq-pick]:checked')];
+  const all = box.querySelectorAll('[data-jq-pick]');
+  const head = box.querySelector('[data-jq-all]');
+  if (head) { head.checked = picks.length > 0 && picks.length === all.length; head.indeterminate = picks.length > 0 && picks.length < all.length; }
+  const label = box.querySelector('[data-jq-picked]');
+  if (label) label.textContent = picks.length ? `${picks.length} selected` : 'None selected';
+  const retry = box.querySelector('[data-jq-bulk="retry"]'); if (retry) { retry.disabled = !picks.length; retry.textContent = picks.length ? `Try again (${picks.length})` : 'Try again'; }
+  const droppable = picks.filter((p) => p.dataset.canDrop === '1').length;
+  const drop = box.querySelector('[data-jq-bulk="drop"]'); if (drop) { drop.disabled = !droppable; drop.textContent = droppable ? `Drop (${droppable})` : 'Drop'; }
+  return picks;
+}
+document.addEventListener('change', (e) => {
+  const box = e.target.closest?.('.card.jq');
+  if (!box) return;
+  if (e.target.matches('[data-jq-all]')) box.querySelectorAll('[data-jq-pick]').forEach((p) => { p.checked = e.target.checked; });
+  if (e.target.matches('[data-jq-all], [data-jq-pick]')) jqPicked(box);
+});
+document.addEventListener('toggle', (e) => {
+  if (e.target.matches?.('details.card.jq')) { try { localStorage.setItem('jq-open', e.target.open ? '1' : '0'); } catch { /* storage unavailable */ } }
+}, true);
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest?.('[data-jq], [data-action="jq-refresh"]');
+  const b = e.target.closest?.('[data-jq], [data-jq-bulk], [data-action="jq-refresh"]');
   if (!b) return;
   e.preventDefault();
+  const box = b.closest('.card.jq');
   try {
     if (b.dataset.jq) {
       if (b.dataset.jq === 'drop' && !confirm(`Drop this change to ${b.dataset.key || 'the item'}? The hub stops trying, and it isn't made in Jira.`)) return;
       b.disabled = true;
       await api('/api/admin/jira-queue/act', { method: 'POST', body: JSON.stringify({ kind: b.dataset.kind, id: b.dataset.id, key: b.dataset.key, action: b.dataset.jq }) });
       toast(b.dataset.jq === 'drop' ? 'Dropped' : 'It\'s tried again on the next run');
+    } else if (b.dataset.jqBulk) {
+      const action = b.dataset.jqBulk;
+      const picks = jqPicked(box).filter((p) => action !== 'drop' || p.dataset.canDrop === '1');
+      if (!picks.length) return;
+      const skipped = jqPicked(box).length - picks.length;
+      if (action === 'drop' && !confirm(`Drop ${picks.length} change${picks.length === 1 ? '' : 's'}? The hub stops trying, and they aren't made in Jira.${skipped ? ` ${skipped} contract change${skipped === 1 ? '' : 's'} can't be dropped here and ${skipped === 1 ? 'is' : 'are'} left.` : ''}`)) return;
+      b.disabled = true;
+      const r = await api('/api/admin/jira-queue/act', { method: 'POST', body: JSON.stringify({ action, items: picks.map((p) => ({ kind: p.dataset.kind, id: p.dataset.id, key: p.dataset.key })) }) });
+      toast(`${action === 'drop' ? 'Dropped' : 'Tried again on the next run:'} ${r.done} change${r.done === 1 ? '' : 's'}${r.failed ? `; ${r.failed} couldn't be` : ''}`);
     }
     jqData = await api('/api/admin/jira-queue').catch((err) => ({ error: err.message }));
-    const box = document.querySelector('.card.jq');
-    if (box) box.outerHTML = jiraQueueHtml(jqData);
+    const cur = document.querySelector('.card.jq');
+    if (cur) cur.outerHTML = jiraQueueHtml(jqData);
   } catch (err) { toast(err.message); b.disabled = false; }
 });
 
@@ -15286,12 +15323,12 @@ function pscUpdateChips(d) {
 function pscCardHtml(d, { triage = false } = {}) {
   const search = `${d.key} ${d.summary} ${d.customer || ''} ${d.org || ''} ${d.assignee || ''} ${d.type}`.toLowerCase();
   return `<article class="card psc-card s-${d.state}" data-psc-open="${esc(d.key)}" data-search="${esc(search)}" tabindex="0" role="button" aria-label="${esc(d.key)} ${esc(d.summary)}">
-      <div class="psc-top"><span class="psc-key">${esc(d.key)}</span><span class="muted">${esc(d.type)}${d.priority ? ` · ${esc(d.priority)}` : ''}${d.copyOf ? ` · from ${esc(d.copyOf)}` : ''}</span>${pscStatePill(d)}</div>
+      <div class="psc-top"><span class="psc-key">${esc(d.key)}</span><span class="muted">${esc(d.type)}${d.priority ? ` · ${esc(d.priority)}` : ''}${d.copyOf ? ` · from ${esc(d.copyOf)}` : ''}</span>${pscStatePill(d)}${triage ? '' : pscRowStatus(d)}</div>
       <h3>${esc(d.summary)}</h3>
       <p class="psc-meta">${pscTierBadge(d)}<span>${d.customer ? esc(d.customer) : '<b class="con-late">No customer</b>'}</span>
-        <span class="muted">· ${d.assignee ? esc(d.assignee) : '<b>Unassigned</b>'} · ${esc(d.status)} · raised ${agoText(d.created)}</span></p>
+        <span class="muted">· ${d.assignee ? esc(d.assignee) : '<b>Unassigned</b>'}${triage ? ` · ${esc(d.status)}` : ''} · raised ${agoText(d.created)}</span></p>
       <div class="psc-chips">${pscResponseChip(d)}${pscUpdateChips(d)}${d.uncopied ? `<span class="psc-chip warn" title="It has an Organization but no copy in the customer's project has been found">Not copied to ${esc(d.customer || 'the customer')}'s project</span>` : ''}</div>
-      ${triage ? pscTriageActions(d) : `<div class="psc-actions psc-card-actions">${pscCanResolve(d) ? `<button class="btn secondary" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}${pscRowStatus(d)}${pscQuickHand(d)}</div>`}
+      ${triage ? pscTriageActions(d) : `<div class="psc-actions psc-card-actions">${pscCanResolve(d) ? `<button class="btn secondary" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}${pscQuickHand(d)}</div>`}
     </article>`;
 }
 
@@ -15370,17 +15407,34 @@ async function pscOpenResolve(key) {
 }
 
 // Changing a ticket's status from its card: the statuses Jira allows from where it is, read when asked for.
-let pscRowMoves = null;   // { key, moves, loading }
+let pscRowMoves = null;   // { key, moves, resolveTo, loading }
 function pscRowStatus(d) {
-  if (d.state === 'resolved' || d.done) return '';
-  if (pscRowMoves?.key === d.key) {
-    if (pscRowMoves.loading) return '<span class="muted small">Reading Jira…</span>';
-    if (!pscRowMoves.moves.length) return '<span class="muted small">Jira offers no other status from here</span>';
-    return `<select data-psc-move="${esc(d.key)}" aria-label="Move ${esc(d.key)} to another status"><option value="">${esc(d.status)}: move to…</option>
-      ${pscRowMoves.moves.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}</select>`;
+  if (d.state === 'resolved' || d.done) return `<span class="psc-sdd-plain">${esc(d.status)}</span>`;
+  const open = pscRowMoves?.key === d.key;
+  let menu = '';
+  if (open) {
+    const m = pscRowMoves;
+    const items = m.loading ? '<span class="psc-sdd-note">Reading Jira…</span>'
+      : (m.moves.length || m.resolveTo) ? [...m.moves.map((x) => `<button type="button" role="menuitem" data-psc-to="${esc(x)}" data-key="${esc(d.key)}">${esc(x)}</button>`),
+        ...(m.resolveTo ? [`<button type="button" role="menuitem" data-psc-to="${esc(m.resolveTo)}" data-resolve="1" data-key="${esc(d.key)}">${esc(m.resolveTo)}</button>`] : [])].join('')
+      : '<span class="psc-sdd-note">Jira offers no other status from here</span>';
+    menu = `<div class="psc-sdd-menu" role="menu" aria-label="Move ${esc(d.key)} to">${items}</div>`;
   }
-  return `<button class="btn secondary" data-psc-status="${esc(d.key)}">Change status</button>`;
+  return `<div class="psc-sdd"><button type="button" class="psc-sdd-btn" data-psc-status="${esc(d.key)}" aria-haspopup="menu" aria-expanded="${open}" title="Change status">${esc(d.status || 'Status')}<span aria-hidden="true">▾</span></button>${menu}</div>`;
 }
+document.addEventListener('click', (e) => {
+  if (!pscRowMoves || e.target.closest?.('.psc-sdd')) return;
+  pscRowMoves = null;
+  document.querySelectorAll('.psc-sdd-menu').forEach((x) => x.remove());
+  document.querySelectorAll('.psc-sdd-btn[aria-expanded="true"]').forEach((x) => x.setAttribute('aria-expanded', 'false'));
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !pscRowMoves) return;
+  const btn = document.querySelector('.psc-sdd-btn[aria-expanded="true"]');
+  pscRowMoves = null;
+  document.querySelectorAll('.psc-sdd-menu').forEach((x) => x.remove());
+  if (btn) { btn.setAttribute('aria-expanded', 'false'); btn.focus(); }
+});
 
 async function pscResolveClick(t) {
   const cause = document.querySelector('[data-psc-cause]');
@@ -17249,14 +17303,26 @@ async function pscClick(event) {
     return render();
   }
   if (t('[data-psc-load-orgs]')) { pscOrgs = await api('/api/psc/orgs').catch((err) => ({ orgs: [], error: err.message })); return render(); }
+  const to = t('[data-psc-to]');
+  if (to) {
+    const key = to.dataset.key, name = to.dataset.pscTo;
+    pscRowMoves = null; pscMoves = null;
+    if (to.dataset.resolve) { await pscOpenResolve(key); return true; }
+    await api('/api/psc/move', { method: 'POST', body: JSON.stringify({ key, to: name }) }).then(() => toast(`Moving to ${name}`)).catch((err) => toast(err.message));
+    pscFetchedAt = 0;
+    return render();
+  }
+  if (t('.psc-sdd-menu')) return true;
   const st = t('[data-psc-status]');
   if (st) {
     const key = st.dataset.pscStatus;
+    if (pscRowMoves?.key === key) { pscRowMoves = null; return render(); }
     pscRowMoves = { key, moves: [], loading: true }; await render();
     const r = await api(`/api/psc/moves?key=${encodeURIComponent(key)}`).catch(() => ({ moves: [] }));
-    if (pscRowMoves?.key === key) pscRowMoves = { key, moves: r.moves || [] };
+    if (pscRowMoves?.key !== key) return true;
+    pscRowMoves = { key, moves: r.moves || [], resolveTo: r.resolveTo || null };
     await render();
-    document.querySelector(`[data-psc-move="${CSS.escape(key)}"]`)?.focus();
+    document.querySelector('.psc-sdd-menu [data-psc-to]')?.focus();
     return true;
   }
   const chg = t('[data-psc-charge-btn]');
