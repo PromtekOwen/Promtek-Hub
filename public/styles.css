@@ -3745,3 +3745,4 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cust-primary-row { align-items: end; }
 .cust-primary-row .inline-check { padding-bottom: .55rem; }
 .cust-primary-row .inline-check input { width: auto; margin: 0; flex: none; }
+.cust-contract-line { display: block; }

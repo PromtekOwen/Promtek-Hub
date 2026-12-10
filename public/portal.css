@@ -124,6 +124,7 @@ h1, h2, h3, h4 { line-height: 1.2; }
 .pt-form .pt-type { border: 1px solid var(--line); border-radius: 12px; padding: .65rem .8rem; cursor: pointer; gap: .15rem; position: relative; }
 .pt-type input { position: absolute; opacity: 0; pointer-events: none; }
 .pt-type span { color: var(--muted); font-weight: 400; font-size: .9rem; }
+.pt-form .pt-type.condor { border-style: dashed; }
 .pt-type.on { border-color: var(--blue); background: var(--tint); box-shadow: 0 0 0 1px var(--blue); }
 .pt-type:focus-within { outline: 3px solid var(--focus); }
 .pt-checks { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
@@ -144,3 +145,5 @@ h1, h2, h3, h4 { line-height: 1.2; }
   .pt-job-head { flex-direction: column; gap: .4rem; }
   .pt-list li { flex-direction: column; gap: .4rem; }
 }
+.pt-contract h3 { margin: 0 0 .75rem; font-size: 1.1rem; }
+.pt-token-other { color: var(--muted); white-space: nowrap; }

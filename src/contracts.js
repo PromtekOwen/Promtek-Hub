@@ -630,7 +630,9 @@ async function refundCharges(env, contract, count, clock) {
 }
 
 // The token's own name before the hub renamed it, or "Service Token n" by its place among the contract's tokens.
-async function originalName(env, token, contractKey) {
+async function originalName(env, token, chargedTo) {
+  // The token's own contract: it may have been used for time on another of the customer's.
+  const contractKey = (await env.DB.prepare("SELECT contract_key FROM contract_items WHERE issue_key = ? AND kind = 'token'").bind(token).first().catch(() => null))?.contract_key || chargedTo;
   const kept = await env.DB.prepare('SELECT summary FROM token_names WHERE token_key = ?').bind(token).first().catch(() => null);
   if (kept?.summary && !/^token used for/i.test(kept.summary)) return kept.summary;
   const { results } = await env.DB.prepare("SELECT issue_key, summary FROM contract_items WHERE contract_key = ? AND kind = 'token'").bind(contractKey).all();
@@ -723,6 +725,19 @@ async function pickToken(env, contractKey) {
   ).bind(contractKey, TOKEN.available).all().then(({ results }) => results.sort((a, b) => issueNum(a.issue_key) - issueNum(b.issue_key))[0] || null);
 }
 
+// A customer with more than one active contract: a token free on another of theirs is used before
+// any overdraft, from the one ending soonest. The time stays on its own contract's clock.
+async function siblingToken(env, contract) {
+  const today = new Date().toISOString().slice(0, 10);
+  const { results } = await env.DB.prepare(`SELECT * FROM contracts WHERE project_key = ? AND issue_key != ? AND status IN (?, ?) AND (end_date IS NULL OR end_date >= ?)
+    ORDER BY COALESCE(end_date, '9999-12-31'), start_date`).bind(contract.project_key, contract.issue_key, STATUS.inContract, STATUS.renewal, today).all();
+  for (const other of results) {
+    const token = await pickToken(env, other.issue_key);
+    if (token) return { token, from: other };
+  }
+  return null;
+}
+
 async function processCharges(env, b) {
   const { results } = await env.DB.prepare(
     'SELECT * FROM contract_charges WHERE step < 3 AND attempts < ? ORDER BY id LIMIT 20'
@@ -736,9 +751,15 @@ async function processCharges(env, b) {
       const name = `Token used for ${ch.trigger_summary || 'Service time'}`;
       if (!ch.token_key) {
         const token = await pickToken(env, ch.contract_key);
+        const other = token ? null : await siblingToken(env, contract);
         if (token) {
           ch.token_key = token.issue_key;
           await env.DB.prepare('UPDATE contract_charges SET token_key = ? WHERE id = ?').bind(ch.token_key, ch.id).run();
+        } else if (other) {
+          ch.token_key = other.token.issue_key;
+          await env.DB.prepare('UPDATE contract_charges SET token_key = ? WHERE id = ?').bind(ch.token_key, ch.id).run();
+          await event(env, ch.contract_key, `${ch.contract_key} had no tokens left, so ${ch.token_key} from ${other.from.issue_key} is used for ${ch.trigger_key || 'service time'}`);
+          await event(env, other.from.issue_key, `${ch.token_key} used for time on ${ch.contract_key}${ch.trigger_key ? ` (${ch.trigger_key})` : ''}, which had no tokens left`);
         } else {
           const created = await b.call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields: {
             project: { key: contract.project_key }, parent: { key: contract.issue_key }, issuetype: { name: 'Service Token' },
@@ -787,6 +808,9 @@ async function processCharges(env, b) {
   }
   return done;
 }
+
+// The queued tokens used now (the scheduled job does this; also for checking it).
+export const chargeQueued = (env, calls = 40) => processCharges(env, budget(env, calls));
 
 async function writeProblem(env, contractKey, what, message) {
   const dedupe = `write:${contractKey}:${what}`;

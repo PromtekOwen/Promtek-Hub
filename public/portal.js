@@ -84,7 +84,7 @@
           ${t.overdraft ? `<div class="over"><b>${t.overdraft}</b><span>overdraft</span></div>` : ''}
         </div>
         <p class="pt-sub">Each token covers ${t.hoursEach} hours of support time.</p>
-        ${uses.length ? `<details class="pt-fold-inline"><summary>What used them (${uses.length})</summary><ul class="pt-token-uses">${uses.map((u) => `<li><span>${u.date ? `<small>${esc(day(u.date))}</small>` : ''}${esc(u.why)}${u.key || u.title ? `: ${u.key ? `<span class="pt-key">${esc(u.key)}</span> ` : ''}${esc(u.title || '')}` : ''}</span>${u.overdraft ? '<span class="pt-chip overdue">Overdraft</span>' : ''}</li>`).join('')}</ul></details>` : ''}
+        ${uses.length ? `<details class="pt-fold-inline"><summary>What used them (${uses.length})</summary><ul class="pt-token-uses">${uses.map((u) => `<li><span>${u.date ? `<small>${esc(day(u.date))}</small>` : ''}${esc(u.why)}${u.key || u.title ? `: ${u.key ? `<span class="pt-key">${esc(u.key)}</span> ` : ''}${esc(u.title || '')}` : ''}</span>${u.forOther ? `<small class="pt-token-other">for ${esc(u.forOther)}</small>` : ''}${u.overdraft ? '<span class="pt-chip overdue">Overdraft</span>' : ''}</li>`).join('')}</ul></details>` : ''}
       </div>`;
   }
 
@@ -101,12 +101,12 @@
     const openPscs = d.pscs.filter((p) => p.open);
     const closedPscs = d.pscs.filter((p) => !p.open);
     const stat = (n, label) => `<div class="pt-stat"><b>${n}</b><span>${label}</span></div>`;
-    const actions = (s.raisePsc || s.requestQuote) ? `<div class="pt-actions">
-        ${s.raisePsc ? `<button class="pt-btn" data-open="psc"${open === 'psc' ? ' aria-pressed="true"' : ''}>Raise a support request</button>` : ''}
+    const actions = (s.raisePsc || s.raiseCondor || s.requestQuote) ? `<div class="pt-actions">
+        ${s.raisePsc || s.raiseCondor ? `<button class="pt-btn" data-open="psc"${open === 'psc' ? ' aria-pressed="true"' : ''}>Raise a support request</button>` : ''}
         ${s.requestQuote ? `<button class="pt-btn alt" data-open="quote"${open === 'quote' ? ' aria-pressed="true"' : ''}>Ask for a quote</button>` : ''}</div>` : '';
     main.innerHTML = `
       <section class="pt-hello"><h1>${esc(d.customer)}</h1><p>Your work with Promtek, kept up to date. ${d.live === false ? 'Our systems couldn\'t be reached just now, so this is as of our last check' : 'Checked'} ${esc(new Date(d.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}.</p>
-        <div class="pt-stats">${s.jobs || s.invoicing ? stat(active.length, active.length === 1 ? 'job in progress' : 'jobs in progress') : ''}${s.pscs ? stat(openPscs.length, openPscs.length === 1 ? 'open support request' : 'open support requests') : ''}${s.quotes ? stat(d.quotes.length, d.quotes.length === 1 ? 'quote in hand' : 'quotes in hand') : ''}${s.contract && d.contract ? `<div class="pt-stat"><b>${esc(d.contract.tier || 'Active')}</b><span>service contract</span></div>` : ''}</div>
+        <div class="pt-stats">${s.jobs || s.invoicing ? stat(active.length, active.length === 1 ? 'job in progress' : 'jobs in progress') : ''}${s.pscs ? stat(openPscs.length, openPscs.length === 1 ? 'open support request' : 'open support requests') : ''}${s.quotes ? stat(d.quotes.length, d.quotes.length === 1 ? 'quote in hand' : 'quotes in hand') : ''}${s.contract && d.contracts.length ? `<div class="pt-stat"><b>${d.contracts.length === 1 ? esc(d.contracts[0].tier || 'Active') : d.contracts.length}</b><span>${d.contracts.length === 1 ? 'service contract' : 'service contracts'}</span></div>` : ''}</div>
         ${actions}</section>
       ${sent ? `<section class="pt-card pt-sent" role="status"><h3>${esc(sent.title)}</h3><p>${esc(sent.text)}</p><button class="pt-link" data-done>OK</button></section>` : ''}
       ${open === 'psc' ? pscForm() : open === 'quote' ? quoteForm() : ''}
@@ -116,9 +116,10 @@
           ${closedPscs.length ? `<details class="pt-fold-inline"><summary>Resolved in the last two months (${closedPscs.length})</summary><ul class="pt-list">${closedPscs.map(pscHtml).join('')}</ul></details>` : ''}`) : ''}
       ${s.quotes ? fold('quotes', 'Quotes', d.quotes.length, d.quotes.length ? `<ul class="pt-list">${d.quotes.map((q) => `<li><div><span class="pt-key">${esc(q.key)}</span> ${esc(q.title)}<small>Asked for ${esc(day(q.asked))}</small></div><span class="pt-chip open">${esc(q.status)}</span></li>`).join('')}</ul>` : '<p class="pt-empty">No quotes in hand.</p>') : ''}
       ${s.documents && d.documents.length ? section('Other documents', `<div class="pt-card">${docsHtml(d.documents)}</div>`, { sub: 'Documents from earlier jobs.' }) : ''}
-      ${s.contract && d.contract ? section('Service contract', `<div class="pt-card pt-contract">${tokensHtml(d.contract.tokens)}<dl>
-          <div><dt>Level</dt><dd>${esc(d.contract.tier || 'Active')}</dd></div>${d.contract.start ? `<div><dt>Started</dt><dd>${esc(day(d.contract.start))}</dd></div>` : ''}
-          ${d.contract.renewal ? `<div><dt>Renewal</dt><dd>${esc(day(d.contract.renewal))}${d.contract.renewalDue ? ' <span class="pt-chip ready">Due for renewal</span>' : ''}</dd></div>` : ''}${d.contract.end ? `<div><dt>Ends</dt><dd>${esc(day(d.contract.end))}</dd></div>` : ''}</dl></div>`) : ''}
+      ${s.contract && d.contracts.length ? section(d.contracts.length === 1 ? 'Service contract' : 'Service contracts', d.contracts.map((c) => `<div class="pt-card pt-contract">
+          ${d.contracts.length > 1 && c.title ? `<h3>${esc(c.title)}</h3>` : ''}${tokensHtml(c.tokens)}<dl>
+          <div><dt>Level</dt><dd>${esc(c.tier || 'Active')}</dd></div>${c.start ? `<div><dt>Started</dt><dd>${esc(day(c.start))}</dd></div>` : ''}
+          ${c.renewal ? `<div><dt>Renewal</dt><dd>${esc(day(c.renewal))}${c.renewalDue ? ' <span class="pt-chip ready">Due for renewal</span>' : ''}</dd></div>` : ''}${c.end ? `<div><dt>Ends</dt><dd>${esc(day(c.end))}</dd></div>` : ''}</dl></div>`).join('')) : ''}
       <footer class="pt-foot"><p>This page is for ${esc(d.customer)} only. Please keep the link within your company.</p></footer>`;
     widths();
   }
@@ -137,7 +138,7 @@
   function pscForm() {
     const choices = data.pscChoices;
     return `<form class="pt-card pt-form" data-form="psc"><h2>Raise a support request</h2>
-      <fieldset><legend>What kind of request is it?</legend><div class="pt-types">${choices.map((c) => `<label class="pt-type${pscType === c.type ? ' on' : ''}"><input type="radio" name="type" value="${esc(c.type)}"${pscType === c.type ? ' checked' : ''} required><b>${esc(c.label)}</b><span>${esc(c.about)}</span></label>`).join('')}</div></fieldset>
+      <fieldset><legend>What kind of request is it?</legend><div class="pt-types">${choices.map((c) => `<label class="pt-type${c.condor ? ' condor' : ''}${pscType === c.type ? ' on' : ''}"><input type="radio" name="type" value="${esc(c.type)}"${pscType === c.type ? ' checked' : ''} required><b>${esc(c.label)}</b><span>${esc(c.about)}</span></label>`).join('')}</div></fieldset>
       <label>Summary<input name="summary" required maxlength="250" placeholder="A few words, such as: Line 2 checkweigher rejecting good packs"></label>
       <label>Details<textarea name="description" rows="5" maxlength="20000" placeholder="What's happening, where, since when, and anything you've tried"></textarea></label>
       <label>Pictures, up to 5<input name="files" type="file" accept="image/*" multiple></label>
@@ -179,7 +180,7 @@
       if (!res.ok) throw new Error(out.error || 'That couldn\'t be sent. Try again shortly.');
       remember(contact);
       sent = kind === 'psc'
-        ? { title: `Thanks, we've got it${out.key ? `: ${out.key}` : ''}`, text: `Our support team will pick it up and reply to ${contact.email}.${out.pictureProblem ? ` ${out.pictureProblem}` : ''}` }
+        ? { title: `Thanks, we've got it${out.key ? `: ${out.key}` : ''}`, text: `${out.condor ? 'Our Condor team' : 'Our support team'} will pick it up and reply to ${contact.email}.${out.pictureProblem ? ` ${out.pictureProblem}` : ''}` }
         : { title: `Thanks, we've got your request${out.key ? `: ${out.key}` : ''}`, text: `Our sales team will be in touch at ${contact.email}.` };
       open = null; pscType = null;
       busy = false;

@@ -4901,7 +4901,7 @@ async function customerHtml() {
       <div class="cust-card-top"><span class="cust-badge big">${CUST_SHIELD(Boolean(active))}</span>
         <div class="cust-name"><h2 style="margin:0">${esc(d.name)}</h2><span class="muted">${esc(d.key)}${d.region === 'sa' ? ' · South Africa' : ''} · last update ${esc(custWhen(d.lastUpdate))}</span></div></div>
       <dl class="psc-facts cust-facts">
-        <div><dt>Service contract</dt><dd>${active ? `${custJira(active.key)} ${esc(active.status)}${active.tier ? `, ${esc(active.tier)}` : ''}${active.end ? `, until ${esc(fullDate(active.end))}` : ''}` : 'None active'}</dd></div>
+        <div><dt>Service contract${d.contracts.filter((c) => c.active).length > 1 ? 's' : ''}</dt><dd>${active ? d.contracts.filter((c) => c.active).map((c) => `<span class="cust-contract-line">${custJira(c.key)} ${esc(c.status)}${c.tier ? `, ${esc(c.tier)}` : ''}${c.end ? `, until ${esc(fullDate(c.end))}` : ''}</span>`).join('') : 'None active'}</dd></div>
         <div><dt>Primary contact${(d.primaries || []).length > 1 ? 's' : ''}</dt><dd>${(d.primaries || []).length
           ? `<span class="cust-primaries">${d.primaries.map((c) => `<span class="cust-primary">${c.primaryFor ? `<small class="cust-primary-for">${esc(c.primaryFor)}</small>` : ''}${custContactHtml(c)}</span>`).join('')}</span>`
           : custContactHtml(d.contact)}</dd></div>
@@ -4979,7 +4979,7 @@ function customerOverviewHtml(d) {
 }
 
 // The customer's portal: a private page reached by a secret link, with no sign-in.
-const CUST_PORTAL_EVENT = { view: 'Looked', download: 'Downloaded', psc: 'Raised a PSC', quote: 'Asked for a quote' };
+const CUST_PORTAL_EVENT = { view: 'Looked', download: 'Downloaded', psc: 'Raised a PSC', condor: 'Raised a Condor item', quote: 'Asked for a quote' };
 function custPortalHtml(d) {
   const p = custPortal;
   if (!p || p.error) return custSec('portal', 'Customer portal', `<p class="bad" style="margin:0">${esc(p?.error || 'Not read yet.')}</p>`);

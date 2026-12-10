@@ -32,6 +32,7 @@ export const SECTIONS = {
   quotes: 'Quotes',
   contract: 'Service contract',
   raisePsc: 'Raising a PSC',
+  raiseCondor: 'Raising Condor bugs and questions',
   requestQuote: 'Asking for a quote',
 };
 const DEFAULT_SECTIONS = Object.fromEntries(Object.keys(SECTIONS).map((k) => [k, true]));
@@ -46,6 +47,13 @@ export const PSC_CHOICES = [
   { type: 'Change', label: 'A change', about: 'A change to how the system works or what it does.' },
   { type: 'PSC', label: 'Something else', about: 'Anything else for our support team.' },
 ];
+// Condor: straight to Condor Dev's project, as the PSC tile's Condor button would send it.
+export const CONDOR_CHOICES = [
+  { type: 'condor-bug', mes: 'Bug', label: 'Condor: something\'s wrong', about: 'A fault in Condor, such as a screen, report or figure that isn\'t right.' },
+  { type: 'condor-query', mes: 'Service Request', label: 'Condor: a question', about: 'A question about Condor, how to do something in it, or something you\'d like it to do.' },
+];
+const MES_PROJECT = 'MES';
+const MES_LABEL = { bug: 'Condor bug', 'service request': 'Condor question' };
 export const QUOTE_AREAS = [
   { id: 'software', label: 'Software' },
   { id: 'hardware', label: 'Hardware' },
@@ -179,7 +187,7 @@ export const forget = (env, k) => env.DB.prepare('DELETE FROM sync_state WHERE k
 
 // What the hub already holds.
 async function fromHub(env, k, show) {
-  const raw = { orders: [], items: [], pscs: [], quotes: [], contract: null, live: false };
+  const raw = { orders: [], items: [], pscs: [], condor: [], quotes: [], contracts: [], live: false };
   if (show.jobs || show.invoicing) {
     raw.orders = (await env.DB.prepare(`SELECT issue_id, issue_key, summary, status, status_cat, created, done_at, updated FROM wip_orders
       WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL AND (status_cat IS NOT 'done' OR done_at >= ?)
@@ -193,10 +201,15 @@ async function fromHub(env, k, show) {
     raw.pscs = (await env.DB.prepare(`SELECT issue_key, summary, issuetype, status, done, created_at, updated_at, resolved_at FROM psc_items
       WHERE project_key = ? AND issuetype IN (${marks(types.length)}) AND (done = 0 OR resolved_at >= ?) ORDER BY done, updated_at DESC LIMIT 100`).bind(k, ...types, daysAgo(60)).all()).results;
   }
+  // Condor items they raised here: kept in MES, so read by key.
+  if (show.pscs) {
+    const { results } = await env.DB.prepare("SELECT item_key, at, detail FROM customer_portal_events WHERE project_key = ? AND kind = 'condor' AND item_key IS NOT NULL ORDER BY at DESC LIMIT 50").bind(k).all();
+    raw.condor = results.map((e) => ({ issue_key: e.item_key, summary: String(e.detail || '').replace(/^[^:]*:\s*/, ''), issuetype: /^Bug/.test(e.detail || '') ? 'Bug' : 'Service Request', status: 'Sent to Condor Dev', done: 0, created_at: e.at, updated_at: e.at, resolved_at: null }));
+  }
   if (show.quotes) raw.quotes = (await env.DB.prepare('SELECT issue_key, summary, status, created_at, updated_at FROM jira_quotes WHERE project_key = ? AND done = 0 ORDER BY created_at DESC LIMIT 50').bind(k).all()).results;
   if (show.contract) {
-    const { results } = await env.DB.prepare('SELECT issue_key, status, tier, start_date, renewal_date, end_date, f_available, f_used, f_overdraft FROM contracts WHERE project_key = ? ORDER BY start_date DESC').bind(k).all();
-    raw.contract = results.find((x) => ['in contract', 'requires renewal'].includes(lower(x.status))) || null;
+    const { results } = await env.DB.prepare('SELECT issue_key, summary, status, tier, start_date, renewal_date, end_date, f_available, f_used, f_overdraft FROM contracts WHERE project_key = ? ORDER BY start_date DESC').bind(k).all();
+    raw.contracts = results.filter((x) => ACTIVE_CONTRACT.includes(lower(x.status)));
   }
   return raw;
 }
@@ -253,6 +266,13 @@ async function fromJira(env, k, show, raw) {
       return { issue_key: i.key, summary: f.summary || '', issuetype: f.issuetype?.name || '', status: f.status?.name || '', done: done ? 1 : 0, created_at: f.created, updated_at: f.updated, resolved_at: done ? (f.resolutiondate || f.updated) : null }; })
       .filter((p) => !p.done || (p.resolved_at && p.resolved_at >= daysAgo(60)));
   }
+  if (show.pscs && raw.condor.length) {
+    const held = raw.condor.map((x) => x.issue_key).slice(0, 90);
+    const now = await q(`key in (${keyList(held)})`, ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'], 90);
+    raw.condor = now.map((i) => { const f = i.fields || {}; const done = f.status?.statusCategory?.key === 'done';
+      return { issue_key: i.key, summary: f.summary || '', issuetype: f.issuetype?.name || '', status: f.status?.name || '', done: done ? 1 : 0, created_at: f.created, updated_at: f.updated, resolved_at: done ? (f.resolutiondate || f.updated) : null }; })
+      .filter((p) => !p.done || (p.resolved_at && p.resolved_at >= daysAgo(60)));
+  }
   if (show.quotes) {
     const held = raw.quotes.map((x) => x.issue_key).slice(0, 90);
     const jql = `project = "${k}" AND issuetype = Quote AND (statusCategory != Done${held.length ? ` OR key in (${keyList(held)})` : ''}) ORDER BY created DESC`;
@@ -263,25 +283,24 @@ async function fromJira(env, k, show, raw) {
     raw.quotes = now.filter((i) => i.fields?.status?.statusCategory?.key !== 'done')
       .map((i) => ({ issue_key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || '', created_at: i.fields?.created, updated_at: i.fields?.updated }));
   }
-  if (show.contract && raw.contract) {
+  if (show.contract && raw.contracts.length) {
     const { FIELDS } = await import('./contracts.js');
-    const [c] = await q(`key = "${raw.contract.issue_key}"`, ['status', FIELDS.available, FIELDS.used, FIELDS.overdraft], 1);
-    if (!c) raw.contract = null;
-    else {
-      const f = c.fields || {};
-      const n = (v) => (v == null || v === '' ? null : Number(v));
-      raw.contract = { ...raw.contract, status: f.status?.name || raw.contract.status, f_available: n(f[FIELDS.available]) ?? raw.contract.f_available, f_used: n(f[FIELDS.used]) ?? raw.contract.f_used, f_overdraft: n(f[FIELDS.overdraft]) ?? raw.contract.f_overdraft };
-      if (!['in contract', 'requires renewal'].includes(lower(raw.contract.status))) raw.contract = null;
-    }
+    const now = new Map((await q(`key in (${keyList(raw.contracts.map((c) => c.issue_key))})`, ['summary', 'status', FIELDS.available, FIELDS.used, FIELDS.overdraft], 50)).map((i) => [i.key, i]));
+    const n = (v) => (v == null || v === '' ? null : Number(v));
+    raw.contracts = raw.contracts.filter((c) => now.has(c.issue_key)).map((c) => {
+      const f = now.get(c.issue_key).fields || {};
+      return { ...c, summary: f.summary ?? c.summary, status: f.status?.name || c.status, f_available: n(f[FIELDS.available]) ?? c.f_available, f_used: n(f[FIELDS.used]) ?? c.f_used, f_overdraft: n(f[FIELDS.overdraft]) ?? c.f_overdraft };
+    }).filter((c) => ACTIVE_CONTRACT.includes(lower(c.status)));
   }
 }
 
+const ACTIVE_CONTRACT = ['in contract', 'requires renewal'];
 const TOKEN_REASON = { clock: 'Support time', end: 'Support time at the end of the contract' };
 
 async function shape(env, k, show, raw) {
   const cust = await customerName(env, k);
-  const out = { customer: cust?.name || k, sections: show, at: nowIso(), live: raw.live, jobs: [], documents: [], pscs: [], quotes: [], contract: null,
-    pscChoices: show.raisePsc ? PSC_CHOICES.map(({ type, label, about }) => ({ type, label, about })) : [], quoteAreas: show.requestQuote ? QUOTE_AREAS : [] };
+  const out = { customer: cust?.name || k, sections: show, at: nowIso(), live: raw.live, jobs: [], documents: [], pscs: [], quotes: [], contracts: [],
+    pscChoices: [...(show.raisePsc ? PSC_CHOICES : []), ...(show.raiseCondor ? CONDOR_CHOICES : [])].map(({ type, label, about, mes }) => ({ type, label, about, condor: Boolean(mes) })), quoteAreas: show.requestQuote ? QUOTE_AREAS : [] };
 
   // Documents for the customer, by the order they're on.
   let docs = [];
@@ -308,27 +327,36 @@ async function shape(env, k, show, raw) {
   }
   for (const d of [...out.documents, ...out.jobs.flatMap((j) => j.documents)]) delete d.orderKey;
 
-  out.pscs = raw.pscs.filter(visible).map((p) => ({
-    key: p.issue_key, title: clean(p.summary), type: (PSC_CHOICES.find((c) => c.type === p.issuetype)?.label) || p.issuetype, status: p.status, open: !p.done,
-    raised: p.created_at, updated: p.updated_at, resolved: p.resolved_at || null,
-  }));
+  out.pscs = [...raw.pscs.filter(visible).map((p) => ({ ...p, label: (PSC_CHOICES.find((c) => c.type === p.issuetype)?.label) || p.issuetype })),
+    ...(raw.condor || []).filter(visible).map((p) => ({ ...p, label: MES_LABEL[lower(p.issuetype)] || 'Condor' }))]
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))
+    .map((p) => ({ key: p.issue_key, title: clean(p.summary), type: p.label, status: p.status, open: !p.done, raised: p.created_at, updated: p.updated_at, resolved: p.resolved_at || null }));
   out.quotes = raw.quotes.map((x) => ({ key: x.issue_key, title: clean(x.summary), status: x.status, asked: x.created_at, updated: x.updated_at }));
 
-  const c = raw.contract;
-  if (show.contract && c) {
-    // Tokens: how many there are, and what used each one.
-    const { results: items } = await env.DB.prepare("SELECT issue_key, summary, status, done FROM contract_items WHERE contract_key = ? AND kind = 'token'").bind(c.issue_key).all().catch(() => ({ results: [] }));
-    const { results: charges } = await env.DB.prepare('SELECT seq, reason, trigger_key, trigger_summary, token_key, overdraft, created_at, done_at FROM contract_charges WHERE contract_key = ? ORDER BY seq DESC LIMIT 100').bind(c.issue_key).all().catch(() => ({ results: [] }));
-    const charged = new Set(charges.map((x) => x.token_key).filter(Boolean));
-    const used = charges.map((x) => ({ date: String(x.done_at || x.created_at || '').slice(0, 10), why: TOKEN_REASON[x.reason] || 'Support time', key: x.trigger_key || null, title: clean(x.trigger_summary), overdraft: Boolean(x.overdraft) }));
-    // Tokens set aside for a job, or used outside the support clock.
-    for (const t of items.filter((x) => !charged.has(x.issue_key) && (/allocated/i.test(x.status) || (x.done && !/expired/i.test(x.status))))) {
-      used.push({ date: null, why: /allocated/i.test(t.status) ? 'Set aside for a job' : 'Used', key: null, title: clean(String(t.summary || '').replace(/\[OVERDRAFT\]/i, '')).replace(/^token\s*\d*$/i, ''), overdraft: /\[OVERDRAFT\]/i.test(t.summary || '') });
+  // Every active contract, each with its own tokens and what used them. A token used for time on another
+  // of their contracts (one with none left) is listed under the contract it came from.
+  if (show.contract && raw.contracts.length) {
+    const keys = raw.contracts.map((c) => c.issue_key);
+    const { results: items } = await env.DB.prepare(`SELECT issue_key, contract_key, summary, status, done FROM contract_items WHERE kind = 'token' AND contract_key IN (${marks(keys.length)})`).bind(...keys).all().catch(() => ({ results: [] }));
+    const tokenKeys = items.map((t) => t.issue_key);
+    const charges = [];
+    for (const part of chunk(tokenKeys, 90)) {
+      charges.push(...(await env.DB.prepare(`SELECT contract_key, seq, reason, trigger_key, trigger_summary, token_key, overdraft, created_at, done_at FROM contract_charges WHERE token_key IN (${marks(part.length)})`).bind(...part).all().catch(() => ({ results: [] }))).results);
     }
-    const total = items.length || null;
-    const usedN = c.f_used ?? (items.length ? items.filter((x) => x.done || /allocated/i.test(x.status)).length : null);
-    out.contract = { tier: c.tier || null, start: c.start_date, renewal: c.renewal_date, end: c.end_date, renewalDue: lower(c.status) === 'requires renewal',
-      tokens: total || c.f_available != null || usedN != null ? { available: c.f_available ?? null, used: usedN, overdraft: c.f_overdraft || 0, total, hoursEach: 4, uses: used } : null };
+    const owner = new Map(items.map((t) => [t.issue_key, t.contract_key]));
+    out.contracts = raw.contracts.map((c) => {
+      const mine = items.filter((t) => t.contract_key === c.issue_key);
+      const spent = charges.filter((x) => owner.get(x.token_key) === c.issue_key).sort((a, b) => String(b.done_at || b.created_at).localeCompare(String(a.done_at || a.created_at)) || b.seq - a.seq);
+      const charged = new Set(spent.map((x) => x.token_key));
+      const uses = spent.map((x) => ({ date: String(x.done_at || x.created_at || '').slice(0, 10), why: TOKEN_REASON[x.reason] || 'Support time', key: x.trigger_key || null, title: clean(x.trigger_summary),
+        overdraft: Boolean(x.overdraft), forOther: x.contract_key !== c.issue_key ? (raw.contracts.find((o) => o.issue_key === x.contract_key) ? clean(raw.contracts.find((o) => o.issue_key === x.contract_key).summary) || 'another contract' : 'another contract') : null }));
+      for (const t of mine.filter((x) => !charged.has(x.issue_key) && (/allocated/i.test(x.status) || (x.done && !/expired/i.test(x.status))))) {
+        uses.push({ date: null, why: /allocated/i.test(t.status) ? 'Set aside for a job' : 'Used', key: null, title: clean(String(t.summary || '').replace(/\[OVERDRAFT\]/i, '')).replace(/^token\s*\d*$/i, ''), overdraft: /\[OVERDRAFT\]/i.test(t.summary || ''), forOther: null });
+      }
+      const usedN = c.f_used ?? (mine.length ? mine.filter((x) => x.done || /allocated/i.test(x.status)).length : null);
+      return { key: c.issue_key, title: clean(c.summary), tier: c.tier || null, start: c.start_date, renewal: c.renewal_date, end: c.end_date, renewalDue: lower(c.status) === 'requires renewal',
+        tokens: mine.length || c.f_available != null || usedN != null ? { available: c.f_available ?? null, used: usedN, overdraft: c.f_overdraft || 0, total: mine.length || null, hoursEach: 4, uses } : null };
+    });
   }
   return out;
 }
@@ -396,17 +424,18 @@ const contactLines = (c) => `Raised through the Promtek customer portal by ${c.n
 
 // A few at a time, so a link in the wrong hands can't flood Jira.
 async function notTooMany(env, portal) {
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_portal_events WHERE project_key = ? AND kind IN ('psc', 'quote') AND at >= ?").bind(portal.project_key, new Date(Date.now() - 3600_000).toISOString()).first();
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM customer_portal_events WHERE project_key = ? AND kind IN ('psc', 'quote', 'condor') AND at >= ?").bind(portal.project_key, new Date(Date.now() - 3600_000).toISOString()).first();
   if ((r?.n || 0) >= 10) throw refuse('A lot has been sent from this page in the last hour. Try again later, or contact us directly.', 429);
 }
 
 export async function raisePsc(env, portal, request, form) {
-  if (!sectionsOf(portal).raisePsc) throw refuse('Raising a PSC isn\'t open here.', 403);
+  const show = sectionsOf(portal);
   const get = (k) => form.get(k) ?? '';
+  const choice = [...(show.raisePsc ? PSC_CHOICES : []), ...(show.raiseCondor ? CONDOR_CHOICES : [])].find((c) => c.type === String(get('type')));
+  if (!show.raisePsc && !show.raiseCondor) throw refuse('Raising a request isn\'t open here.', 403);
   if (String(get('website'))) return { ok: true, key: null };
   await notTooMany(env, portal);
   const contact = contactFrom(get);
-  const choice = PSC_CHOICES.find((c) => c.type === String(get('type')));
   if (!choice) throw refuse('Choose what kind of request it is.');
   const summary = one(get('summary'), 250);
   const description = clip(get('description'), 20000);
@@ -419,6 +448,7 @@ export async function raisePsc(env, portal, request, form) {
   }
   const P = await import('./psc-create.js');
   const k = portal.project_key;
+  if (choice.mes) return raiseCondor(env, portal, request, { choice, summary, description, contact, files, P });
   const info = await jira(env, `/rest/api/3/project/${encodeURIComponent(k)}`);
   const type = (info?.issueTypes || []).find((t) => !t.subtask && lower(t.name) === lower(choice.type))
     || (info?.issueTypes || []).find((t) => !t.subtask && lower(t.name) === 'psc');
@@ -445,6 +475,32 @@ export async function raisePsc(env, portal, request, form) {
       link: `#/psc?key=${key}`, ref: { key, customer: k } });
   } catch (err) { console.warn('Portal PSC notice:', err.message); }
   return { ok: true, key, pictureProblem: failed.length ? 'Some pictures didn\'t go through. Reply to our email with them if they matter.' : null };
+}
+
+// A Condor bug or question, made straight in Condor Dev's project with who it's from written on it.
+async function raiseCondor(env, portal, request, { choice, summary, description, contact, files, P }) {
+  const k = portal.project_key;
+  const cust = await customerName(env, k);
+  const text = `${description || summary}\n\nCustomer: ${cust?.name || k} (${k})\n${contactLines(contact)}`;
+  const post = (fields) => jira(env, '/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
+  let made;
+  try { made = await post({ project: { key: MES_PROJECT }, issuetype: { name: choice.mes }, summary, description: P.adf(text) }); } catch (err) {
+    // Condor Dev without that type: a Bug, saying what was asked for.
+    if (err.status !== 400 || choice.mes === 'Bug') throw refuse('It couldn\'t be sent just now. Try again, or contact us directly.', 502);
+    made = await post({ project: { key: MES_PROJECT }, issuetype: { name: 'Bug' }, summary, description: P.adf(`${choice.label}\n\n${text}`) });
+  }
+  const key = made?.key;
+  if (!key) throw refuse('It couldn\'t be sent just now. Try again, or contact us directly.', 502);
+  const failed = files.length ? await P.attach(env, key, files) : [];
+  await note(env, portal, 'condor', request, { ...contact, key, detail: `${choice.mes}: ${summary}` });
+  await forget(env, k);
+  try {
+    const N = await import('./notify.js');
+    await N.fanOut(env, { tile: 'condor', kind: 'condor-portal', dedupe: `condor-portal:${key}`, subject: `${cust?.name || k} raised ${key} through their portal: ${summary}`,
+      body: `${contact.name} (${contact.email}${contact.phone ? `, ${contact.phone}` : ''}) raised a Condor ${choice.mes === 'Bug' ? 'bug' : 'question'} through the customer portal.\n\n${summary}${description ? `\n\n${description}` : ''}`,
+      link: '#/condor', ref: { key, customer: k } });
+  } catch (err) { console.warn('Portal Condor notice:', err.message); }
+  return { ok: true, key, condor: true, pictureProblem: failed.length ? 'Some pictures didn\'t go through. Reply to our email with them if they matter.' : null };
 }
 
 export async function requestQuote(env, portal, request, body) {

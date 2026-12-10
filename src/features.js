@@ -138,6 +138,8 @@ export const FEATURES = [
   f('customers', 'primaries', 'Several primary contacts for a customer, each with what they\'re the contact for, such as Invoicing or Site visits', '2026-11-28'),
   f('customers', 'portal', 'Customer portals: a private page for each customer, by a secret link, with their jobs, invoicing milestones as percentages, documents for the customer, PSCs, quotes and contract', '2026-11-28'),
   f('customers', 'portalrequests', 'Customers can raise a PSC or ask for a quote from their portal, with their contact details on the item', '2026-11-28'),
+  f('customers', 'portalcondor', 'Customers can raise Condor bugs and questions from their portal, straight into Condor Dev', '2026-11-28'),
+  f('customers', 'portalcontracts', 'Every active service contract on the portal, each with its tokens and what used them', '2026-11-28'),
   f('customers', 'portalcontrol', 'Choose what each portal shows, see who has looked and what was sent, and replace or switch off the link', '2026-11-28'),
 
   // Customer Feedback
@@ -231,6 +233,7 @@ export const FEATURES = [
   f('stock', 'lists', 'Supplier, manufacturer and category lists that narrow as you type, with new ones added to them', '2026-11-28'),
   f('stock', 'labelnudge', 'Line labels up on the printer: move the print and change its size, checked with a framed test label', '2026-11-28'),
   f('stock', 'labelsize', 'The label size is set in Stock settings, 44 × 97 mm to start with for the WAGO printer\'s labels, with a test label button', '2026-11-28'),
+  f('contracts', 'borrowtokens', 'A customer with more than one active contract uses a token free on another of theirs before any overdraft token is made', '2026-11-28'),
   f('contracts', 'fromquoter', 'Accepted contract quotes set up in Jira with every invoice, visit and token, the Order Acknowledgement attached', '2026-11-28'),
 
   // Capacity

@@ -62,6 +62,7 @@ export const EVENTS = {
     { id: 'overtime', label: 'Over contracted hours', about: 'Someone in your team logs more than their contracted hours in a week', app: true, email: true },
   ],
   condor: [
+    { id: 'condor-portal', label: 'Raised by a customer', about: 'A customer raises a Condor bug or question on their portal page', app: true, email: true },
     { id: 'dev-day', label: 'Day ready to log', about: 'Bitbucket shows a day of work waiting to be logged', app: true, email: true },
   ],
   contracts: [
