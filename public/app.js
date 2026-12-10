@@ -4874,13 +4874,20 @@ async function customersHtml() {
   // Nothing changed in their Jira project for over two months: outlined in red.
   const quietSince = (() => { const d = new Date(); d.setMonth(d.getMonth() - 2); return d.toISOString(); })();
   const quiet = (c) => Boolean(c.lastUpdate) && c.lastUpdate < quietSince;
-  const card = (c) => `<article class="card cust-card${quiet(c) ? ' quiet' : ''}" data-cust-open="${esc(c.key)}" tabindex="0" role="button" aria-label="${esc(c.name)}${quiet(c) ? ', no updates for over two months' : ''}">
+  // Whole months since their last update.
+  const quietMonths = (iso) => {
+    const a = new Date(iso); const b = new Date();
+    let m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+    if (b.getDate() < a.getDate()) m--;
+    return Math.max(2, m);
+  };
+  const card = (c) => `<article class="card cust-card${quiet(c) ? ' quiet' : ''}" data-cust-open="${esc(c.key)}" tabindex="0" role="button" aria-label="${esc(c.name)}${quiet(c) ? `, no updates for ${quietMonths(c.lastUpdate)} months` : ''}">
       <div class="cust-card-top">
         <span class="cust-badge" title="${c.contract ? `Service contract: ${esc(c.contract.status)}${c.contract.tier ? `, ${esc(c.contract.tier)}` : ''}` : 'No active service contract'}">${CUST_SHIELD(Boolean(c.contract))}</span>
         <div class="cust-name"><strong>${esc(c.name)}</strong><span class="muted">${esc(c.key)}${c.region === 'sa' ? ' · South Africa' : ''}</span></div>
       </div>
       <div class="cust-counts">${pill(c.quotes, c.quotes === 1 ? 'quote' : 'quotes')}${pill(c.pscs, c.pscs === 1 ? 'PSC' : 'PSCs')}${pill(c.jobs, c.jobs === 1 ? 'job' : 'jobs')}</div>
-      <p class="cust-when ${quiet(c) ? 'bad' : 'muted'}">Last update ${esc(custWhen(c.lastUpdate))}${quiet(c) ? ', over two months ago' : ''}</p>
+      <p class="cust-when ${quiet(c) ? 'bad' : 'muted'}">Last update ${esc(custWhen(c.lastUpdate))}${quiet(c) ? `, ${quietMonths(c.lastUpdate)} months ago` : ''}</p>
       <div class="cust-card-contact">${c.contact?.primaryFor ? `<small class="cust-primary-for">${esc(c.contact.primaryFor)}</small>` : ''}${custContactHtml(c.contact, { compact: true })}${c.primaries > 1 ? `<small class="muted">and ${c.primaries - 1} more primary contact${c.primaries === 2 ? '' : 's'}</small>` : ''}</div>
     </article>`;
   const shows = custData.bothCountries === false ? [['all', 'All'], ['psc', 'Open PSCs']] : [['all', 'All'], ['uk', 'UK'], ['sa', 'Africa'], ['psc', 'Open PSCs']];
