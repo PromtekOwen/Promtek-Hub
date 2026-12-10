@@ -875,9 +875,10 @@ const pages = {
     async render() {
       if (!me.user.isAdmin && me.user.can?.developer) return developerAdminHtml();
       if (!me.user.isAdmin) return `<div class="card"><p>Only admins can see this page.</p></div>`;
-      const [data, peopleData, elo, reads, usage, backdate, accessInfo] = await Promise.all([api('/api/admin/overview'), api('/api/admin/people'), api('/api/admin/elo'),
+      const [data, peopleData, elo, reads, usage, backdate, accessInfo, queue] = await Promise.all([api('/api/admin/overview'), api('/api/admin/people'), api('/api/admin/elo'),
         me.user.groups?.includes('developer') ? api('/api/admin/reads').catch(() => null) : null,
-        api(`/api/admin/usage?days=${usageDays}`).catch(() => null), api('/api/admin/xp-backdate').catch(() => null), api('/api/admin/access').catch(() => null)]);
+        api(`/api/admin/usage?days=${usageDays}`).catch(() => null), api('/api/admin/xp-backdate').catch(() => null), api('/api/admin/access').catch(() => null),
+        api('/api/admin/jira-queue').catch((err) => ({ error: err.message }))]);
       peopleCache = peopleData;
       if (personEdit) return personEditHtml();
       const s = data.state;
@@ -885,6 +886,7 @@ const pages = {
       const when = (v) => (v ? new Date(v).toLocaleString('en-GB') : 'Not yet');
       return `
         ${s.last_error ? `<div class="card notice error" style="margin-bottom:1rem"><p><strong>Last sync problem</strong></p><p>${esc(s.last_error)}</p></div>` : ''}
+        ${jiraQueueHtml(queue)}
         <div class="card">
           <dl class="state">
             <dt>Ledger started</dt><dd>${esc(s.ledger_start || 'Not started')}</dd>
@@ -10954,9 +10956,47 @@ function xpStartHtml(b) {
     </div>`;
 }
 
+// Every change waiting to go into Jira, from every tile: what, how long, how many tries and Jira's answer.
+function jiraQueueHtml(q) {
+  if (!q) return '';
+  if (q.error) return `<div class="card"><h2 style="margin-top:0">Changes waiting for Jira</h2><p class="bad">${esc(q.error)}</p></div>`;
+  const c = q.counts;
+  const chip = { stopped: 'bad', error: 'warn', delayed: 'warn', waiting: 'info' };
+  const since = (iso) => (iso ? agoText(iso) : '');
+  const link = (k) => (k && /^[A-Z][A-Z0-9_]*-\d+$/.test(k) ? `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : esc(k || ''));
+  return `<div class="card jq">
+      <h2 style="margin-top:0">Changes waiting for Jira</h2>
+      <p class="help">Everything the hub is waiting to change in Jira, from every tile. Each is tried again by itself; one that has stopped needs Jira putting right (a workflow step, a permission, a required field) and then trying again, or dropping if it's no longer wanted.</p>
+      <p class="jq-counts">${c.total ? `<strong>${c.total}</strong> waiting${c.stopped ? ` · <span class="psc-chip bad">${c.stopped} stopped</span>` : ''}${c.error ? ` · <span class="psc-chip warn">${c.error} refused, still trying</span>` : ''}${c.delayed ? ` · <span class="psc-chip warn">${c.delayed} delayed</span>` : ''}${c.waiting ? ` · ${c.waiting} waiting their turn` : ''}` : 'Nothing waiting: everything has gone into Jira.'}
+        <button class="btn secondary small" data-action="jq-refresh">Refresh</button></p>
+      ${q.items.length ? `<div class="table-wrap"><table class="jq-table"><thead><tr><th>Item</th><th>Change</th><th>Tile</th><th>Waiting</th><th>Tries</th><th>Where it's got to</th></tr></thead><tbody>
+        ${q.items.map((x) => `<tr class="${x.state}"><td>${link(x.key)}</td><td>${esc(x.what || '')}${x.who ? `<small class="muted">asked for by ${esc(x.who)}</small>` : ''}</td><td>${esc(x.area)}</td><td>${esc(since(x.since))}</td><td class="num">${x.attempts}</td>
+          <td><span class="psc-chip ${chip[x.state]}">${esc(x.label)}</span>${x.error ? `<small class="jq-error">${esc(x.error)}</small>` : ''}${x.nextAt && x.state !== 'stopped' ? `<small class="muted">Next try ${esc(new Date(x.nextAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }))}</small>` : ''}
+          <span class="jq-acts"><button class="btn secondary small" data-jq="retry" data-kind="${esc(x.kind)}" data-id="${esc(x.id)}" data-key="${esc(x.key || '')}">Try again</button>${x.canDrop ? `<button class="linklike" data-jq="drop" data-kind="${esc(x.kind)}" data-id="${esc(x.id)}" data-key="${esc(x.key || '')}">Drop</button>` : ''}</span></td></tr>`).join('')}
+      </tbody></table></div>` : ''}
+    </div>`;
+}
+let jqData = null;
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest?.('[data-jq], [data-action="jq-refresh"]');
+  if (!b) return;
+  e.preventDefault();
+  try {
+    if (b.dataset.jq) {
+      if (b.dataset.jq === 'drop' && !confirm(`Drop this change to ${b.dataset.key || 'the item'}? The hub stops trying, and it isn't made in Jira.`)) return;
+      b.disabled = true;
+      await api('/api/admin/jira-queue/act', { method: 'POST', body: JSON.stringify({ kind: b.dataset.kind, id: b.dataset.id, key: b.dataset.key, action: b.dataset.jq }) });
+      toast(b.dataset.jq === 'drop' ? 'Dropped' : 'It\'s tried again on the next run');
+    }
+    jqData = await api('/api/admin/jira-queue').catch((err) => ({ error: err.message }));
+    const box = document.querySelector('.card.jq');
+    if (box) box.outerHTML = jiraQueueHtml(jqData);
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
 async function developerAdminHtml() {
-  const [data, bitbucket, reads] = await Promise.all([api('/api/admin/overview'), api('/api/admin/bitbucket').catch(() => ({ configured: false, last: null, week: null })),
-    me.user.groups?.includes('developer') ? api('/api/admin/reads').catch(() => null) : null]);
+  const [data, bitbucket, reads, queue] = await Promise.all([api('/api/admin/overview'), api('/api/admin/bitbucket').catch(() => ({ configured: false, last: null, week: null })),
+    me.user.groups?.includes('developer') ? api('/api/admin/reads').catch(() => null) : null, api('/api/admin/jira-queue').catch((err) => ({ error: err.message }))]);
   const s = data.state;
   const when = (v) => (v ? new Date(v).toLocaleString('en-GB') : 'Not yet');
   return `${s.last_error ? `<div class="card notice error" style="margin-bottom:1rem"><p><strong>Last sync problem</strong></p><p>${esc(s.last_error)}</p></div>` : '<div class="card notice" style="margin-bottom:1rem"><p style="margin:0">No sync problems.</p></div>'}
@@ -10968,6 +11008,7 @@ async function developerAdminHtml() {
         <button class="btn secondary" data-action="xp-rate-check">Check XP rates</button>
         <button class="btn secondary" data-action="xp-rate-backdate">Correct all past XP</button></div>
       <div class="result" id="sync-result" role="status"></div></div>
+    ${jiraQueueHtml(queue)}
     ${bitbucketAdminHtml(bitbucket)}
     ${readsHtml(reads)}`;
 }
@@ -15250,7 +15291,7 @@ function pscCardHtml(d, { triage = false } = {}) {
       <p class="psc-meta">${pscTierBadge(d)}<span>${d.customer ? esc(d.customer) : '<b class="con-late">No customer</b>'}</span>
         <span class="muted">· ${d.assignee ? esc(d.assignee) : '<b>Unassigned</b>'} · ${esc(d.status)} · raised ${agoText(d.created)}</span></p>
       <div class="psc-chips">${pscResponseChip(d)}${pscUpdateChips(d)}${d.uncopied ? `<span class="psc-chip warn" title="It has an Organization but no copy in the customer's project has been found">Not copied to ${esc(d.customer || 'the customer')}'s project</span>` : ''}</div>
-      ${triage ? pscTriageActions(d) : pscCanResolve(d) || pscQuickHand(d) ? `<div class="psc-actions psc-card-actions">${pscCanResolve(d) ? `<button class="btn secondary" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}${pscQuickHand(d)}</div>` : ''}
+      ${triage ? pscTriageActions(d) : `<div class="psc-actions psc-card-actions">${pscCanResolve(d) ? `<button class="btn secondary" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}${pscRowStatus(d)}${pscQuickHand(d)}</div>`}
     </article>`;
 }
 
@@ -15308,9 +15349,11 @@ function pscResolveModal() {
       <p class="muted" style="margin-top:0">${esc(r.summary || '')}</p>
       <label class="nt-check psc-resolve-fault"><input type="checkbox" data-psc-res-fault${r.chargeable === false ? ' checked' : ''}> <span><strong>Not chargeable: Promtek at fault</strong><br>
         <small class="muted">For problems Promtek caused. Left unticked, its time goes on the customer's token clock.</small></span></label>
-      <label class="psc-resolve-cause"><strong>Root cause</strong>
-        <textarea data-psc-cause rows="4" placeholder="What was wrong, and what put it right">${esc(r.cause || '')}</textarea></label>
-      <p class="help">Saved to the PSC solution field in Jira.</p>
+      <label class="psc-resolve-cause"><strong>What was the issue?</strong>
+        <textarea data-psc-symptom rows="3" placeholder="What the customer saw, or what was wrong">${esc(r.symptom || '')}</textarea></label>
+      <label class="psc-resolve-cause"><strong>What was the solution?</strong>
+        <textarea data-psc-cause rows="3" placeholder="What put it right">${esc(r.cause || '')}</textarea></label>
+      <p class="help">Saved to the Symptom and Solution fields in Jira.</p>
       <div class="result" id="psc-resolve-result" role="status"></div>
       <div class="modal-actions">
         <button class="btn" data-psc-res="go"${r.busy ? ' disabled' : ''}>Resolve</button>
@@ -15319,17 +15362,33 @@ function pscResolveModal() {
     </div></div>`;
 }
 
+async function pscOpenResolve(key) {
+  const d = pscData?.items.find((x) => x.key === key) || null;
+  pscResolving = { key, summary: d?.summary || '', chargeable: d?.chargeable !== 'no', cause: '', symptom: '' };
+  await render();
+  document.querySelector('[data-psc-symptom]')?.focus({ preventScroll: true });
+}
+
+// Changing a ticket's status from its card: the statuses Jira allows from where it is, read when asked for.
+let pscRowMoves = null;   // { key, moves, loading }
+function pscRowStatus(d) {
+  if (d.state === 'resolved' || d.done) return '';
+  if (pscRowMoves?.key === d.key) {
+    if (pscRowMoves.loading) return '<span class="muted small">Reading Jira…</span>';
+    if (!pscRowMoves.moves.length) return '<span class="muted small">Jira offers no other status from here</span>';
+    return `<select data-psc-move="${esc(d.key)}" aria-label="Move ${esc(d.key)} to another status"><option value="">${esc(d.status)}: move to…</option>
+      ${pscRowMoves.moves.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}</select>`;
+  }
+  return `<button class="btn secondary" data-psc-status="${esc(d.key)}">Change status</button>`;
+}
+
 async function pscResolveClick(t) {
   const cause = document.querySelector('[data-psc-cause]');
   if (cause && pscResolving) pscResolving.cause = cause.value;
+  const symptom = document.querySelector('[data-psc-symptom]');
+  if (symptom && pscResolving) pscResolving.symptom = symptom.value;
   const open = t('[data-psc-resolve]');
-  if (open) {
-    const d = pscData?.items.find((x) => x.key === open.dataset.pscResolve) || null;
-    pscResolving = { key: open.dataset.pscResolve, summary: d?.summary || '', chargeable: d?.chargeable !== 'no', cause: '' };
-    await render();
-    document.querySelector('[data-psc-cause]')?.focus({ preventScroll: true });
-    return true;
-  }
+  if (open) { await pscOpenResolve(open.dataset.pscResolve); return true; }
   if (!pscResolving) return false;
   const fault = t('[data-psc-res-fault]');
   if (fault) { pscResolving.chargeable = !fault.checked; return false; }
@@ -15338,10 +15397,11 @@ async function pscResolveClick(t) {
   if (act === 'go') {
     const out = document.getElementById('psc-resolve-result');
     const say = (text) => { if (out) { out.textContent = text; out.className = 'result bad'; } };
-    if ((pscResolving.cause || '').trim().length < 5) { say('Give the root cause: what was wrong and what put it right.'); return true; }
+    if ((pscResolving.symptom || '').trim().length < 3) { say('Say what the issue was.'); return true; }
+    if ((pscResolving.cause || '').trim().length < 5) { say('Say what the solution was.'); return true; }
     pscResolving.busy = true;
     try {
-      const r = await api('/api/psc/resolve', { method: 'POST', body: JSON.stringify({ key: pscResolving.key, chargeable: pscResolving.chargeable, rootCause: pscResolving.cause }) });
+      const r = await api('/api/psc/resolve', { method: 'POST', body: JSON.stringify({ key: pscResolving.key, chargeable: pscResolving.chargeable, symptom: pscResolving.symptom, solution: pscResolving.cause }) });
       toast(r.saved ? `${pscResolving.key} resolved` : r.message);
       pscResolving = null;
       pscFetchedAt = 0;
@@ -15375,7 +15435,7 @@ function pscTabsHtml(data) {
 function pscHeadLine(data) {
   return `<div class="psc-headline"><p class="help">${data.reading ? `Reading everything from Jira: ${data.reading.count} items so far. The rest follows over the next few minutes.` : `Read from Jira ${data.syncedAt ? agoText(data.syncedAt) : 'not yet'}.`}</p>
       <button class="btn secondary" data-psc-refresh="1">Refresh</button></div>
-    ${data.pending.length ? `<div class="card notice"><p><strong>Waiting for Jira:</strong> ${data.pending.map((w) => `${esc(w.label || 'A change')} on ${esc(w.issue_key)}`).join('; ')}. The hub keeps trying.</p></div>` : ''}
+    ${data.pending.length ? `<div class="card notice"><p><strong>Waiting for Jira:</strong> ${data.pending.map((w) => `${esc(w.label || 'A change')} on ${esc(w.issue_key)}${w.error ? ` <span class="muted">(${esc(String(w.error).slice(0, 140))})</span>` : ''}`).join('; ')}. ${data.pending.some((w) => w.attempts >= 10) ? 'Some have stopped: Admin, Changes waiting for Jira, says why and can try them again.' : 'The hub keeps trying.'}</p></div>` : ''}
     ${(data.handoffs || []).length ? `<div class="card notice"><p><strong>Waiting for Jira:</strong> ${data.handoffs.map((h) => `${esc(h.issue_key)} ${h.kind === 'condor' ? 'to Condor Dev' : h.kind === 'prospect' ? 'to Prospects' : 'to a quote'}${h.error ? ` (${esc(h.error)})` : ''}`).join('; ')}. The hub keeps trying.</p></div>` : ''}
     ${pscOrgFlagsHtml(data)}`;
 }
@@ -17125,7 +17185,9 @@ async function pscInsightsHtml() {
       <div><dt>Customers waiting on us</dt><dd>${s.states.waiting}</dd></div>
     </dl>
     <div class="table-wrap"><table class="psc-weeks"><thead><tr><th>Week starting</th><th>Raised</th><th>First look on time</th><th>Resolved</th></tr></thead>
-      <tbody>${s.weeks.map((w) => `<tr><td>${shortDate(w.start)}</td><td>${w.raised}</td><td>${w.answered ? `${w.inTarget} of ${w.answered}` : '—'}</td><td>${w.resolved}</td></tr>`).join('')}</tbody></table></div>
+      <tbody>${s.weeks.map((w) => `<tr><td>${shortDate(w.start)}</td><td>${w.raised}${w.byTeam ? `<small class="muted psc-week-note">${w.byTeam} raised by the team</small>` : ''}</td>
+        <td>${w.answered ? `${w.inTarget} of ${w.answered}` : '—'}${w.notYet ? `<small class="muted psc-week-note">${w.notYet} not looked at yet</small>` : ''}</td><td>${w.resolved}</td></tr>`).join('')}</tbody></table></div>
+    <p class="help">First look on time counts only PSCs raised by customers that have had their first look: those raised by the team (from a call, say) were looked at before they existed, and those not looked at yet have no time to judge. On time means within the first-look target for the customer's contract.</p>
     <h2>By contract</h2>
     <div class="table-wrap"><table class="psc-weeks"><thead><tr><th>Contract</th><th>First look target</th><th>Typical first look</th><th>On time</th><th>Open now</th></tr></thead>
       <tbody>${s.byTier.map((t) => `<tr><td><span class="psc-tier t-${t.tier}">${esc(t.name)}</span></td><td>${t.target}h</td><td>${t.medianMs == null ? '—' : workText(t.medianMs)}</td>
@@ -17187,6 +17249,16 @@ async function pscClick(event) {
     return render();
   }
   if (t('[data-psc-load-orgs]')) { pscOrgs = await api('/api/psc/orgs').catch((err) => ({ orgs: [], error: err.message })); return render(); }
+  const st = t('[data-psc-status]');
+  if (st) {
+    const key = st.dataset.pscStatus;
+    pscRowMoves = { key, moves: [], loading: true }; await render();
+    const r = await api(`/api/psc/moves?key=${encodeURIComponent(key)}`).catch(() => ({ moves: [] }));
+    if (pscRowMoves?.key === key) pscRowMoves = { key, moves: r.moves || [] };
+    await render();
+    document.querySelector(`[data-psc-move="${CSS.escape(key)}"]`)?.focus();
+    return true;
+  }
   const chg = t('[data-psc-charge-btn]');
   if (chg) {
     const yes = chg.dataset.value === 'yes';
@@ -17236,7 +17308,13 @@ async function pscChange(event) {
     render();
   };
   if (el.matches('[data-psc-assign]') && el.value) { await send('/api/psc/assign', { key: el.dataset.pscAssign, accountId: el.value }, 'Assigned'); return true; }
-  if (el.matches('[data-psc-move]') && el.value) { const to = el.value; pscMoves = null; await send('/api/psc/move', { key: el.dataset.pscMove, to }, `Moved to ${to}`); return true; }
+  if (el.matches('[data-psc-move]') && el.value) {
+    const to = el.value;
+    // Resolving asks what the issue and the solution were first.
+    if (/resolved/i.test(to)) { el.value = ''; pscRowMoves = null; await pscOpenResolve(el.dataset.pscMove); return true; }
+    pscMoves = null; pscRowMoves = null;
+    await send('/api/psc/move', { key: el.dataset.pscMove, to }, `Moved to ${to}`); return true;
+  }
   if (el.matches('[data-psc-org]') && el.value) { await send('/api/psc/org', { key: el.dataset.pscOrg, orgId: el.value }, 'Organization saved'); return true; }
   if (el.matches('[data-psc-flag-org]') && el.value) {
     el.disabled = true;
@@ -17303,6 +17381,10 @@ function settingsPscHtml() {
       <h2>Quiet items</h2>
       <div class="psc-settings">
         ${field('staleDays', 'Quiet after (days)', v.staleDays, 'An item with no update from the team for this long shows as quiet.')}
+      </div>
+      <h2>Closing inactive PSCs</h2>
+      <div class="psc-settings">
+        ${field('autoCloseMonths', 'Close after (months)', v.autoCloseMonths ?? 2, 'An open PSC with no activity in Jira for this long is closed (Resolved [Promtek]) with a comment saying why, once a day. Order work is left alone. 0 turns it off.', '1')}
       </div>
       <p><button class="btn" data-psc-save-settings="1">Save</button></p>
       <p class="muted">Read from Jira ${s.syncedAt ? whenText(new Date(s.syncedAt).toISOString()) : 'not yet'}.</p>

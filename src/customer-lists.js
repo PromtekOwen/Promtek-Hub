@@ -183,12 +183,23 @@ export async function movesNeeded(env) {
   return moves.filter((m) => !skip.has(`${m.key}|${m.to}`));
 }
 
+// Jira's "does not exist or you do not have permission": the hub's account sees everything, so it's been deleted.
+export const isGone = (err) => err?.status === 404 || /does not exist or you do not have permission/i.test(String(err?.message || ''));
+
 async function move(env, b, m) {
   const now = new Date().toISOString();
   try {
     await b.call(`/rest/api/3/issue/${encodeURIComponent(m.key)}`, { method: 'PUT', body: JSON.stringify({ fields: { parent: { key: m.to } } }) });
   } catch (err) {
     if (err instanceof OutOfCalls) throw err;
+    if (isGone(err)) {
+      // The item or the list it was going under has been deleted: let it go, and the list too if that's what's gone.
+      const table = m.kind === 'quotes' ? 'jira_quotes' : 'psc_items';
+      const listGone = /parent/i.test(err.message) || !(await b.call(`/rest/api/3/issue/${encodeURIComponent(m.key)}?fields=status`).then(() => false, (e) => isGone(e)));
+      if (listGone) await env.DB.prepare('DELETE FROM customer_lists WHERE issue_key = ?').bind(m.to).run();
+      else await env.DB.prepare(`DELETE FROM ${table} WHERE issue_key = ?`).bind(m.key).run();
+      return false;
+    }
     await env.DB.prepare(
       `INSERT INTO list_moves (issue_key, project_key, kind, from_parent, to_parent, status, error, tries, at) VALUES (?, ?, ?, ?, ?, 'failed', ?, 1, ?)
        ON CONFLICT(issue_key) DO UPDATE SET to_parent = excluded.to_parent, status = 'failed', error = excluded.error,
@@ -226,7 +237,14 @@ export async function statusesNeeded(env) {
 
 async function setListStatus(env, b, l) {
   const now = new Date().toISOString();
-  const data = await b.call(`/rest/api/3/issue/${encodeURIComponent(l.issue_key)}/transitions`);
+  let data;
+  try {
+    data = await b.call(`/rest/api/3/issue/${encodeURIComponent(l.issue_key)}/transitions`);
+  } catch (err) {
+    // The list has been deleted in Jira: forgotten, so a new one is found or made.
+    if (isGone(err)) { await env.DB.prepare('DELETE FROM customer_lists WHERE issue_key = ?').bind(l.issue_key).run(); return false; }
+    throw err;
+  }
   const t = (data.transitions || []).find((x) => String(x.to?.name || x.name).toLowerCase() === l.want.toLowerCase());
   if (!t) {
     // Remembered so it isn't asked again until the list or what's under it changes.

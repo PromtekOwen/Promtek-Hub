@@ -8,7 +8,7 @@ export async function jira(env, path, init = {}) {
   // An issue in a path is always a plain key or id, so nothing typed into the hub
   // can steer a request to a different part of Jira.
   const issue = String(path).match(/^\/rest\/(?:api\/3|agile\/1\.0)\/issue\/([^/?#]+)/);
-  if (issue && issue[1] !== 'createmeta' && !/^([A-Za-z][A-Za-z0-9_]*-\d+|\d+)$/.test(decodeURIComponent(issue[1]))) throw badInput('That isn\'t a Jira item.');
+  if (issue && !['createmeta', 'bulkfetch'].includes(issue[1]) && !/^([A-Za-z][A-Za-z0-9_]*-\d+|\d+)$/.test(decodeURIComponent(issue[1]))) throw badInput('That isn\'t a Jira item.');
   const res = await jiraFetch(env, path, {
     ...init,
     headers: {
@@ -204,6 +204,23 @@ export async function searchPage(env, call, jql, params) {
     data.issues = (data.issues || []).filter((i) => !blockedForLookup(projectOf(i.key)));
   }
   return data;
+}
+
+// Items by key, as Jira has them now: those deleted come back as missing rather than failing the lot
+// (a search for a deleted key refuses the whole search). 100 at a time.
+export async function fetchMany(env, keys, fields, call = (path, init) => jira(env, path, init)) {
+  const found = new Map();
+  const missing = new Set();
+  const list = [...new Set(keys.filter(Boolean))];
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    const r = await call('/rest/api/3/issue/bulkfetch', { method: 'POST', body: JSON.stringify({ issueIdsOrKeys: part, fields }) });
+    for (const issue of r?.issues || []) found.set(issue.key, issue);
+    // Asked for by key, found under another (moved project): kept under the key asked for too.
+    for (const issue of r?.issues || []) if (!part.includes(issue.key) && part.includes(issue.id)) found.set(issue.id, issue);
+    for (const k of part) if (!found.has(k)) missing.add(k);
+  }
+  return { found, missing };
 }
 
 export async function searchJql(env, jql, fields, { limit = Infinity, pageSize = 100 } = {}) {

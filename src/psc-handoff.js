@@ -75,6 +75,9 @@ async function doCondor(env, h) {
     const issue = await jira(env, `/rest/api/3/issue/${encodeURIComponent(h.issue_key)}?fields=summary,description`);
     const note = `Raised as ${h.issue_key}${h.customer ? ` for ${h.customer}` : ''}, and sent to Condor Dev from the PSC tile by ${h.created_name || 'the service team'}.`;
     const fields = { project: { key: MES_PROJECT }, issuetype: { name: mesType(h) }, summary: issue?.fields?.summary || h.summary || h.issue_key, description: withNote(issue?.fields?.description, note) };
+    // Into the next release: MES needs a Fix version.
+    const release = await (await import('./mes.js')).nextVersion(env);
+    if (release) fields.fixVersions = [{ id: release.id }];
     let created;
     try {
       created = await jira(env, '/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });

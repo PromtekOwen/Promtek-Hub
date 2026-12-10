@@ -321,7 +321,8 @@ const TILE_APIS = {
 
 // Developers can reach the hub's technical side of Admin, and nothing else there.
 const DEVELOPER_ADMIN = new Set(['/api/admin/overview', '/api/admin/reads', '/api/admin/sync-now', '/api/admin/bitbucket', '/api/admin/bitbucket-test',
-  '/api/admin/bitbucket-poll', '/api/admin/bitbucket-reread', '/api/admin/org-order', '/api/admin/bitbucket-link', '/api/admin/send-alerts', '/api/admin/test-8x8']);
+  '/api/admin/bitbucket-poll', '/api/admin/bitbucket-reread', '/api/admin/org-order', '/api/admin/bitbucket-link', '/api/admin/send-alerts', '/api/admin/test-8x8',
+  '/api/admin/jira-queue', '/api/admin/jira-queue/act']);
 
 async function route(request, env, url, user) {
   const { pathname } = url;
@@ -713,7 +714,7 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/psc/resolve') {
       const r = await Psc.resolve(env, user, body);
       await Audit.record(env, user, { area: 'PSC', action: `Resolved (${body.chargeable ? 'chargeable' : 'Promtek at fault'})`, subjectType: 'psc', subjectId: body.key, label: body.key,
-        changes: [{ label: 'Root cause', before: '', after: String(body.rootCause || '').slice(0, 300) }] });
+        changes: [{ label: 'Symptom', before: '', after: String(body.symptom || '').slice(0, 300) }, { label: 'Solution', before: '', after: String(body.solution ?? body.rootCause ?? '').slice(0, 300) }] });
       return json(r);
     }
     if (method === 'POST' && pathname === '/api/psc/charge') {
@@ -1560,6 +1561,12 @@ async function route(request, env, url, user) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
 
     if (method === 'GET' && pathname === '/api/admin/overview') return json(await adminOverview(env));
+    if (pathname === '/api/admin/jira-queue' && method === 'GET') return json(await (await import('./jiraqueue.js')).list(env, user));
+    if (pathname === '/api/admin/jira-queue/act' && method === 'POST') {
+      const r = await (await import('./jiraqueue.js')).act(env, user, body);
+      await Audit.record(env, user, { area: 'Admin', action: body.action === 'drop' ? 'Dropped a waiting Jira change' : 'Tried a waiting Jira change again', subjectType: 'jira-queue', subjectId: `${body.kind}:${body.id}`, label: String(body.key || body.id) }).catch(() => {});
+      return json(r);
+    }
     // Database use is for the Developer group only, admins included only if they're in it.
     if (pathname.startsWith('/api/admin/reads') && !user.groups?.includes('developer')) return json({ error: 'Database use is for developers.' }, 403);
     if (method === 'GET' && pathname === '/api/admin/reads') return json(await readsReport(env));

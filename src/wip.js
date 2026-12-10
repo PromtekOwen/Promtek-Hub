@@ -422,7 +422,8 @@ async function place(env, issues, ids, projects, now) {
   const parents = [...new Set(rest.map((i) => String(i.fields.parent.id)))];
   const known = new Map();
   const items = new Map();
-  for (const part of chunk(parents, IN)) {
+  // Each list goes in twice here (orders and contracts), so half as many at a time: D1 takes 100 values a query.
+  for (const part of chunk(parents, Math.floor(IN / 2))) {
     const q = marks(part.length);
     for (const r of (await env.DB.prepare(`SELECT issue_id FROM wip_orders WHERE issue_id IN (${q}) UNION SELECT issue_id FROM wip_contracts WHERE issue_id IN (${q})`).bind(...part, ...part).all()).results) known.set(r.issue_id, true);
     for (const r of (await env.DB.prepare(`SELECT issue_id, order_id FROM wip_items WHERE level = 1 AND issue_id IN (${q})`).bind(...part).all()).results) items.set(r.issue_id, r.order_id);
@@ -571,13 +572,16 @@ async function readItems(env, b, orderIds) {
   const gone = new Set();
   for (const part of chunk(orderIds, 50)) level1.push(...await childrenOf(env, b, part, gone));
   if (gone.size) {
-    const ids = [...gone];
-    await runAll(env, [
-      env.DB.prepare(`UPDATE wip_orders SET gone = 1 WHERE issue_id IN (${marks(ids.length)})`).bind(...ids),
-      env.DB.prepare(`UPDATE wip_contracts SET gone = 1 WHERE issue_id IN (${marks(ids.length)})`).bind(...ids),
-      env.DB.prepare(`DELETE FROM wip_items WHERE order_id IN (${marks(ids.length)})`).bind(...ids),
-      env.DB.prepare(`UPDATE wip_moves SET status = 'skipped', done_at = ? WHERE status = 'pending' AND issue_id IN (${marks(ids.length)})`).bind(new Date().toISOString(), ...ids),
-    ]);
+    const stmts = [];
+    for (const ids of chunk([...gone], IN)) {
+      stmts.push(
+        env.DB.prepare(`UPDATE wip_orders SET gone = 1 WHERE issue_id IN (${marks(ids.length)})`).bind(...ids),
+        env.DB.prepare(`UPDATE wip_contracts SET gone = 1 WHERE issue_id IN (${marks(ids.length)})`).bind(...ids),
+        env.DB.prepare(`DELETE FROM wip_items WHERE order_id IN (${marks(ids.length)})`).bind(...ids),
+        env.DB.prepare(`UPDATE wip_moves SET status = 'skipped', done_at = ? WHERE status = 'pending' AND issue_id IN (${marks(ids.length)})`).bind(new Date().toISOString(), ...ids),
+      );
+    }
+    await runAll(env, stmts);
     orderIds = orderIds.filter((id) => !gone.has(String(id)));
   }
   // Sub-tasks sit under the category items (and, on older orders, under ordinary tasks).
@@ -614,7 +618,7 @@ async function processMoves(env, b, max, only = null) {
   const invoicesOn = await overdueOn(env);
   if (!ordersOn && !invoicesOn) return 0;
   const { results } = only
-    ? await env.DB.prepare(`SELECT * FROM wip_moves WHERE status = 'pending' AND next_at <= ? AND issue_key IN (${marks(only.length)})`).bind(Date.now(), ...only).all()
+    ? { results: (await Promise.all(chunk(only, IN).map((part) => env.DB.prepare(`SELECT * FROM wip_moves WHERE status = 'pending' AND next_at <= ? AND issue_key IN (${marks(part.length)})`).bind(Date.now(), ...part).all()))).flatMap((r) => r.results) }
     : await env.DB.prepare("SELECT * FROM wip_moves WHERE status = 'pending' AND next_at <= ? ORDER BY queued_at LIMIT ?").bind(Date.now(), max).all();
   let moved = 0;
   const after = new Set();

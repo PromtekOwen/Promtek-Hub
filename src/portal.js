@@ -226,11 +226,13 @@ const keyList = (keys) => keys.map((x) => `"${x}"`).join(', ');
 
 // Jira as it is now, over what the hub holds. Deleted items are dropped here and from the hub's copy.
 async function fromJira(env, k, show, raw) {
-  const { searchJql } = await import('./jira.js');
+  const { searchJql, fetchMany } = await import('./jira.js');
   const q = (jql, fields, limit = 500) => searchJql(env, jql, fields, { limit });
+  // By key: a search for a deleted key refuses the whole search, so these are fetched, and the deleted ones come back missing.
+  const byKey = async (keys, fields) => (await fetchMany(env, keys, fields)).found;
   if (raw.orders.length) {
     const held = raw.orders.slice(0, 90);
-    const now = new Map((await q(`key in (${keyList(held.map((o) => o.issue_key))})`, ['summary', 'status', 'created', 'updated', 'statuscategorychangedate'], 90)).map((i) => [i.key, i]));
+    const now = await byKey(held.map((o) => o.issue_key), ['summary', 'status', 'created', 'updated', 'statuscategorychangedate']);
     const gone = held.filter((o) => !now.has(o.issue_key)).map((o) => o.issue_key);
     if (gone.length) await env.DB.prepare(`UPDATE wip_orders SET gone = 1 WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
     raw.orders = held.filter((o) => now.has(o.issue_key)).map((o) => {
@@ -257,10 +259,14 @@ async function fromJira(env, k, show, raw) {
     }
   }
   if (show.pscs) {
-    const held = raw.pscs.map((p) => p.issue_key).slice(0, 90);
-    const jql = `project = "${k}" AND issuetype in (${keyList(PSC_SHOWN())}) AND (statusCategory != Done OR resolved >= -60d${held.length ? ` OR key in (${keyList(held)})` : ''}) ORDER BY updated DESC`;
-    const now = await q(jql, ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'], 100);
+    const held = raw.pscs.map((p) => p.issue_key).slice(0, 100);
+    const PF = ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'];
+    const now = await q(`project = "${k}" AND issuetype in (${keyList(PSC_SHOWN())}) AND (statusCategory != Done OR resolved >= -60d) ORDER BY updated DESC`, PF, 100);
     const seen = new Set(now.map((i) => i.key));
+    // Held but not found by the search: resolved a while ago, or deleted.
+    const others = await byKey(held.filter((x) => !seen.has(x)), PF);
+    now.push(...others.values());
+    for (const i of others.values()) seen.add(i.key);
     const gone = held.filter((x) => !seen.has(x));
     if (gone.length) await env.DB.prepare(`DELETE FROM psc_items WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
     raw.pscs = now.map((i) => { const f = i.fields || {}; const done = f.status?.statusCategory?.key === 'done';
@@ -269,16 +275,17 @@ async function fromJira(env, k, show, raw) {
   }
   if (show.pscs && raw.condor.length) {
     const held = raw.condor.map((x) => x.issue_key).slice(0, 90);
-    const now = await q(`key in (${keyList(held)})`, ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'], 90);
+    const now = [...(await byKey(held, ['summary', 'status', 'issuetype', 'created', 'updated', 'resolutiondate'])).values()];
     raw.condor = now.map((i) => { const f = i.fields || {}; const done = f.status?.statusCategory?.key === 'done';
       return { issue_key: i.key, summary: f.summary || '', issuetype: f.issuetype?.name || '', status: f.status?.name || '', done: done ? 1 : 0, created_at: f.created, updated_at: f.updated, resolved_at: done ? (f.resolutiondate || f.updated) : null }; })
       .filter((p) => !p.done || (p.resolved_at && p.resolved_at >= daysAgo(60)));
   }
   if (show.quotes) {
-    const held = raw.quotes.map((x) => x.issue_key).slice(0, 90);
-    const jql = `project = "${k}" AND issuetype = Quote AND (statusCategory != Done${held.length ? ` OR key in (${keyList(held)})` : ''}) ORDER BY created DESC`;
-    const now = await q(jql, ['summary', 'status', 'created', 'updated'], 50);
+    const held = raw.quotes.map((x) => x.issue_key).slice(0, 100);
+    const now = await q(`project = "${k}" AND issuetype = Quote AND statusCategory != Done ORDER BY created DESC`, ['summary', 'status', 'created', 'updated'], 50);
     const seen = new Set(now.map((i) => i.key));
+    const others = await byKey(held.filter((x) => !seen.has(x)), ['summary', 'status', 'created', 'updated']);
+    for (const i of others.values()) seen.add(i.key);
     const gone = held.filter((x) => !seen.has(x));
     if (gone.length) await env.DB.prepare(`DELETE FROM jira_quotes WHERE project_key = ? AND issue_key IN (${marks(gone.length)})`).bind(k, ...gone).run();
     raw.quotes = now.filter((i) => i.fields?.status?.statusCategory?.key !== 'done')
@@ -286,7 +293,7 @@ async function fromJira(env, k, show, raw) {
   }
   if (show.contract && raw.contracts.length) {
     const { FIELDS } = await import('./contracts.js');
-    const now = new Map((await q(`key in (${keyList(raw.contracts.map((c) => c.issue_key))})`, ['summary', 'status', FIELDS.available, FIELDS.used, FIELDS.overdraft], 50)).map((i) => [i.key, i]));
+    const now = await byKey(raw.contracts.map((c) => c.issue_key), ['summary', 'status', FIELDS.available, FIELDS.used, FIELDS.overdraft]);
     const n = (v) => (v == null || v === '' ? null : Number(v));
     raw.contracts = raw.contracts.filter((c) => now.has(c.issue_key)).map((c) => {
       const f = now.get(c.issue_key).fields || {};
@@ -516,7 +523,8 @@ async function raiseCondor(env, portal, request, { choice, summary, description,
   const k = portal.project_key;
   const cust = await customerName(env, k);
   const text = `${description || summary}\n\nCustomer: ${cust?.name || k} (${k})\n${contactLines(contact)}`;
-  const post = (fields) => jira(env, '/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
+  const release = await (await import('./mes.js')).nextVersion(env);
+  const post = (fields) => jira(env, '/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields: { ...fields, ...(release ? { fixVersions: [{ id: release.id }] } : {}) } }) });
   let made;
   try { made = await post({ project: { key: MES_PROJECT }, issuetype: { name: choice.mes }, summary, description: P.adf(text) }); } catch (err) {
     // Condor Dev without that type: a Bug, saying what was asked for.

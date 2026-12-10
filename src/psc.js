@@ -27,7 +27,7 @@ const PSC_PROJECT = 'PSC';
 // no one until they've done something on it: a comment, a status or description change, picking
 // it up in the hub, or time logged.
 export const PLACEHOLDER_OWNERS = ['richard key', 'simon williams'];
-export const DEFAULTS = { targets: { platinum: 1, gold: 2, silver: 4, none: 8 }, shiftStart: 8, shiftEnd: 17, staleDays: 2 };
+export const DEFAULTS = { targets: { platinum: 1, gold: 2, silver: 4, none: 8 }, shiftStart: 8, shiftEnd: 17, staleDays: 2, autoCloseMonths: 2 };
 
 // What each contract promises, from the Maintenance Level Agreements. The rank
 // sets the order items are looked at in; the cover decides when the clock for a
@@ -99,6 +99,7 @@ export async function loadSettings(env) {
     shiftStart: saved.shiftStart ?? DEFAULTS.shiftStart,
     shiftEnd: saved.shiftEnd ?? DEFAULTS.shiftEnd,
     staleDays: saved.staleDays ?? DEFAULTS.staleDays,
+    autoCloseMonths: saved.autoCloseMonths ?? DEFAULTS.autoCloseMonths,
   };
 }
 
@@ -380,11 +381,34 @@ export async function sync(env, b, { full = false } = {}) {
     return r.count;
   }
 
+  // Open items deleted in Jira never show as changed: looked for again every so often.
+  await pruneDeleted(env, b).catch((err) => { if (err instanceof OutOfCalls) throw err; console.warn('PSC prune:', err.message); });
+
   // Otherwise just what has changed since the last read.
   const since = ` AND updated >= -${Math.ceil((Date.now() - last) / 60000) + 5}m`;
   const r = await readPages(env, b, `${BASE_JQL}${since} ORDER BY updated ASC`, { started: new Date().toISOString() });
   await setState(env, 'psc_items_at', Date.now());
   return r.count;
+}
+
+// Open items the hub holds, looked for in Jira: any no longer there (deleted) are dropped. At most every
+// ten minutes from the scheduled read; straight away when someone presses Refresh.
+const PRUNE_EVERY_MS = 10 * 60 * 1000;
+export async function pruneDeleted(env, b, { now = false } = {}) {
+  if (!now && Date.now() - Number((await getState(env, 'psc_prune_at')) || 0) < PRUNE_EVERY_MS) return 0;
+  const { results } = await env.DB.prepare('SELECT issue_key FROM psc_items WHERE done = 0').all();
+  if (!results.length) { await setState(env, 'psc_prune_at', Date.now()); return 0; }
+  if (b.left() < Math.ceil(results.length / 100) + 1) return 0;
+  const { fetchMany } = await import('./jira.js');
+  const { missing } = await fetchMany(env, results.map((r) => r.issue_key), ['status'], (path, init) => b.call(path, init));
+  const gone = [...missing];
+  for (let i = 0; i < gone.length; i += 90) {
+    const part = gone.slice(i, i + 90);
+    await env.DB.prepare(`DELETE FROM psc_items WHERE issue_key IN (${part.map(() => '?').join(',')})`).bind(...part).run();
+  }
+  if (gone.length) await changed(env);
+  await setState(env, 'psc_prune_at', Date.now());
+  return gone.length;
 }
 
 // One item read now, as when the hub has just made it.
@@ -404,24 +428,37 @@ async function applyWrite(b, w) {
   if (w.kind === 'assign') {
     await b.call(`/rest/api/3/issue/${w.issue_key}/assignee`, { method: 'PUT', body: JSON.stringify({ accountId: p.accountId }) });
   } else if (w.kind === 'org') {
-    await b.call(`/rest/api/3/issue/${w.issue_key}`, { method: 'PUT', body: JSON.stringify({ fields: { [ORG_FIELD]: [Number(p.orgId)] } }) });
-  } else if (w.kind === 'resolve') {
-    // The root cause and chargeable answer first, so they're in Jira before the status moves.
-    const put = (solution) => b.call(`/rest/api/3/issue/${w.issue_key}`, { method: 'PUT',
-      body: JSON.stringify({ fields: { [CHARGE_FIELD]: { value: p.charge }, [SOLUTION_FIELD]: solution } }) });
-    try {
-      await put({ type: 'doc', version: 1, content: String(p.solution).split(/\n{2,}/).map((para) => ({ type: 'paragraph', content: [{ type: 'text', text: para }] })) });
-    } catch (err) {
-      // A plain text field takes the words as they are.
+    const put = () => b.call(`/rest/api/3/issue/${w.issue_key}`, { method: 'PUT', body: JSON.stringify({ fields: { [ORG_FIELD]: [Number(p.orgId)] } }) });
+    try { await put(); } catch (err) {
+      // Jira only takes an Organization that's been added to the item's service desk: added, then set again.
       if (err.status !== 400) throw err;
-      await put(String(p.solution));
+      const project = String(w.issue_key).split('-')[0];
+      const desks = await b.call('/rest/servicedeskapi/servicedesk?limit=100');
+      const desk = (desks?.values || []).find((d) => String(d.projectKey).toUpperCase() === project.toUpperCase());
+      if (!desk) throw err;
+      await b.call(`/rest/servicedeskapi/servicedesk/${desk.id}/organization`, { method: 'POST', body: JSON.stringify({ organizationId: Number(p.orgId) }) });
+      await put();
+    }
+  } else if (w.kind === 'resolve') {
+    // What the issue was (Symptom), what put it right (Solution) and the chargeable answer first, so they're
+    // in Jira before the status moves.
+    const symptom = p.symptom ? await symptomField(b) : null;
+    const doc = (text) => ({ type: 'doc', version: 1, content: String(text).split(/\n{2,}/).map((para) => ({ type: 'paragraph', content: [{ type: 'text', text: para }] })) });
+    const put = (rich) => b.call(`/rest/api/3/issue/${w.issue_key}`, { method: 'PUT',
+      body: JSON.stringify({ fields: { [CHARGE_FIELD]: { value: p.charge }, [SOLUTION_FIELD]: rich ? doc(p.solution) : String(p.solution), ...(symptom ? { [symptom]: rich ? doc(p.symptom) : String(p.symptom) } : {}) } }) });
+    try {
+      await put(true);
+    } catch (err) {
+      // Plain text fields take the words as they are.
+      if (err.status !== 400) throw err;
+      await put(false);
     }
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
     const go = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase());
     if (!go) {
       const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       if (String(now?.fields?.status?.name || '').toLowerCase() === RESOLVE_TO.toLowerCase()) return;   // already there
-      throw new Error(`Jira offers no way to move it to ${RESOLVE_TO} from ${now?.fields?.status?.name || 'where it is'}.`);
+      throw Object.assign(new Error(`Jira's workflow has no step to ${RESOLVE_TO} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
   } else if (w.kind === 'reporter') {
@@ -432,7 +469,13 @@ async function applyWrite(b, w) {
     // Moves it to In Progress, which is what counts as its first look.
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
     const go = transitions.find((t) => IN_PROGRESS.test(t.to?.name || t.name || ''));
-    if (!go) throw new Error('Jira offers no way to move it to In Progress from where it is.');
+    if (!go) {
+      // Already being worked on, or finished, in Jira: its first look has happened.
+      const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
+      const cat = now?.fields?.status?.statusCategory?.key;
+      if (IN_PROGRESS.test(now?.fields?.status?.name || '') || cat === 'indeterminate' || cat === 'done') return;
+      throw Object.assign(new Error(`Jira's workflow has no step to In Progress from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
+    }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
   } else if (w.kind === 'move') {
     const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
@@ -440,10 +483,32 @@ async function applyWrite(b, w) {
     if (!go) {
       const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status`);
       if (String(now?.fields?.status?.name || '').toLowerCase() === String(p.to).toLowerCase()) return;   // already there
-      throw new Error(`Jira offers no way to move it to ${p.to} from ${now?.fields?.status?.name || 'where it is'}.`);
+      throw Object.assign(new Error(`Jira's workflow has no step to ${p.to} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
     }
     await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
+  } else if (w.kind === 'autoclose') {
+    // Still quiet? Anything since it was queued (a comment, a change) keeps it open.
+    const now = await b.call(`/rest/api/3/issue/${w.issue_key}?fields=status,updated`);
+    if (now?.fields?.status?.statusCategory?.key === 'done') return;
+    if (Date.parse(now?.fields?.updated || 0) > Date.parse(p.quietSince)) return;
+    const { transitions = [] } = await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`);
+    const go = transitions.find((t) => String(t.to?.name || t.name || '').toLowerCase() === RESOLVE_TO.toLowerCase())
+      || transitions.find((t) => /closed|resolved/i.test(t.to?.name || t.name || ''));
+    if (!go) throw Object.assign(new Error(`Jira's workflow has no step to ${RESOLVE_TO} from ${now?.fields?.status?.name || 'where it is'}.`), { noPath: true });
+    await b.call(`/rest/api/3/issue/${w.issue_key}/comment`, { method: 'POST', body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text',
+      text: `Closed automatically by the Promtek Hub: no activity for ${p.months} months. Reopen it, or raise a new one, if it's still needed.` }] }] } }) });
+    await b.call(`/rest/api/3/issue/${w.issue_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
   } else throw new Error(`Unknown change ${w.kind}`);
+}
+
+// Jira's Symptom field, found by its name once a day.
+async function symptomField(b) {
+  const kept = await getState(b.env, 'psc_symptom_field');
+  if (kept) { const [id, at] = kept.split('|'); if (Date.now() - Number(at) < 86_400_000) return id || null; }
+  const fields = await b.call('/rest/api/3/field');
+  const f = (fields || []).find((x) => /^symptoms?$/i.test(String(x.name || '').trim())) || (fields || []).find((x) => /symptom/i.test(x.name || ''));
+  await setState(b.env, 'psc_symptom_field', `${f?.id || ''}|${Date.now()}`);
+  return f?.id || null;
 }
 
 async function queueWrite(env, viewer, key, kind, payload, label) {
@@ -477,13 +542,18 @@ async function retryWrites(env, b) {
     } catch (err) {
       if (err instanceof OutOfCalls) break;
       // Deleted in Jira: there's nothing left to change.
-      if (err.status === 404) { await env.DB.prepare('UPDATE psc_writes SET done_at = ?, error = ? WHERE id = ?').bind(new Date().toISOString(), 'No longer in Jira', w.id).run(); continue; }
+      if (err.status === 404 || /does not exist or you do not have permission/i.test(String(err.message))) { await env.DB.prepare('UPDATE psc_writes SET done_at = ?, error = ? WHERE id = ?').bind(new Date().toISOString(), 'No longer in Jira', w.id).run(); continue; }
       // Jira won't make them the reporter (not a customer of that project, say): that's its answer.
       if (w.kind === 'reporter' && err.status === 400) {
         await env.DB.prepare('UPDATE psc_writes SET done_at = ?, attempts = ?, error = ? WHERE id = ?').bind(new Date().toISOString(), w.attempts + 1, `Refused: ${String(err.message).slice(0, 360)}`, w.id).run();
         continue;
       }
       const attempts = w.attempts + 1;
+      // No step in Jira's workflow: trying again won't change that, so after three it stops and says so.
+      if (err.noPath && attempts >= 3) {
+        await env.DB.prepare('UPDATE psc_writes SET attempts = ?, error = ? WHERE id = ?').bind(10, `Stopped: ${String(err.message).slice(0, 380)}`, w.id).run();
+        continue;
+      }
       await env.DB.prepare('UPDATE psc_writes SET attempts = ?, error = ? WHERE id = ?').bind(attempts, String(err.message).slice(0, 400), w.id).run();
       if (attempts === 3 && w.kind !== 'reporter') {
         for (const to of await serviceLeads(env)) {
@@ -829,17 +899,21 @@ export async function setCharge(env, viewer, key, chargeable) {
 // Resolving from the tile: the root cause, and Chargable PSC unless it was marked Promtek at
 // Fault, both written to Jira, then the status moved to Resolved [Promtek]. A PSC's time goes
 // on the customer's token clock unless it's Promtek at Fault.
-export async function resolve(env, viewer, { key, chargeable = true, rootCause }) {
+export async function resolve(env, viewer, { key, chargeable = true, rootCause, symptom, solution: given }) {
   mustSee(viewer);
   chargeable = chargeable !== false;
-  const solution = String(rootCause || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
-  if (solution.length < 5) throw Object.assign(new Error('Give the root cause: what was wrong and what put it right.'), { status: 400 });
+  const clean = (v) => String(v || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+  const solution = clean(given ?? rootCause);
+  const issue = clean(symptom);
+  // The form asks for both; an older page open from before only sent the solution.
+  if (symptom !== undefined && issue.length < 3) throw Object.assign(new Error('Say what the issue was.'), { status: 400 });
+  if (solution.length < 5) throw Object.assign(new Error('Say what the solution was.'), { status: 400 });
   const row = await rowFor(env, key);
   if (row.done || RESOLVED_STATUSES.includes(row.status)) throw Object.assign(new Error('That PSC is already resolved.'), { status: 409 });
   const charge = chargeable ? CHARGE.yes : CHARGE.no;
   const ctx = await context(env);
   const shown = ctx.items.find((r) => r.issue_key === row.issue_key);
-  const result = await queueWrite(env, viewer, row.issue_key, 'resolve', { charge, solution }, `Resolving it (${chargeable ? 'chargeable' : 'Promtek at fault'})`);
+  const result = await queueWrite(env, viewer, row.issue_key, 'resolve', { charge, solution, ...(issue ? { symptom: issue } : {}) }, `Resolving it (${chargeable ? 'chargeable' : 'Promtek at fault'})`);
   if (shown?.source?.issue_key) await queueWrite(env, viewer, shown.source.issue_key, 'charge', { value: charge }, 'Setting chargeable on the PSC board original');
   return result;
 }
@@ -882,9 +956,10 @@ export async function refresh(env, viewer) {
   if (Date.now() - last < REFRESH_GAP_MS) return { ok: true, skipped: true };
   await setState(env, 'psc_refresh_at', Date.now());
   const b = budget(env, 35);
-  try { await sync(env, b); } catch (err) { if (!(err instanceof OutOfCalls)) throw err; }
+  let removed = 0;
+  try { removed = await pruneDeleted(env, b, { now: true }); await sync(env, b); } catch (err) { if (!(err instanceof OutOfCalls)) throw err; }
   const reading = Boolean(await getState(env, 'psc_full_started'));
-  return { ok: true, reading, count: reading ? Number((await getState(env, 'psc_full_count')) || 0) : null };
+  return { ok: true, reading, removed, count: reading ? Number((await getState(env, 'psc_full_count')) || 0) : null };
 }
 
 // ---------- background job ----------
@@ -944,6 +1019,29 @@ export async function quickRead(env) {
   }
 }
 
+// Open PSCs with no activity in Jira for the set number of months (2 to start with; 0 is off): closed, once a
+// day, a few at a time, through the same queue as other changes. Order work is left alone.
+async function autoClose(env) {
+  const { autoCloseMonths: months } = await loadSettings(env);
+  if (!months || Date.now() - Number((await getState(env, 'psc_autoclose_at')) || 0) < 86_400_000) return 0;
+  await setState(env, 'psc_autoclose_at', Date.now());
+  const cut = new Date(); cut.setMonth(cut.getMonth() - months);
+  const types = PSC_TYPES.filter((t) => !ORDER_TYPES.includes(t));
+  const { results } = await env.DB.prepare(`SELECT issue_key, updated_at FROM psc_items WHERE done = 0 AND updated_at < ? AND issuetype IN (${types.map(() => '?').join(',')})
+      AND issue_key NOT IN (SELECT issue_key FROM psc_writes WHERE kind = 'autoclose' AND (done_at IS NULL OR created_at > ?)) ORDER BY updated_at LIMIT 25`)
+    .bind(cut.toISOString(), ...types, new Date(Date.now() - 7 * 86_400_000).toISOString()).all();
+  const at = new Date().toISOString();
+  for (const r of results) {
+    await env.DB.prepare("INSERT INTO psc_writes (issue_key, kind, payload, label, created_by, created_at) VALUES (?, 'autoclose', ?, ?, 'Promtek Hub', ?)")
+      .bind(r.issue_key, JSON.stringify({ months, quietSince: r.updated_at }), `Closing it: no activity for ${months} months`, at).run();
+  }
+  return results.length;
+}
+
+// The waiting changes tried now, and the quiet ones closed (the scheduled run does both; also for checking).
+export const retryNow = (env, calls = 30) => retryWrites(env, budget(env, calls));
+export { autoClose };
+
 export async function run(env, { force = false } = {}) {
   // The fuller run (retries, copies, contacts, alerts) has its own clock; quick reads keep the list current between.
   const last = Number((await getState(env, 'psc_run_at')) || (await getState(env, 'psc_items_at')) || 0);
@@ -968,6 +1066,7 @@ export async function run(env, { force = false } = {}) {
       || Date.now() - Number((await getState(env, 'psc_alerts_at')) || 0) >= ALERTS_EVERY_MS));
     // PSC tickets with an Organization and no customer copy yet: have them copied.
     if (!stillReading) out.copies = await autoCopy(env, b, await context(env));
+    if (!stillReading) out.autoClosing = await autoClose(env).catch((err) => ({ error: err.message }));
     if (!stillReading) out.reporters = await fixReporters(env, await context(env)).catch((err) => ({ error: err.message }));
     // Customers who aren't in their ticket's Organization in Jira.
     if (!stillReading && b.left() > 6) {
@@ -1018,6 +1117,7 @@ export async function insights(env, viewer) {
     const answered = inWeek.filter((d) => d.response.at && !d.raisedByTeam);
     weeks.push({ start: new Date(start).toISOString().slice(0, 10), raised: inWeek.length,
       inTarget: answered.filter((d) => !d.response.late).length, answered: answered.length,
+      byTeam: inWeek.filter((d) => d.raisedByTeam).length, notYet: inWeek.filter((d) => !d.raisedByTeam && !d.response.at).length,
       resolved: all.filter((d) => d.resolvedAt && ms(d.resolvedAt) >= start && ms(d.resolvedAt) < end).length });
   }
   return {
@@ -1053,6 +1153,7 @@ export async function saveSettings(env, viewer, input) {
     shiftStart: n(input.shiftStart, 0, 23, DEFAULTS.shiftStart),
     shiftEnd: n(input.shiftEnd, 1, 24, DEFAULTS.shiftEnd),
     staleDays: n(input.staleDays, 0.5, 30, DEFAULTS.staleDays),
+    autoCloseMonths: Math.round(n(input.autoCloseMonths, 0, 24, DEFAULTS.autoCloseMonths)),
   };
   if (s.shiftEnd <= s.shiftStart) throw new Error('The day shift has to end after it starts.');
   const before = await loadSettings(env);

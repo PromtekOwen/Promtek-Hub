@@ -339,6 +339,12 @@ export async function versions(env) {
     .sort((a, b) => (a.releaseDate || '9999').localeCompare(b.releaseDate || '9999'));
 }
 
+// The release new Condor items go in: the unreleased version due soonest (Jira needs a Fix version on MES).
+export async function nextVersion(env) {
+  const vs = await versions(env).catch(() => []);
+  return vs[0] || null;
+}
+
 // The Condor team, for choosing who does a ticket.
 export async function condorTeam(env) {
   const { results } = await env.DB.prepare(

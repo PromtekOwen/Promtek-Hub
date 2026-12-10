@@ -3772,3 +3772,15 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .cust-card.quiet { box-shadow: 0 0 0 2px var(--danger), var(--shadow); }
 .cust-card.quiet:hover, .cust-card.quiet:focus-visible { box-shadow: 0 0 0 3px var(--danger), var(--shadow); }
 .cust-quiet-key { display: inline-block; width: .9rem; height: .9rem; border-radius: 4px; box-shadow: 0 0 0 2px var(--danger); margin: 0 .35rem -.1rem .25rem; }
+.psc-week-note { display: block; font-size: .78rem; }
+/* Admin: changes waiting for Jira */
+.jq-counts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.jq-counts .btn { margin-left: auto; }
+.jq-table td { vertical-align: top; white-space: normal; }
+.jq-table td:last-child { max-width: 30rem; }
+.jq-table small { display: block; font-size: .8rem; margin-top: .2rem; }
+.jq-error { color: var(--danger); word-break: break-word; }
+.jq-table td:last-child { min-width: 18rem; }
+.jq-table tr.stopped td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
+.jq-acts { display: flex; gap: .6rem; align-items: center; margin-top: .4rem; }
+.jq-table td:first-child, .jq-table td:nth-child(4) { white-space: nowrap; }

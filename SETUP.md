@@ -732,7 +732,19 @@ The customer is known, so it's raised in the customer's own project, under its P
 
 ### Moving a ticket on
 
-An open ticket's page has a status list beside the owner: **<its status>: move to…** lists the statuses Jira allows from where it is, and choosing one moves it in Jira (if Jira doesn't take it, the hub tries again). Resolved [Promtek] isn't in the list, because **Resolve** asks for the root cause and chargeable first. **Admin** is only offered to admins, here, after logging time, and on Jobs.
+An open ticket's page has a status list beside the owner: **<its status>: move to…** lists the statuses Jira allows from where it is, and choosing one moves it in Jira (if Jira doesn't take it, the hub tries again). Resolved [Promtek] in the list opens **Resolve**, which asks first what the issue was (saved to Jira's Symptom field, found by its name) and what the solution was (saved to the PSC solution field), and whether it's chargeable. The same **Change status** button is on every card on the Open page: it reads the statuses Jira allows from where the ticket is, and choosing one moves it.
+
+**Closing inactive PSCs.** Once a day, open PSCs with no activity in Jira for 2 months are closed: the hub adds a comment ("Closed automatically by the Promtek Hub: no activity for 2 months…") and moves them to Resolved [Promtek]. Any activity since they were picked keeps them open. Order work (Snags) is left alone. The number of months is under **Closing inactive PSCs** in the PSC settings; 0 turns it off.
+
+**Deleted tickets.** Every 10 minutes, and whenever someone presses **Refresh**, the open PSCs the hub holds are looked for in Jira, and any deleted there leave the list.
+
+**Changes that can't go through.** A change Jira refuses is tried again every few minutes, and the reason is shown in the Waiting for Jira note at the top. Some refusals are handled by the hub:
+- **Moving to In Progress** (a first look): if the ticket is already in progress or finished in Jira, the change counts as done.
+- **A move with no step in Jira's workflow** from where the ticket is: the hub stops after three tries and says so. Add the step in Jira's workflow, or move the ticket by hand, then **Try again** or **Drop** it in Admin, Changes waiting for Jira.
+- **Setting the Organization**: if Jira refuses because that Organization isn't on the PSC service desk, the hub adds it there and sets it again.
+- **Deleted tickets**: anything Jira says "does not exist" is treated as deleted and dropped.
+
+**Condor Dev.** Items sent to Condor Dev (MES), from the PSC tile or a customer portal, are given the Fix version of the next MES release due (the unreleased version with the soonest release date), which MES requires. **Admin** is only offered to admins, here, after logging time, and on Jobs.
 
 ### Reading tickets in the hub
 
@@ -1590,6 +1602,27 @@ Up to 10 requests an hour are taken from each portal, and forms filled in by bot
 - **Switch off** makes the link show nothing until it's switched back on.
 
 Making, replacing and switching off links is recorded in the audit log.
+
+## Part 26: Changes waiting for Jira
+
+Admin (and the developers' admin page) shows **Changes waiting for Jira**: every change the hub is waiting to make in Jira, from every tile's queue. That covers:
+- PSC changes, PSC hand-offs to Condor or a quote, and customer copies;
+- WIP moves;
+- Jira list moves;
+- IMS;
+- service contract tokens and refunds;
+- contracts set up from Quoter.
+
+For each change it shows:
+- the item and what the change is, and who asked for it;
+- which tile it came from, how long it's waited and how many tries;
+- where it's got to: **Waiting its turn**, **Delayed** (waiting longer than 30 minutes), **Jira refused it… still trying** (with Jira's message), or **Stopped trying**.
+
+Stopped ones are listed first and marked in red. **Try again** resets one so it's tried on the next run. **Drop** stops the hub trying, so the change isn't made in Jira. Contract changes can only be tried again here; they're put right from the Service contracts tile. Each try-again and drop is recorded in the audit log.
+
+**Jira's "does not exist".** The hub's Jira account can see everything, so when Jira says an item "does not exist or you do not have permission", the hub treats it as deleted. In the Jira lists job, a deleted list is forgotten (a new one is found or made) and the job carries on, rather than stopping on it every run.
+
+**WIP "too many SQL variables".** D1 takes at most 100 values in one query. A WIP read of many changed items under different parents went over that, and the WIP job stopped there each time. Those reads are now split into smaller batches.
 
 ## Adding more apps later
 
