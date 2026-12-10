@@ -1198,6 +1198,7 @@ async function route(request, env, url, user) {
         rename: [C.rename, (r) => ({ action: 'Renamed', label: `${r.before} → ${r.name}` })],
         move: [C.move, (r) => ({ action: 'Moved', label: `${r.name} → ${r.to}` })],
         details: [C.details, (r) => ({ action: 'Changed the description or tags of', label: r.name })],
+        delete: [C.remove, (r) => ({ action: 'Deleted (to Drive\'s bin)', label: r.name })],
         folder: [C.newFolder, (r) => ({ action: 'Made a folder', label: r.name })],
         cover: [C.cover, (r) => ({ action: 'Changed the picture on a folder', label: r.picture ? `${r.name}: ${r.picture}` : `${r.name}: the newest picture in it` })],
         settings: [C.saveSettings, (r) => ({ action: 'Set the Content Library\'s Drive folder', label: r.name })],

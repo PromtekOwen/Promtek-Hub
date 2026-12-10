@@ -3921,3 +3921,19 @@ button.cl-tag { cursor: pointer; }
   .cl-cat-pic { border-radius: 18px; }
   .cl-cat-name { font-size: .95rem; }
 }
+
+.cl-acct { overflow-wrap: anywhere; user-select: all; }
+
+.cl-field { display: flex; flex-direction: column; gap: .25rem; }
+.cl-field > span { font-weight: 600; }
+.cl-tagbox { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; min-height: 2.75rem; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: text; }
+.cl-tagbox:focus-within { border-color: var(--brand-b); box-shadow: 0 0 0 3px var(--brand-hover); }
+.cl-chip { display: inline-flex; align-items: center; gap: .25rem; padding: .2rem .25rem .2rem .65rem; border-radius: 999px; background: var(--brand-hover); color: var(--blue-deep); font-size: .88rem; font-weight: 600; }
+.cl-chip button { border: 0; background: transparent; color: inherit; width: 1.35rem; height: 1.35rem; border-radius: 50%; display: grid; place-items: center; font-size: 1rem; line-height: 1; cursor: pointer; padding: 0; }
+.cl-chip button:hover, .cl-chip button:focus-visible { background: rgba(14, 98, 147, .2); }
+.cl-tagbox .cl-tagin { flex: 1 1 8rem; min-width: 6rem; border: 0; outline: none; background: transparent; padding: .3rem .2rem; font: inherit; box-shadow: none; }
+.cl-tagsug { flex-basis: 100%; margin: .15rem 0 0; padding: .3rem 0 0; list-style: none; border-top: 1px solid var(--line); max-height: 12rem; overflow-y: auto; }
+.cl-modal form { overflow-y: auto; }
+.cl-tagsug li { padding: .45rem .6rem; border-radius: 6px; cursor: pointer; font-weight: 400; }
+.cl-tagsug li.on, .cl-tagsug li:hover { background: var(--brand-hover); }
+.cl-del p { margin: 0 0 .5rem; overflow-wrap: anywhere; }

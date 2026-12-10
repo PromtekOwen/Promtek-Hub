@@ -30,6 +30,10 @@ const cleanName = (s) => String(s || '').replace(/[\u0000-\u001f]/g, '').trim().
 export const cleanTags = (list) => [...new Set((Array.isArray(list) ? list : String(list || '').split(','))
   .map((t) => String(t).replace(/\s+/g, ' ').trim().slice(0, 40)).filter(Boolean))].slice(0, 20);
 
+// The hub's Google account, as it has to be added in Drive.
+export function accountEmail(env) { try { return JSON.parse(env.GOOGLE_SERVICE_ACCOUNT || '{}').client_email || null; } catch { return null; } }
+const cantSee = (env, id) => refuse(`The hub's Google account can't see the Drive folder ${id}. Add ${accountEmail(env) || 'the hub\'s Google account'} to the shared drive it's in, as a Content manager or Manager, then press Refresh.`, 404);
+
 async function rootId(env) { return (await getState(env, 'content_root')) || env.CONTENT_FOLDER_ID || DEFAULT_ROOT; }
 
 // ---------- talking to Drive ----------
@@ -81,7 +85,8 @@ export async function read(env, { calls = 20, force = false } = {}) {
   let state = null;
   try { state = JSON.parse((await getState(env, 'content_read')) || 'null'); } catch { state = null; }
   if (!state || state.root !== root) {
-    const top = await driveJson(env, `/drive/v3/files/${encodeURIComponent(root)}?${ALL}&fields=id,name,mimeType,createdTime,modifiedTime,webViewLink`);
+    const top = await driveJson(env, `/drive/v3/files/${encodeURIComponent(root)}?${ALL}&fields=id,name,mimeType,createdTime,modifiedTime,webViewLink`)
+      .catch((err) => { throw err.status === 404 ? cantSee(env, root) : err; });
     if (top.mimeType !== FOLDER) throw refuse('The Content Library folder set in the settings isn\'t a folder.');
     calls -= 1;
     const now = new Date().toISOString();
@@ -333,6 +338,18 @@ export async function move(env, viewer, { id, to }) {
   return { ok: true, name: row.name, to: dest.name };
 }
 
+// Deleting sends the file to Drive's bin, where it can be restored for 30 days.
+export async function remove(env, viewer, { id }) {
+  mustManage(viewer);
+  const row = await fileRow(env, id);
+  if (row.folder) throw refuse('Folders are deleted in Drive.');
+  await google(env, `/drive/v3/files/${encodeURIComponent(row.id)}?${ALL}&fields=id`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ trashed: true }) })
+    .catch((err) => { throw err.status === 403 ? refuse(`Google won't let the hub's account delete files there: make it a Content manager (not a Contributor) of the shared drive. Google said: "${String(err.message).replace(/^Google Drive \d+: /, '')}"`, 403) : err; });
+  await env.DB.batch([env.DB.prepare('DELETE FROM content_files WHERE id = ?').bind(row.id), env.DB.prepare('DELETE FROM content_tags WHERE file_id = ?').bind(row.id),
+    env.DB.prepare('DELETE FROM content_covers WHERE file_id = ?').bind(row.id)]);
+  return { ok: true, name: row.name };
+}
+
 export async function details(env, viewer, { id, description, tags }) {
   mustManage(viewer);
   const row = await fileRow(env, id);
@@ -388,7 +405,7 @@ export async function settings(env, viewer) {
   try { state = JSON.parse((await getState(env, 'content_read')) || 'null'); } catch { state = null; }
   const counts = await env.DB.prepare('SELECT SUM(folder) AS folders, COUNT(*) - SUM(folder) AS files FROM content_files').first();
   const place = await whereIs(env, await rootId(env)).catch((err) => ({ error: err.message }));
-  return { root: await rootId(env), place, defaultRoot: DEFAULT_ROOT, readAt: state?.doneAt || null, reading: Boolean(state?.frontier?.length),
+  return { root: await rootId(env), place, account: accountEmail(env), defaultRoot: DEFAULT_ROOT, readAt: state?.doneAt || null, reading: Boolean(state?.frontier?.length),
     folders: Math.max(0, (counts?.folders || 0) - 1), files: counts?.files || 0, error: (await getState(env, 'content_error')) || null, configured: Boolean(env.GOOGLE_SERVICE_ACCOUNT) };
 }
 
@@ -396,7 +413,7 @@ export async function saveSettings(env, viewer, { root }) {
   if (!viewer?.isAdmin) throw refuse('Admin only.', 403);
   const id = String(root || '').match(/folders\/([A-Za-z0-9_-]{10,})/)?.[1] || String(root || '').trim();
   if (!/^[A-Za-z0-9_-]{10,}$/.test(id)) throw refuse('Paste the Drive folder\'s link or its ID.');
-  const f = await driveJson(env, `/drive/v3/files/${encodeURIComponent(id)}?${ALL}&fields=id,name,mimeType`).catch((err) => { throw refuse(err.status === 404 ? 'The hub can\'t see that folder: share it with the hub\'s Google account first.' : err.message); });
+  const f = await driveJson(env, `/drive/v3/files/${encodeURIComponent(id)}?${ALL}&fields=id,name,mimeType`).catch((err) => { throw err.status === 404 ? cantSee(env, id) : refuse(err.message); });
   if (f.mimeType !== FOLDER) throw refuse('That isn\'t a folder.');
   if (id !== await rootId(env)) {
     await setState(env, 'content_root', id);

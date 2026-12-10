@@ -267,10 +267,13 @@ function previewHtml() {
   } else if (e?.kind === 'move') {
     side = `<form data-cl-form="move"><label>Move to<select name="to">${folderOptions(null, x.parent)}</select></label>
       <div class="row"><button class="btn" type="submit"${S.busy ? ' disabled' : ''}>Move</button><button class="btn secondary" type="button" data-cl-cancel>Cancel</button></div></form>`;
+  } else if (e?.kind === 'delete') {
+    side = `<div class="cl-del"><p><b>Delete ${esc(x.name)}?</b></p>
+      <p class="muted small">It goes to the bin in Drive, where it can be restored for 30 days.</p>
+      <div class="row"><button class="btn danger" data-cl-delete${S.busy ? ' disabled' : ''}>Delete</button><button class="btn secondary" type="button" data-cl-cancel>Cancel</button></div></div>`;
   } else if (e?.kind === 'details') {
     side = `<form data-cl-form="details"><label>Description<textarea name="description" rows="4" maxlength="2000" placeholder="What it is and where it's been used">${esc(x.description || '')}</textarea></label>
-      <label>Tags<input name="tags" value="${esc(x.tags.join(', '))}" list="cl-tag-list" placeholder="Product, customer, campaign… separated by commas" autocomplete="off"></label>
-      <datalist id="cl-tag-list">${S.data.allTags.map((t) => `<option value="${esc(t)}"></option>`).join('')}</datalist>
+      <div class="cl-field"><span>Tags</span>${tagBoxHtml(x.tags)}</div>
       <p class="muted small">The description is saved in Drive too.</p>
       <div class="row"><button class="btn" type="submit"${S.busy ? ' disabled' : ''}>Save</button><button class="btn secondary" type="button" data-cl-cancel>Cancel</button></div></form>`;
   } else {
@@ -290,6 +293,7 @@ function previewHtml() {
       </div>
       ${manager() ? `<div class="cl-side-acts"><button class="linklike" data-cl-edit="details">${x.description || x.tags.length ? 'Edit description and tags' : 'Add a description and tags'}</button>
         <button class="linklike" data-cl-edit="rename">Rename</button><button class="linklike" data-cl-edit="move">Move</button>
+        <button class="linklike danger" data-cl-edit="delete">Delete</button>
         ${x.thumb && x.parent && x.parent !== S.data.root ? `<button class="linklike" data-cl-cover="${esc(x.id)}" data-folder="${esc(x.parent)}">Use as the picture for ${esc(byId.get(x.parent)?.name || 'its folder')}</button>` : ''}</div>` : ''}`;
   }
   return `<div class="cl-modal" role="dialog" aria-modal="true" aria-label="${esc(x.name)}" data-cl-backdrop>
@@ -318,8 +322,7 @@ function uploadHtml() {
         ${big.length ? `<p class="bad small">Files over 100 MB can't be uploaded here: put ${big.length === 1 ? 'it' : 'them'} straight into Drive.</p>` : ''}
         <label>Folder<select name="folder">${folderOptions(null, u.folder)}</select></label>
         <label>Description<textarea name="description" rows="3" maxlength="2000" placeholder="What it is and where it's been used (given to every file chosen)">${esc(u.description || '')}</textarea></label>
-        <label>Tags<input name="tags" list="cl-tag-list" value="${esc(u.tags || '')}" placeholder="Product, customer, campaign… separated by commas" autocomplete="off"></label>
-        <datalist id="cl-tag-list">${S.data.allTags.map((t) => `<option value="${esc(t)}"></option>`).join('')}</datalist>
+        <div class="cl-field"><span>Tags</span>${tagBoxHtml(splitTags(u.tags))}</div>
         <div class="row"><button class="btn" type="submit"${!files.length || u.running || big.length === files.length ? ' disabled' : ''}>${u.running ? 'Uploading…' : 'Upload'}</button>
           <button class="btn secondary" type="button" data-cl-close>Cancel</button></div>
       </form></div></div>`;
@@ -375,6 +378,102 @@ async function runUpload(form) {
   redraw();
 }
 
+// ---------- tags: chosen ones as bubbles, with suggestions from the tags already used ----------
+
+const splitTags = (v) => String(v || '').split(',').map((t) => t.trim()).filter(Boolean);
+const chipHtml = (t) => `<span class="cl-chip" data-tag="${esc(t)}">${esc(t)}<button type="button" data-cl-untag aria-label="Remove ${esc(t)}">×</button></span>`;
+function tagBoxHtml(tags = []) {
+  return `<div class="cl-tagbox" data-cl-tagbox>
+      ${tags.map(chipHtml).join('')}
+      <input class="cl-tagin" type="text" placeholder="${tags.length ? 'Add another' : 'Product, customer, campaign…'}" autocomplete="off" aria-label="Add a tag" role="combobox" aria-autocomplete="list" aria-expanded="false">
+      <input type="hidden" name="tags" value="${esc(tags.join(', '))}">
+      <ul class="cl-tagsug" role="listbox" hidden></ul>
+    </div>`;
+}
+const boxTags = (box) => [...box.querySelectorAll('.cl-chip')].map((c) => c.dataset.tag);
+function syncBox(box) {
+  const tags = boxTags(box);
+  box.querySelector('input[name="tags"]').value = tags.join(', ');
+  box.querySelector('.cl-tagin').placeholder = tags.length ? 'Add another' : 'Product, customer, campaign…';
+}
+function addTag(box, text) {
+  let t = String(text || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  const input = box.querySelector('.cl-tagin');
+  input.value = '';
+  if (t) {
+    // An existing tag keeps the way it's written, whatever the case typed.
+    t = S.data.allTags.find((x) => x.toLowerCase() === t.toLowerCase()) || t;
+    if (!boxTags(box).some((x) => x.toLowerCase() === t.toLowerCase())) input.insertAdjacentHTML('beforebegin', chipHtml(t));
+  }
+  syncBox(box);
+}
+function showSuggestions(box) {
+  const input = box.querySelector('.cl-tagin');
+  const list = box.querySelector('.cl-tagsug');
+  const q = input.value.trim().toLowerCase();
+  const have = new Set(boxTags(box).map((t) => t.toLowerCase()));
+  const found = S.data.allTags.filter((t) => !have.has(t.toLowerCase()) && (!q || t.toLowerCase().includes(q)))
+    .sort((a, b) => Number(!a.toLowerCase().startsWith(q)) - Number(!b.toLowerCase().startsWith(q)) || a.localeCompare(b)).slice(0, 8);
+  const typed = q && !found.some((t) => t.toLowerCase() === q) && !have.has(q) ? input.value.trim() : null;
+  const items = [...found.map((t) => ({ value: t, label: esc(t) })), ...(typed ? [{ value: typed, label: `Add <b>${esc(typed)}</b> as a new tag` }] : [])];
+  list.innerHTML = items.map((x, i) => `<li role="option" data-value="${esc(x.value)}" class="${i === 0 ? 'on' : ''}" aria-selected="${i === 0}">${x.label}</li>`).join('');
+  list.hidden = !items.length;
+  input.setAttribute('aria-expanded', String(!list.hidden));
+}
+function hideSuggestions(box) { const list = box.querySelector('.cl-tagsug'); list.hidden = true; box.querySelector('.cl-tagin').setAttribute('aria-expanded', 'false'); }
+function tagKey(e) {
+  const input = e.target;
+  const box = input.closest('[data-cl-tagbox]');
+  const list = box.querySelector('.cl-tagsug');
+  const items = [...list.querySelectorAll('li')];
+  const on = items.findIndex((li) => li.classList.contains('on'));
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !list.hidden && items.length) {
+    e.preventDefault();
+    const next = (on + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items.forEach((li, i) => { li.classList.toggle('on', i === next); li.setAttribute('aria-selected', String(i === next)); });
+    items[next].scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === ',' || (e.key === 'Tab' && input.value.trim())) {
+    if (e.key === 'Enter' || e.key === ',' || input.value.trim()) e.preventDefault();
+    const pick = !list.hidden && on >= 0 ? items[on].dataset.value : input.value;
+    if (String(pick || '').trim()) { addTag(box, pick); showSuggestions(box); }
+    return true;
+  }
+  if (e.key === 'Backspace' && !input.value) {
+    const chips = box.querySelectorAll('.cl-chip');
+    if (chips.length) { chips[chips.length - 1].remove(); syncBox(box); showSuggestions(box); }
+    return true;
+  }
+  if (e.key === 'Escape' && !list.hidden) { e.stopPropagation(); hideSuggestions(box); return true; }
+  return false;
+}
+document.addEventListener('focusin', (e) => { if (e.target.matches?.('.cl-tagin')) showSuggestions(e.target.closest('[data-cl-tagbox]')); });
+// Leaving the box: a moment later, so a button clicked below it doesn't move out from under the pointer.
+// Whatever was typed and not yet added becomes a tag, so it isn't lost.
+document.addEventListener('focusout', (e) => {
+  if (!e.target.matches?.('.cl-tagin')) return;
+  const input = e.target;
+  setTimeout(() => {
+    if (document.activeElement === input || !input.isConnected) return;
+    const box = input.closest('[data-cl-tagbox]');
+    if (input.value.trim()) addTag(box, input.value);
+    hideSuggestions(box);
+  }, 250);
+});
+function commitTags(form) { form.querySelectorAll('.cl-tagin').forEach((input) => { if (input.value.trim()) addTag(input.closest('[data-cl-tagbox]'), input.value); }); }
+// Choosing a suggestion: on mousedown, so the box doesn't lose focus first.
+document.addEventListener('mousedown', (e) => {
+  // Removing a bubble keeps the typing box focused, so nothing shifts under the pointer.
+  if (e.target.closest?.('[data-cl-untag]')) { e.preventDefault(); return; }
+  const li = e.target.closest?.('.cl-tagsug li');
+  if (!li) return;
+  e.preventDefault();
+  const box = li.closest('[data-cl-tagbox]');
+  addTag(box, li.dataset.value);
+  showSuggestions(box);
+});
+
 // ---------- events ----------
 
 function onDrag(e) {
@@ -403,6 +502,13 @@ async function onClick(e) {
     if (S.upload?.running) return;
     S.open = null; S.edit = null; S.upload = null; S.newFolder = false; S.picker = null; redraw(); return;
   }
+  if ((b = t('[data-cl-untag]'))) {
+    const box = b.closest('[data-cl-tagbox]'); const input = box.querySelector('.cl-tagin');
+    b.closest('.cl-chip').remove(); syncBox(box);
+    if (document.activeElement === input) showSuggestions(box); else input.focus();
+    return;
+  }
+  if ((b = t('[data-cl-tagbox]'))) { if (!e.target.matches('input')) b.querySelector('.cl-tagin').focus(); return; }
   if ((b = t('[data-cl-pick]'))) { S.picker = b.dataset.clPick; redraw(); return; }
   if ((b = t('[data-cl-cover]'))) {
     const folder = b.dataset.folder || S.picker;
@@ -426,6 +532,21 @@ async function onClick(e) {
   if ((b = t('[data-cl-tagpick]'))) { S.tag = b.dataset.clTagpick; S.open = null; S.folder = S.data.root; redraw(); return; }
   if ((b = t('[data-cl-edit]'))) { S.edit = { kind: b.dataset.clEdit }; redraw(); document.querySelector('.cl-side input, .cl-side select, .cl-side textarea')?.focus(); return; }
   if (t('[data-cl-cancel]')) { S.edit = null; redraw(); return; }
+  if ((b = t('[data-cl-delete]'))) {
+    const list = shownList();
+    const i = list.findIndex((y) => y.id === S.open);
+    S.busy = true; b.disabled = true;
+    try {
+      const r = await post('delete', { id: S.open });
+      H.toast(`${r.name} deleted: it's in Drive's bin for 30 days`);
+      // On to the next file, if there is one.
+      const next = list[i + 1] || list[i - 1] || null;
+      S.open = next ? next.id : null; S.edit = null;
+      await load(true);
+      if (S.open && !byId.has(S.open)) S.open = null;
+    } catch (err) { H.toast(err.message); }
+    S.busy = false; redraw(); return;
+  }
   if (t('[data-cl-copy]')) {
     const link = `${location.origin}/#/content?file=${S.open}`;
     try { await navigator.clipboard.writeText(link); H.toast('Link copied: it opens this file in the hub'); } catch { H.toast(link); }
@@ -442,7 +563,15 @@ async function onClick(e) {
 }
 
 function onInput(e) {
-  if (!here() || !S.data || e.target.id !== 'cl-q') return;
+  if (!here() || !S.data) return;
+  if (e.target.matches('.cl-tagin')) {
+    const box = e.target.closest('[data-cl-tagbox]');
+    // A comma typed or pasted: what's before it becomes a tag.
+    if (e.target.value.includes(',')) { const parts = e.target.value.split(','); const rest = parts.pop(); parts.forEach((p) => addTag(box, p)); e.target.value = rest.trimStart(); }
+    showSuggestions(box);
+    return;
+  }
+  if (e.target.id !== 'cl-q') return;
   S.q = e.target.value;
   const pos = e.target.selectionStart;
   redraw();
@@ -456,7 +585,7 @@ function onChange(e) {
   if (el.matches('[data-cl-filter]')) { S[el.dataset.clFilter] = el.value; redraw(); return; }
   if (el.matches('[data-cl-files]')) {
     const form = document.querySelector('[data-cl-form="upload"]');
-    if (form) { const fd = new FormData(form); Object.assign(S.upload, { folder: fd.get('folder') || S.upload.folder, description: fd.get('description') || '', tags: fd.get('tags') || '' }); }
+    if (form) { commitTags(form); const fd = new FormData(form); Object.assign(S.upload, { folder: fd.get('folder') || S.upload.folder, description: fd.get('description') || '', tags: fd.get('tags') || '' }); }
     S.upload.files = [...(S.upload.files || []), ...el.files];
     redraw();
   }
@@ -467,6 +596,7 @@ async function onSubmit(e) {
   if (!form || !here()) return;
   e.preventDefault();
   const kind = form.dataset.clForm;
+  commitTags(form);
   if (kind === 'upload') return runUpload(form);
   if (kind === 'root') return settingsSubmit(form);
   const fd = Object.fromEntries(new FormData(form).entries());
@@ -485,6 +615,7 @@ async function onSubmit(e) {
 
 function onKey(e) {
   if (!here() || !S.data) return;
+  if (e.target.matches?.('.cl-tagin') && tagKey(e)) return;
   if (e.key === 'Escape' && (S.open || S.upload || S.newFolder || S.picker) && !S.upload?.running) {
     if (S.edit) S.edit = null; else { S.open = null; S.upload = null; S.newFolder = false; S.picker = null; }
     redraw(); return;
@@ -511,6 +642,7 @@ function settingsHtml() {
   return `<section class="card"><h3 style="margin-top:0">Drive folder</h3>
       <p class="muted small">The Content Library shows this folder and everything in it, laid out as it is in Drive. Share the folder with the hub's Google account (as an editor, for uploads, renames and moves) before setting it here.</p>
       ${s.configured ? '' : '<p class="bad">The hub has no Google account set up (GOOGLE_SERVICE_ACCOUNT).</p>'}
+      ${s.account ? `<p class="small">The hub's Google account: <b class="cl-acct">${esc(s.account)}</b>. Add it as a member of the shared drive (Content manager or Manager).</p>` : ''}
       <form data-cl-form="root" class="cl-root"><label>Folder link or ID<input name="root" value="${esc(s.root)}" autocomplete="off"></label>
         <div class="row"><button class="btn secondary small" type="submit">Save</button></div></form>
       ${s.place ? `<p class="small">${s.place.error ? `<span class="bad">Couldn't check where the folder is: ${esc(s.place.error)}</span>`

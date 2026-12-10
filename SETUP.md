@@ -1670,8 +1670,9 @@ If Google refuses an upload over storage, the tile says which case it is, with G
 **Uploading and changing files**
 - **Upload:** files of up to 100 MB each go straight into the folder you're in, or the one chosen. Several can be uploaded at once, and files can be dropped onto the page. Put bigger files straight into Drive.
 - **Descriptions** are saved in Drive's own description field, so they show in Drive too. **Tags** are kept in the hub.
-- **Rename** keeps the file's ending if it's left off. **Move** goes to any folder in the library.
-- Uploads, renames, moves, new folders, category pictures and changes to descriptions and tags are recorded in the audit log. Files show as added by whoever uploaded them in the hub.
+- **Adding tags:** type, and the tags already used are suggested. Choose one (or press Enter, or type a comma) and it becomes a bubble, ready for the next. Anything new typed is added as a new tag. The × on a bubble removes it, as does Backspace in an empty box.
+- **Rename** keeps the file's ending if it's left off. **Move** goes to any folder in the library. **Delete** (after a check) sends the file to the shared drive's bin in Drive, where it can be restored for 30 days. The hub's account needs to be a **Content manager** of the shared drive to delete; folders are deleted in Drive.
+- Uploads, renames, moves, deletions, new folders, category pictures and changes to descriptions and tags are recorded in the audit log. Files show as added by whoever uploaded them in the hub.
 
 ## Adding more apps later
 
