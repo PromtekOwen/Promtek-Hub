@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS assets (key TEXT PRIMARY KEY, issue_id TEXT, summary TEXT, status TEXT, status_cat TEXT, category TEXT, make TEXT, model TEXT, serial TEXT, name TEXT, location TEXT, supplier TEXT, os TEXT, assignee_id TEXT, assignee_name TEXT, date_issued TEXT, purchase_date TEXT, purchase_price REAL, warranty_end TEXT, created_at TEXT, updated_at TEXT, synced_at TEXT, gone INTEGER NOT NULL DEFAULT 0, life_months INTEGER, eol_date TEXT, notes TEXT, ticket_key TEXT, retired_at TEXT, retired_by TEXT, retire_reason TEXT, disposed_at TEXT, disposed_by TEXT, disposal_method TEXT, disposal_ref TEXT, data_wiped INTEGER);
+CREATE INDEX IF NOT EXISTS idx_assets_assignee ON assets(assignee_id);
+CREATE INDEX IF NOT EXISTS idx_assets_status ON assets(status);
+CREATE TABLE IF NOT EXISTS asset_events (id INTEGER PRIMARY KEY AUTOINCREMENT, asset_key TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, who TEXT, detail TEXT, ticket_key TEXT, account_id TEXT);
+CREATE INDEX IF NOT EXISTS idx_asset_events_key ON asset_events(asset_key, at);
+CREATE TABLE IF NOT EXISTS asset_choices (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, value TEXT NOT NULL, parent TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, created_by TEXT, UNIQUE(kind, value, parent, category));

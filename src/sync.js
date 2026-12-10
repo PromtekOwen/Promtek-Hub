@@ -831,7 +831,7 @@ export async function snapshotWeek(env, weekStart) {
 // made) hands over to the one after, so quiet jobs never waste a run.
 const RECONCILE_EVERY_MS = 10 * 60 * 1000;
 const RECONCILE_RECENT_MS = 3 * 60 * 1000;
-const SLOTS = ['orders', 'categories', 'elo', 'bitbucket', 'mes', 'mes-sync', 'stage-split', 'stage-types', 'tracker', 'hourly-scan', 'hourly-jobs', 'hourly-quotes', 'contracts', 'psc', 'ims', 'staff', 'lists', 'wip', 'wip-history', 'invoice-history', 'capacity', 'customers', 'alerts'];
+const SLOTS = ['orders', 'categories', 'elo', 'bitbucket', 'mes', 'mes-sync', 'stage-split', 'stage-types', 'tracker', 'hourly-scan', 'hourly-jobs', 'hourly-quotes', 'contracts', 'psc', 'ims', 'staff', 'lists', 'wip', 'wip-history', 'invoice-history', 'capacity', 'customers', 'assets', 'alerts'];
 
 export async function runScheduled(rawEnv) {
   if (!(await getState(rawEnv, 'ledger_start'))) return;
@@ -1054,6 +1054,11 @@ export async function runScheduled(rawEnv) {
       const r = await attempt('WIP history from Jira', async () => (await import('./wip-history.js')).step(env));
       return r?.idle ? { idle: true } : r;
     },
+    // The asset register: read from Jira each hour, and its reminders once a day.
+    assets: () => onceAnHour('assets', async () => {
+      await attempt('Asset register', async () => (await import('./assets.js')).sync(env, { full: true }));
+      if (new Date().getUTCHours() === 7) await attempt('Asset reminders', async () => (await import('./assets.js')).daily(env));
+    }),
     alerts: async () => {
       // Without a mail relay there is nothing to send, so the waiting alerts aren't counted every run.
       if (!env.ALERT_WEBHOOK_URL) return { idle: true };
@@ -1087,5 +1092,5 @@ const SLOT_NAMES = {
   orders: 'Job backfill', categories: 'Finished categories', elo: 'ELO ratings', bitbucket: 'Bitbucket', mes: 'Condor Dev tickets',
   'mes-sync': 'Condor Dev to Jira', 'stage-split': 'Stage estimates', 'stage-types': 'Stage types', tracker: 'Timer stretches',
   'hourly-scan': 'Hourly: profiles and reminders', 'hourly-jobs': 'Hourly: estimates and disputes', 'hourly-quotes': 'Hourly: quotes and chart',
-  contracts: 'Service contracts', psc: 'PSC items', ims: 'IMS', staff: 'Staff involved', lists: 'Customer lists', wip: 'WIP full read', 'wip-history': 'WIP history from Jira', 'invoice-history': 'Invoice history', capacity: 'Capacity', customers: 'Customers', alerts: 'Alert email',
+  contracts: 'Service contracts', psc: 'PSC items', ims: 'IMS', staff: 'Staff involved', lists: 'Customer lists', wip: 'WIP full read', 'wip-history': 'WIP history from Jira', 'invoice-history': 'Invoice history', capacity: 'Capacity', customers: 'Customers', assets: 'Asset register', alerts: 'Alert email',
 };

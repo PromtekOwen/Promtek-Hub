@@ -90,6 +90,18 @@ export async function options(env) {
 // ---------- Assets ----------
 
 export async function myAssets(env, accountId, query = '') {
+  // From the asset register when it's been read; Jira otherwise.
+  try {
+    const A = await import('./assets.js');
+    const held = await env.DB.prepare('SELECT COUNT(*) AS n FROM assets').first();
+    if (held?.n) {
+      return (await A.assignedTo(env, accountId, query)).map((a) => ({
+        key: a.key, label: a.key, title: a.summary || '',
+        sublabel: [a.category, [a.make, a.model].filter(Boolean).join(' '), A.STATES.find(([k]) => k === A.stateOf(a.status))?.[2]].filter(Boolean).join(', '),
+        state: A.stateOf(a.status), serial: a.serial || null,
+      }));
+    }
+  } catch (err) { console.warn('Assets from the register:', err.message); }
   const clean = String(query || '').replace(/["\\]/g, '').trim();
   const jql = clean
     ? `project = ${ASSET_PROJECT} AND summary ~ "${clean}" ORDER BY updated DESC`
@@ -110,7 +122,7 @@ export async function myAssets(env, accountId, query = '') {
 
 // ---------- Raising and following requests ----------
 
-export async function raise(env, viewer, { category, urgency, summary, description, assetKey, attachments = [] }) {
+export async function raise(env, viewer, { category, urgency, summary, description, assetKey, maintenance = false, attachments = [] }) {
   const text = String(summary || '').trim();
   if (!text) throw new Error('A short summary is needed.');
   if (assetKey && !new RegExp(`^${ASSET_PROJECT}-\\d+$`, 'i').test(String(assetKey))) throw new Error('That isn\'t an asset.');
@@ -156,6 +168,16 @@ export async function raise(env, viewer, { category, urgency, summary, descripti
       });
     } catch (err) {
       notes.push(`The asset ${assetKey} could not be linked, but it is named in the description.`);
+    }
+  }
+
+  // The asset needs maintenance or a repair: moved to Maintenance Required with this ticket against it.
+  if (assetKey && maintenance) {
+    try {
+      const A = await import('./assets.js');
+      await A.maintenance(env, viewer, { key: String(assetKey).toUpperCase(), ticketKey: key, note: text });
+    } catch (err) {
+      notes.push(`${assetKey} couldn't be marked as needing maintenance: ${err.message}`);
     }
   }
 

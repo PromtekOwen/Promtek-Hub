@@ -1488,6 +1488,45 @@ The company chart is a controlled document. The chart and its page show the curr
 
 The hub publishes with the same Atlassian login it uses for Jira. That account needs permission to edit the IMS2.02 page in the PIMS space and to add attachments to it.
 
+## Part 24: Assets (the asset register)
+
+The Assets tile is the asset register. Jira's **ASSET** project stays the record. The hub reads every asset from it into D1, searches and reports on them, and moves them through the ASSET workflow:
+
+- **Asset Registered → Asset Assigned:** when an asset is assigned to someone.
+- **Asset Assigned → Maintenence Required:** when maintenance is requested, from the tile or from IT support.
+- **Maintenence Required → Asset Assigned or Asset Retired:** when a repair is marked successful or unsuccessful.
+- **Asset Retired → Disposed:** when its disposal is recorded.
+
+Retiring an asset that isn't in maintenance goes through the workflow's own steps.
+
+**Setting it up**
+
+1. Run every line of `schema-104.sql` in the D1 console.
+2. Deploy. Everyone can open the tile and add assets, and they can ask for maintenance on their own assets.
+3. On the Admin page, give **Manage assets** to whoever runs the register (IT). Developers and management have it already. With it they can:
+   - assign, hand back, edit, retire and dispose of assets;
+   - see costs and book value;
+   - use the tile's settings (the cog).
+4. In the tile's settings, set a **useful life** in months for each category (e.g. 36 for laptops). This is used for book value and end of life. Each asset can have its own instead.
+
+**New makes, models and other choices.** When an asset is saved with a make, model, category, location, supplier or operating system that isn't in Jira's drop-down yet, the hub adds it to that drop-down in Jira. It uses the hub's Jira account, which needs to be a Jira admin. If Jira refuses:
+
+- a make or model is saved as "Make Not Listed" or "Model Not Listed", with the name written in New Asset Make or New Asset Model;
+- a supplier or operating system is saved the same way, using its own "Not Listed" choice and text field;
+- the hub says this has happened.
+
+**Handing an asset back.** The ASSET workflow has no step from Asset Assigned back to Asset Registered. A handed-back asset therefore stays Asset Assigned, with no one assigned, and the hub says so. To have it go back to Asset Registered, add that transition in Jira (Project settings → Workflows → edit, then add a transition from Asset Assigned to Asset Registered). The hub uses it as soon as it exists.
+
+**Reminders.** Each morning, people with Manage assets are sent reminders under Assets in their notification settings:
+
+- warranties ending soon (the number of days ahead is set in the tile's settings);
+- assets reaching their end of life;
+- assets in for repair whose IT ticket has been resolved.
+
+**IT support.** IT support lists the assets assigned to the person signed in. Requesting maintenance on one raises an IT request and moves the asset to Maintenence Required, with the request's key against it.
+
+The hub reads the register from Jira every hour, and again while the tile is in use. **Read everything from Jira now** in the settings does it straight away.
+
 ## Adding more apps later
 
 Each app lives in its own folder under `public/apps/`, and gets one entry in `public/modules.js` with a name, description, link and icon. Set `comingSoon: true` to show a placeholder tile, or `adminOnly: true` to show it only to admins. Apps that need to save data get their own API routes in `src/index.js` and tables in the same database.

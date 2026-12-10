@@ -54,6 +54,7 @@ export const PERMISSIONS = {
   coshhManage: { name: 'Manage COSHH', about: 'Hear when COSHH assessments are due their yearly review, bring them in from Confluence and remove them', groups: ['management'], tile: 'coshh' },
   trainingManage: { name: 'Manage training and policies', about: 'Arrange tool box talks, publish policies, keep the training matrix and see who has acknowledged each', groups: ['management'], tile: 'training' },
   stockManage: { name: 'Manage stock', about: 'Stock items, locations, panel defaults and labels, and applying stock check counts', groups: ['developer', 'management', 'lead'], tile: 'stock' },
+  assetsManage: { name: 'Manage assets', about: 'Assign, hand back, retire and dispose of assets, edit them, close off repairs, and see their cost and value', groups: ['developer', 'management'], tile: 'assets' },
   stockLead: { name: 'Stock overrides', about: 'Set a work order\'s priority, move stock between work orders, and take stock back after Hardware complete', groups: ['developer', 'management', 'lead'], tile: 'stock' },
   jobDocs: { name: 'Job document settings', about: 'The Jobs settings cog: the kinds of job document, which are usual on each kind of category, and making new ones', groups: ['management', 'lead', 'developer'], tile: 'jobs' },
   featuresEdit: { name: 'Edit features', about: 'Change the wording on the Features page, hide or add lines, and write what\'s being worked on', groups: ['developer'] },
@@ -93,6 +94,7 @@ export const TILES = {
   org: { name: 'Company chart' },
   reports: { name: 'Reports', groups: ['management', 'lead'] },
   stock: { name: 'Stock', groups: ['developer'] },
+  assets: { name: 'Assets' },
   // Opened only by the people named in its own settings (and hub admins), never by a group.
   performance: { name: 'Performance', named: true },
 };

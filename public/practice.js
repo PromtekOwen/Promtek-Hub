@@ -1271,8 +1271,8 @@ async function answer(p, q, method, body) {
   };
   if (p === '/api/it/requests') return { requests: world.it.map((r) => ({ ...r, url: '#' })) };
   if (p === '/api/it/assets') return { assets: [
-    { key: 'ASSET-1042', label: 'ASSET-1042', title: 'Dell Latitude 5440 laptop', sublabel: 'Laptop, In use' },
-    { key: 'ASSET-1187', label: 'ASSET-1187', title: 'Samsung Galaxy A54 phone', sublabel: 'Phone, In use' },
+    { key: 'ASSET-1042', label: 'ASSET-1042', title: 'Dell Latitude 5440 laptop', sublabel: 'Hardware - Laptop, Dell Latitude 5440, Assigned', state: 'assigned', serial: '7HX2LQ3' },
+    { key: 'ASSET-1187', label: 'ASSET-1187', title: 'Samsung Galaxy A54 phone', sublabel: 'Hardware - Phone, Samsung Galaxy A54, Assigned', state: 'assigned' },
   ].filter((a) => !q.get('q') || a.title.toLowerCase().includes(q.get('q').toLowerCase())) };
   if (p === '/api/it/raise') {
     const key = `IT-${330 + world.it.length}`;

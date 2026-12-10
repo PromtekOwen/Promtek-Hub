@@ -3684,3 +3684,51 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .st-suggested .st-chip { cursor: default; }
 .st-mustscan-note { margin: .25rem 0 .6rem; }
 .st-out.st-out-inline[open] { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 60; margin: 0; box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+
+/* Assets: the register */
+.as-top { justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.as-top .tabs { margin: 0; }
+.as-note { background: var(--tint); border-radius: 10px; padding: .55rem .8rem; }
+.as-summary { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; align-items: baseline; margin: .25rem 0 .8rem; }
+.as-filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.as-filters input[type=search] { flex: 1 1 260px; min-width: 0; }
+.as-filters select { flex: 0 1 auto; max-width: 220px; }
+.as-table tbody tr[data-as-open] { cursor: pointer; }
+.as-table tbody tr[data-as-open]:hover, .as-table tbody tr[data-as-open]:focus-visible { background: var(--tint); outline: none; }
+.as-state { display: inline-block; font-size: .78rem; font-weight: 700; border-radius: 999px; padding: .12rem .55rem; white-space: nowrap; background: var(--tint); color: var(--ink); }
+.as-state.assigned { background: rgba(31, 122, 77, .14); color: var(--ok); }
+.as-state.registered { background: rgba(42, 120, 214, .13); color: var(--blue); }
+.as-state.maintenance { background: rgba(214, 120, 26, .16); color: #b25b00; }
+.as-state.retired, .as-state.disposed { background: rgba(120, 120, 120, .16); color: var(--muted); }
+.as-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .8rem; }
+.as-card h3 { margin: .35rem 0 .25rem; }
+.as-detail .as-acts { flex-wrap: wrap; gap: .5rem; margin: .9rem 0; }
+.as-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .7rem 1.2rem; margin: .6rem 0 0; }
+.as-grid dt { font-size: .78rem; color: var(--muted); }
+.as-grid dd { margin: .1rem 0 0; font-weight: 600; }
+.as-notes { white-space: pre-wrap; background: var(--tint); border-radius: 10px; padding: .6rem .8rem; }
+.as-action { border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem; margin: .4rem 0 1rem; display: grid; gap: .6rem; max-width: 560px; }
+.as-action h4 { margin: 0; }
+.as-history, .as-list, .as-added, .as-jira { list-style: none; margin: 0; padding: 0; }
+.as-history li, .as-list li { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: .5rem 0; border-top: 1px solid var(--line); }
+.as-list li { cursor: pointer; }
+.as-list li:hover, .as-list li:focus-visible { background: var(--tint); outline: none; }
+.as-added li, .as-jira li { padding: .25rem 0; }
+.as-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .7rem 1rem; }
+.as-fields .wide { grid-column: 1 / -1; }
+.as-fields label, .as-action label, .as-life label { display: flex; flex-direction: column; gap: .25rem; }
+.as-life { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: .6rem 1rem; }
+.as-combo { position: relative; display: block; }
+.as-combo input { width: 100%; }
+.as-combo-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 50; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); max-height: 280px; overflow: auto; padding: .25rem; }
+.as-combo-opt { display: flex; justify-content: space-between; gap: .6rem; width: 100%; text-align: left; background: none; border: 0; border-radius: 7px; padding: .5rem .6rem; font: inherit; font-weight: 500; color: var(--ink); cursor: pointer; }
+.as-combo-opt small { color: var(--muted); font-weight: 400; }
+.as-combo-opt.on, .as-combo-opt:hover { background: var(--tint); }
+.as-combo-opt.add { color: var(--blue); font-weight: 700; }
+.as-combo-empty { display: block; padding: .5rem .6rem; color: var(--muted); }
+/* IT support: the assets assigned to you */
+.it-assets li { align-items: center; }
+.it-asset-btns { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.it-maint-check { font-weight: 500; }
+.it-maint-check input { width: auto; flex: none; margin: 0; }
+.as-acts .linklike, .as-acts a.linklike { font-size: .88rem; font-weight: 700; }

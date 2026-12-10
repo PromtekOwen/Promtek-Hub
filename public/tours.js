@@ -363,6 +363,7 @@ export const TOURS = {
       { target: '#it-photos', title: 'Photos', text: 'Add photos if they help, such as an error on screen.' },
       { act: 'click', target: '[data-it="send"]', title: 'Send it', text: 'Tap Send to IT. It\'s raised in your name.' },
       { target: () => document.querySelector('#view .list'), title: 'Following it up', text: 'It appears in your open requests, with its status and who has it.' },
+      { optional: true, target: '.it-assets', title: 'Your assets', text: 'The kit assigned to you in the asset register. Request maintenance raises a request for it and marks it as needing maintenance until IT marks it repaired; Ask for support raises one about it without that.' },
     ],
   },
 
@@ -608,6 +609,14 @@ export const TOURS = {
   '#/custfeedback': {
     steps: [
       { target: '#view', title: 'Customer feedback', text: 'What customers say after a visit or a finished job: their scores and comments, newest first, and how the scores are moving.' },
+    ],
+  },
+  '#/assets': {
+    steps: [
+      { target: () => document.querySelector('.as-tabs') || document.querySelector('#view'), title: 'The asset register', text: 'Every asset we own, kept in Jira\'s ASSET project. Register lists and searches them; Yours is the kit assigned to you. Those who manage assets also get Due (repairs, warranties, end of life and gaps to fill) and Value.' },
+      { optional: true, target: '.as-filters', title: 'Find one', text: 'Search by key, name, serial number, make, model or person, and narrow by status, category, location or who has it. Download saves what\'s shown as a spreadsheet.' },
+      { optional: true, target: '.as-table', title: 'Open one', text: 'Tap an asset for its details, its history and what can be done with it: assign it, hand it back, send it for maintenance, mark a repair done, retire it and record how it was disposed of. Each step moves it through Jira\'s workflow for you.' },
+      { target: '[data-as-add]', title: 'Add an asset', text: 'Anyone can add one. Category, make and model narrow as you type, a category to the makes used under it and a make to its models; anything new is added to the list, here and in Jira.' },
     ],
   },
   '#/coshh': {

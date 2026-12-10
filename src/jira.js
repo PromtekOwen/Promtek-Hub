@@ -8,7 +8,7 @@ export async function jira(env, path, init = {}) {
   // An issue in a path is always a plain key or id, so nothing typed into the hub
   // can steer a request to a different part of Jira.
   const issue = String(path).match(/^\/rest\/(?:api\/3|agile\/1\.0)\/issue\/([^/?#]+)/);
-  if (issue && !/^([A-Za-z][A-Za-z0-9_]*-\d+|\d+)$/.test(decodeURIComponent(issue[1]))) throw badInput('That isn\'t a Jira item.');
+  if (issue && issue[1] !== 'createmeta' && !/^([A-Za-z][A-Za-z0-9_]*-\d+|\d+)$/.test(decodeURIComponent(issue[1]))) throw badInput('That isn\'t a Jira item.');
   const res = await jiraFetch(env, path, {
     ...init,
     headers: {

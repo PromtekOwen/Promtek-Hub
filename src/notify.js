@@ -72,6 +72,12 @@ export const EVENTS = {
   ],
   nearmiss: [{ id: 'near-miss', label: 'Near miss reported', about: 'Someone reports a near miss', app: true, email: true }],
   feedback: [{ id: 'feedback', label: 'Feedback to read', about: 'Feedback is waiting to be read or posted', app: true, email: true }],
+  assets: [
+    { id: 'asset-assigned', label: 'An asset assigned to you', about: 'A laptop, phone or other asset is now yours to look after', app: true, email: true },
+    { id: 'asset-maintenance', label: 'Maintenance asked for', about: 'Someone has asked for maintenance on an asset (for those who manage assets)', app: true, email: true },
+    { id: 'asset-repair', label: 'Repairs to close off', about: 'An asset\'s IT ticket is resolved, so its repair needs marking successful or not (for those who manage assets)', app: true, email: false },
+    { id: 'asset-due', label: 'Warranty and end of life', about: 'An asset\'s warranty or useful life ends soon (for those who manage assets)', app: true, email: false },
+  ],
   vehicles: [{ id: 'vehicle-expiry', label: 'MOT, tax or insurance due', about: 'A vehicle date is coming up or has passed', app: true, email: true }],
   requests: [{ id: 'request', label: 'Hub requests', about: 'A request is made, or yours moves on', app: true, email: true }],
   hub: [

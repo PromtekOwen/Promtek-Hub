@@ -1,8 +1,8 @@
 // Promtek Hub service worker: lets the hub install as an app and open with a
 // cached shell when the connection drops. API data is never cached.
-const CACHE = 'promtek-hub-v16';
+const CACHE = 'promtek-hub-v17';
 const SHELL = [
-  '/', '/index.html', '/styles.css', '/theme.js', '/phone-tables.js', '/app.js', '/dropdown.js', '/line-list.js', '/label-pdf.js', '/jobs-timeline.js', '/station-ui.js', '/scan-enter.js', '/modules.js', '/tours.js', '/practice.js', '/practice-stock.js', '/manifest.webmanifest',
+  '/', '/index.html', '/styles.css', '/theme.js', '/phone-tables.js', '/app.js', '/dropdown.js', '/line-list.js', '/label-pdf.js', '/jobs-timeline.js', '/station-ui.js', '/assets-ui.js', '/scan-enter.js', '/modules.js', '/tours.js', '/practice.js', '/practice-stock.js', '/manifest.webmanifest',
   '/logo-white.png', '/icon-192.png', '/icon-512.png', '/favicon-32.png',
 ];
 

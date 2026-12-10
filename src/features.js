@@ -11,7 +11,7 @@
 
 export const FEATURE_TILES = {
   general: 'General', xp: 'XP & rank', time: 'My time', condor: 'Condor Dev', quotes: 'Sales', jobs: 'Jobs', obsolescence: 'Obsolescence',
-  pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', coshh: 'COSHH', nearmiss: 'Near misses',
+  pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', assets: 'Assets', coshh: 'COSHH', nearmiss: 'Near misses',
   psc: 'PSC', contracts: 'Service contracts', capacity: 'Capacity', ims: 'IMS', training: 'Training & Policy', wip: 'WIP', invoicing: 'Invoicing',
   calls: '8x8 calls', it: 'IT support', requests: 'Requests', feedback: 'Feedback', vehicles: 'Vehicles', eotq: 'Employee of the Quarter',
   shop: 'XP shop', org: 'Company chart', reports: 'Reports', performance: 'Performance', admin: 'Admin',
@@ -49,6 +49,13 @@ export const FEATURES = [
   f('time', 'daystrip', 'A strip of what\'s already logged on the day, with gaps to tap and overlaps shown in red'),
   f('time', 'moveon', 'Move the Jira item on when you log time to it'),
   f('time', 'overtime', 'A running overtime balance carried from week to week'),
+  f('assets', 'register', 'The asset register: every asset from Jira\'s ASSET project, searchable and filterable, with who has it, where it is and its history', '2026-11-28'),
+  f('assets', 'add', 'Add an asset in the hub; category, make and model narrow as you type, and a new make, model, supplier or location is added to Jira\'s own lists', '2026-11-28'),
+  f('assets', 'workflow', 'Assigning, maintenance, repair successful or not, retiring and disposal move the asset through Jira\'s workflow, one step at a time', '2026-11-28'),
+  f('assets', 'disposal', 'Disposal records how, when, a certificate or reference, and whether the data was wiped', '2026-11-28'),
+  f('assets', 'value', 'Cost, book value by straight-line depreciation over a useful life by category, and end of life', '2026-11-28'),
+  f('assets', 'due', 'Reminders of warranties ending, end of life and IT tickets resolved on assets in for repair', '2026-11-28'),
+  f('general', 'itassets', 'IT support lists the assets assigned to you, to request maintenance or ask for support on one', '2026-11-28'),
   f('time', 'holiday', 'Holiday counts as a normal day in the overtime balance, and holiday beyond the year\'s allowance is taken as time off in lieu', '2026-11-28'),
   f('time', 'bankholidays', 'Bank holidays count as days off, so nothing is expected and any work on them is overtime', '2026-11-28'),
   f('time', 'development', 'Personal development counts as no more than a normal day in the overtime balance', '2026-11-28'),

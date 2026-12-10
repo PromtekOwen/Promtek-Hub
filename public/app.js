@@ -768,6 +768,14 @@ const pages = {
     },
   },
 
+  '#/assets': {
+    band: () => '<h1>Assets</h1><p>Every asset we own: who has it, where it is, and its life from registered to disposed of.</p>',
+    async render() {
+      const ui = await assetsUi();
+      return ui.render();
+    },
+  },
+
   '#/performance': {
     band: () => '<h1>Performance</h1><p>What each department costs, what its time is worth in Units, and how it\'s doing.</p>',
     async render() {
@@ -841,7 +849,10 @@ const pages = {
     async render() {
       if (!me.linked) return notLinkedCard();
       if (!itOptions) itOptions = await api('/api/it/options');
-      return itForm ? itFormHtml() : itHomeHtml(await api('/api/it/requests'));
+      if (itForm) return itFormHtml();
+      const [reqs, mine] = await Promise.all([api('/api/it/requests'), api('/api/it/assets').catch(() => ({ assets: [] }))]);
+      itAssetsMine = mine.assets || [];
+      return itHomeHtml(reqs, itAssetsMine);
     },
   },
 
@@ -2495,6 +2506,7 @@ async function renderSettings(route) {
   if (route === '#/feedback') settingsData.feedback = await api('/api/feedback/settings').catch((err) => ({ error: err.message }));
   if (route === '#/jobs' && !jsData) await jobsSettingsLoad();
   if (route === '#/stock') settingsData.stock = await (await stockUi()).settingsRender();
+  if (route === '#/assets') settingsData.assets = await (await assetsUi()).settingsRender();
   if (route === '#/performance') settingsData.performance = await (await perfUi()).settingsRender();
   const back = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-settings="close">Back to the app</button></div>`;
   if (me.user.isAdmin) await loadAccess().catch(() => null);
@@ -3775,8 +3787,21 @@ let itOptions = null;
 let itServiceDeskId = null;
 let itForm = null;
 let itAssets = [];
+let itAssetsMine = [];
 
-function itHomeHtml(data) {
+// The kit assigned to someone, from the asset register: maintenance or support for any of it.
+function itMineHtml(assets) {
+  if (!assets.length) return '';
+  return `<h2>Your assets</h2>
+    <ul class="list it-assets">${assets.map((a) => `<li>
+      <span class="title"><strong>${esc(a.key)}</strong> ${esc(a.title)}</span>
+      <span class="sub">${esc(a.sublabel)}${a.serial ? `, serial ${esc(a.serial)}` : ''}</span>
+      <span class="it-asset-btns">${a.state === 'maintenance' ? '<span class="tag">Maintenance asked for</span>' : `<button class="btn secondary small" data-it-maint="${esc(a.key)}">Request maintenance</button>`}
+        <button class="linklike" data-it-help="${esc(a.key)}">Ask for support</button></span>
+    </li>`).join('')}</ul>`;
+}
+
+function itHomeHtml(data, mine = []) {
   const row = (r) => `<li>
       <span class="title"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.key)}</a> ${esc(r.summary)}</span>
       <span class="sub">${esc(r.status)}${r.priority ? `, ${esc(r.priority)}` : ''}, with ${esc(r.assignee)}</span>
@@ -3792,7 +3817,8 @@ function itHomeHtml(data) {
     <h2>Open</h2>
     ${open.length ? `<ul class="list">${open.map(row).join('')}</ul>`
       : `<div class="card"><p class="muted">${data.error ? esc(data.error) : 'Nothing open.'}</p></div>`}
-    ${closed.length ? `<h2>Recently closed</h2><ul class="list">${closed.map(row).join('')}</ul>` : ''}`;
+    ${closed.length ? `<h2>Recently closed</h2><ul class="list">${closed.map(row).join('')}</ul>` : ''}
+    ${itMineHtml(mine)}`;
 }
 
 function itFormHtml() {
@@ -3808,10 +3834,11 @@ function itFormHtml() {
         </button>`).join('')}</div>`;
   }
   const category = itOptions.categories.find((c) => c.id === f.category);
-  const assets = itAssets.length ? `<div class="options" style="margin-top:.5rem">${itAssets.map((a) => `
+  const shown = f.assetPicked && !itAssets.some((a) => a.key === f.assetPicked.key) ? [f.assetPicked, ...itAssets] : itAssets;
+  const assets = shown.length ? `<div class="options" style="margin-top:.5rem">${shown.map((a) => `
       <button class="option${f.assetKey === a.key ? ' on' : ''}" data-it-asset="${esc(a.key)}">
         <span class="option-main"><strong>${esc(a.label)} ${esc(a.title)}</strong><span class="muted">${esc(a.sublabel)}</span></span>
-      </button>`).join('')}</div>` : '<p class="muted" style="margin:.5rem 0 0">Nothing assigned to you. Search above if it relates to a particular piece of kit.</p>';
+      </button>`).join('')}</div>${f.assetKey ? `<label class="inline-check it-maint-check" style="margin-top:.6rem"><input type="checkbox" id="it-maint" ${f.maintenance ? 'checked' : ''}> It needs maintenance or a repair: ${esc(f.assetKey)} shows as Maintenance required until IT marks it repaired</label>` : ''}` : '<p class="muted" style="margin:.5rem 0 0">Nothing assigned to you. Search above if it relates to a particular piece of kit.</p>';
 
   return `<div class="card">
       <p class="muted" style="margin:0">${esc(category.label)}</p>
@@ -3843,7 +3870,18 @@ async function itControl(action, value) {
   const collect = () => {
     itForm.summary = document.getElementById('it-summary')?.value.trim() ?? itForm.summary;
     itForm.description = document.getElementById('it-detail')?.value.trim() ?? itForm.description;
+    const m = document.getElementById('it-maint');
+    if (m) itForm.maintenance = m.checked;
   };
+  // From Your assets (here or in the Assets tile): a request about that asset, maintenance or support.
+  if (action === 'maint' || action === 'help') {
+    const a = value && typeof value === 'object' ? value : (itAssetsMine.find((x) => x.key === value) || { key: value, label: value, title: '', sublabel: '' });
+    itForm = { attachments: [], assetKey: a.key, assetPicked: a, maintenance: action === 'maint', category: action === 'maint' ? 'hardware-fault' : null,
+      summary: action === 'maint' ? `${a.title || a.key} needs maintenance` : '' };
+    itAssets = (await api('/api/it/assets').catch(() => ({ assets: [] }))).assets;
+    if (location.hash !== '#/it') { location.hash = '#/it'; return; }
+    return render();
+  }
   if (action === 'new') { itForm = { attachments: [] }; itAssets = []; return render(); }
   if (action === 'cancel') { itForm = null; return render(); }
   if (action === 'category') {
@@ -3852,7 +3890,13 @@ async function itControl(action, value) {
     return render();
   }
   if (action === 'urgency') { collect(); itForm.urgency = value; return render(); }
-  if (action === 'asset') { collect(); itForm.assetKey = itForm.assetKey === value ? null : value; return render(); }
+  if (action === 'asset') {
+    collect();
+    itForm.assetKey = itForm.assetKey === value ? null : value;
+    itForm.assetPicked = itForm.assetKey ? (itAssets.find((a) => a.key === value) || itForm.assetPicked) : null;
+    if (!itForm.assetKey) itForm.maintenance = false;
+    return render();
+  }
   if (action === 'send') {
     collect();
     const out = document.getElementById('it-result');
@@ -18347,6 +18391,10 @@ view.addEventListener('click', async (event) => {
   if (itUrg) return itControl('urgency', itUrg.dataset.itUrgency);
   const itAsset = event.target.closest('[data-it-asset]');
   if (itAsset) return itControl('asset', itAsset.dataset.itAsset);
+  const itMaint = event.target.closest('[data-it-maint]');
+  if (itMaint) return itControl('maint', itMaint.dataset.itMaint);
+  const itHelp = event.target.closest('[data-it-help]');
+  if (itHelp) return itControl('help', itHelp.dataset.itHelp);
 
   const vehView = event.target.closest('[data-veh-view]');
   if (vehView) return vehicleControl('view', vehView.dataset.vehView);
@@ -18558,6 +18606,7 @@ const WAITING_FOR = {
   '#/docs': () => 'Loading the documents',
   '#/custfeedback': () => 'Loading customer feedback',
   '#/stock': () => 'Loading stock',
+  '#/assets': () => 'Loading the asset register',
   '#/performance': () => 'Loading performance',
   '#/features': () => 'Loading features',
   '#/quotes': () => (quotesView?.kind === 'new' ? 'Fetching customers from Jira' : quotesOpenRefresh ? 'Reading quotes from Jira' : 'Loading'),
@@ -18599,6 +18648,7 @@ const TILE_SETTINGS = {
   '#/invoicing': { label: 'Invoicing settings', render: () => settingsInvoicingHtml(), who: 'Admins and management.', can: 'wip' },
   '#/wip': { label: 'WIP settings', render: () => settingsWipHtml(), who: 'Management and admins.', can: 'wip' },
   '#/jobs': { label: 'Jobs settings', render: () => settingsJobsHtml(), who: 'Admins, team leads, Management and developers.', can: 'jobDocs' },
+  '#/assets': { label: 'Asset settings', render: () => settingsData.assets || '', who: 'Admins, and those given Manage assets.', can: 'assetsManage' },
   '#/stock': { label: 'Stock settings', render: () => settingsData.stock || '', who: 'Admins, team leads, management and developers.', can: 'stockManage' },
   '#/performance': { label: 'Performance settings', render: () => settingsData.performance || '', who: 'Admins and the people given access below.', tile: 'performance' },
 };
@@ -20014,7 +20064,7 @@ async function trChange(event) {
 // ---------- Notifications: the bell, and what each tile tells you about ----------
 
 // Tiles with something to tell you about, by page. Home holds "everything else".
-const NOTIFY_TILES = { '#/stock': 'stock', '#/': 'hub', '#/psc': 'psc', '#/ims': 'ims', '#/quotes': 'quotes', '#/jobs': 'jobs', '#/xp': 'xp', '#/time': 'time',
+const NOTIFY_TILES = { '#/assets': 'assets', '#/stock': 'stock', '#/': 'hub', '#/psc': 'psc', '#/ims': 'ims', '#/quotes': 'quotes', '#/jobs': 'jobs', '#/xp': 'xp', '#/time': 'time',
   '#/condor': 'condor', '#/contracts': 'contracts', '#/training': 'training', '#/nearmiss': 'nearmiss', '#/feedback': 'feedback', '#/vehicles': 'vehicles', '#/requests': 'requests' };
 const NOTIFY_ROUTE = Object.fromEntries(Object.entries(NOTIFY_TILES).map(([r, t]) => [t, r]));
 const notifyTileName = (tile) => (tile === 'hub' ? 'Everything else' : MODULES.find((m) => m.id === tile)?.name || tile.toUpperCase());
@@ -21326,6 +21376,13 @@ async function quoteStatusUi() {
   quoteStatusMod ||= await import('./quote-status-ui.js');
   quoteStatusMod.init({ api, esc, toast, saveFile, render, me: () => me, openQuote: (id) => { quotesView = { kind: 'quote', id }; window.scrollTo(0, 0); return render(); } });
   return quoteStatusMod;
+}
+
+let assetsMod = null;
+async function assetsUi() {
+  assetsMod ||= await import('./assets-ui.js');
+  assetsMod.init({ api, esc, toast, saveFile, me: () => me, openIt: (kind, asset) => itControl(kind === 'maint' ? 'maint' : 'help', asset) });
+  return assetsMod;
 }
 
 let stockMod = null;

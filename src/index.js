@@ -313,7 +313,7 @@ async function devRoute(request, env, url, real) {
 
 // The requests that belong to one tile alone.
 const TILE_APIS = {
-  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'],
+  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'], assets: ['/api/assets/'],
   requests: ['/api/requests'], feedback: ['/api/feedback'], stock: ['/api/stock'], performance: ['/api/performance/'], vehicles: ['/api/vehicles'], eotq: ['/api/eotq'], nearmiss: ['/api/nearmiss'],
 };
 
@@ -1155,6 +1155,32 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/it/assets') return json({ assets: await It.myAssets(env, user.accountId, url.searchParams.get('q')) });
     if (method === 'GET' && pathname === '/api/it/requests') return json(await It.myRequests(env, user, { all: url.searchParams.get('all') === '1' }));
     if (method === 'POST' && pathname === '/api/it/raise') return json(await It.raise(env, user, body));
+  }
+
+  if (pathname.startsWith('/api/assets/')) {
+    const A = await import('./assets.js');
+    const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
+    const q = (k) => url.searchParams.get(k);
+    const what = pathname.slice('/api/assets/'.length);
+    if (method === 'GET') {
+      const gets = {
+        list: () => A.list(env, user, { refresh: q('refresh') !== '0' }),
+        asset: () => A.get(env, user, q('key')),
+        choices: () => A.choices(env, user),
+        settings: () => A.settings(env, user),
+      };
+      if (gets[what]) return json(await gets[what]());
+    }
+    if (method === 'POST') {
+      const posts = { create: A.create, update: A.update, assign: A.assign, unassign: A.unassign, maintenance: A.maintenance, repaired: A.repaired, retire: A.retire, dispose: A.dispose, choice: A.addChoice, 'choice-remove': A.removeChoice, settings: A.setSettings };
+      if (posts[what]) {
+        const r = await posts[what](env, user, body);
+        if (['create', 'retire', 'dispose', 'assign', 'unassign'].includes(what)) {
+          await Audit.record(env, user, { area: 'Assets', action: { create: 'Added an asset', retire: 'Retired an asset', dispose: 'Disposed of an asset', assign: 'Assigned an asset', unassign: 'Recorded an asset handed back' }[what], subjectType: 'asset', subjectId: r.asset?.key || body.key, label: `${r.asset?.key || body.key}: ${r.asset?.summary || ''}` }).catch(() => {});
+        }
+        return json(r);
+      }
+    }
   }
 
   if (pathname.startsWith('/api/vehicles')) {
