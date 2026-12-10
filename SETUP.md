@@ -1642,11 +1642,15 @@ The **Content Library** tile shows the Marketing team's Drive folder, organised 
 **Turning it on**
 1. Run `schema-107.sql` in the D1 console.
 2. Share the Drive folder with the hub's Google account (the `client_email` in GOOGLE_SERVICE_ACCOUNT) as an **Editor**. Editor is needed for uploads, renames and moves.
-3. The folder is set already (`1p3yRgkmFyy4h4tl_ZWwIb947QiYm_8a3`). An admin can change it in the tile's settings by pasting another folder's Drive link.
+3. The folder is set already (`1xlSS3McS4hljYJW0oZnMDUd-p5gnBfNr`). An admin can change it in the tile's settings by pasting another folder's Drive link.
 
 Opening the tile the first time reads the folder from Drive. After that, it's read again every 15 minutes, or straight away with **Refresh**. Files added, renamed, moved or deleted in Drive show in the tile after that read.
 
-**Uploads need a shared drive.** Google gives service accounts no storage of their own, so the hub's account can only add files to a folder in a **shared drive**. If the folder is in someone's own My Drive, browsing and downloading work, but uploads and new folders are refused. In that case the tile says to move the folder into a shared drive, with the hub's account as a member.
+**Uploads need a shared drive.** Google gives service accounts no storage of their own, so the hub's account can only add files to a folder in a **shared drive**. If the folder is in someone's own My Drive, browsing and downloading work, but uploads and new folders are refused. The tile's settings show where the folder really is: in a shared drive (by name), or in someone's own My Drive. A folder can be shared with people and still sit in someone's My Drive.
+
+If Google refuses an upload over storage, the tile says which case it is, with Google's own words:
+- **The folder is in a My Drive.** Move it into the shared drive.
+- **Google says the storage is full.** Files in a shared drive count against the company's Google Workspace storage; check it in the Google Admin console, under Storage.
 
 **Who can do what**
 - **Everyone** can open the tile. They can browse, search, filter, preview and download. Change this under Admin, Who can use what.

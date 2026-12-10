@@ -5,7 +5,7 @@
 // Descriptions are Drive's own description field, so they show in Drive too; tags are kept in the hub.
 import { getState, setState } from './sync.js';
 
-export const DEFAULT_ROOT = '1p3yRgkmFyy4h4tl_ZWwIb947QiYm_8a3';
+export const DEFAULT_ROOT = '1xlSS3McS4hljYJW0oZnMDUd-p5gnBfNr';
 const GOOGLE = 'https://www.googleapis.com';
 const FOLDER = 'application/vnd.google-apps.folder';
 const SHORTCUT = 'application/vnd.google-apps.shortcut';
@@ -256,13 +256,13 @@ export async function upload(env, viewer, request, url) {
   // A resumable upload: the session first, then the bytes streamed straight through.
   const start = await google(env, `${GOOGLE}/upload/drive/v3/files?uploadType=resumable&${ALL}`, {
     method: 'POST', headers: { 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': type, 'x-upload-content-length': String(length) }, body: JSON.stringify(meta) })
-    .catch((err) => { throw quotaHelp(err); });
+    .catch(async (err) => { throw await quotaHelp(env, err, folder); });
   const session = start.headers.get('location');
   if (!session) throw refuse('Google Drive didn\'t start the upload. Try again.', 502);
   let body = request.body;
   if (typeof FixedLengthStream === 'function' && body) { const fixed = new FixedLengthStream(length); body.pipeTo(fixed.writable).catch(() => {}); body = fixed.readable; }
   else body = await request.arrayBuffer();
-  const put = await google(env, session, { method: 'PUT', headers: { 'content-type': type, 'content-length': String(length) }, body }).catch((err) => { throw quotaHelp(err); });
+  const put = await google(env, session, { method: 'PUT', headers: { 'content-type': type, 'content-length': String(length) }, body }).catch(async (err) => { throw await quotaHelp(env, err, folder); });
   const made = await put.json();
   const f = await driveJson(env, `/drive/v3/files/${encodeURIComponent(made.id)}?${ALL}&fields=${encodeURIComponent(FIELDS.replace(/^nextPageToken,files\((.*)\)$/, '$1'))}`);
   await saveRows(env, [rowOf(f, folder, new Date().toISOString())]);
@@ -271,10 +271,27 @@ export async function upload(env, viewer, request, url) {
   return { ok: true, id: f.id, name: f.name };
 }
 
-// Google gives service accounts no storage of their own, so they can only add files to a shared drive.
-function quotaHelp(err) {
-  if (!/storage quota|storageQuotaExceeded/i.test(String(err.message))) return err;
-  return refuse('Google won\'t let the hub\'s account add files to a folder in someone\'s own My Drive. Move the Content Library folder into a shared drive (with the hub\'s account as a member), and uploads will work.', 409);
+// Where a folder really is: a shared drive (its name), or someone's own My Drive (whose).
+export async function whereIs(env, id) {
+  const f = await driveJson(env, `/drive/v3/files/${encodeURIComponent(id)}?${ALL}&fields=id,name,driveId,owners(displayName,emailAddress)`);
+  if (f.driveId) {
+    const d = await driveJson(env, `/drive/v3/drives/${encodeURIComponent(f.driveId)}?fields=name`).catch(() => ({}));
+    return { shared: true, drive: d.name || null };
+  }
+  return { shared: false, owner: f.owners?.[0]?.displayName || f.owners?.[0]?.emailAddress || null };
+}
+
+// Google's storage refusals, put plainly, with Google's own words kept.
+async function quotaHelp(env, err, folder) {
+  const msg = String(err.message || '');
+  if (!/storage quota|storageQuotaExceeded/i.test(msg)) return err;
+  const google = msg.replace(/^Google Drive \d+: /, '');
+  const place = await whereIs(env, folder).catch(() => null);
+  if (/service accounts? do not have storage quota/i.test(msg) && place && !place.shared) {
+    return refuse(`That folder is in ${place.owner ? `${place.owner}'s` : 'someone\'s'} own My Drive, not in a shared drive, and Google won't let the hub's account add files there. Move the folder into the shared drive (or set a folder that's already in it in the settings). Google said: "${google}"`, 409);
+  }
+  if (/service accounts? do not have storage quota/i.test(msg)) return refuse(`Google refused the upload: "${google}"`, 409);
+  return refuse(`Google says there's no storage left for it: "${google}". Files in a shared drive count against the company's Google Workspace storage; an admin can check it in the Google Admin console, under Storage.`, 409);
 }
 
 async function setTags(env, id, tags) {
@@ -353,7 +370,7 @@ export async function newFolder(env, viewer, { parent, name }) {
   const clean = cleanName(name);
   if (!clean) throw refuse('Give the folder a name.');
   const f = await driveJson(env, `/drive/v3/files?${ALL}&fields=${encodeURIComponent(FIELDS.replace(/^nextPageToken,files\((.*)\)$/, '$1'))}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: clean, mimeType: FOLDER, parents: [dest.id] }) }).catch((err) => { throw quotaHelp(err); });
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: clean, mimeType: FOLDER, parents: [dest.id] }) }).catch(async (err) => { throw await quotaHelp(env, err, dest.id); });
   await saveRows(env, [rowOf(f, dest.id, new Date().toISOString())]);
   return { ok: true, id: f.id, name: f.name };
 }
@@ -370,7 +387,8 @@ export async function settings(env, viewer) {
   let state = null;
   try { state = JSON.parse((await getState(env, 'content_read')) || 'null'); } catch { state = null; }
   const counts = await env.DB.prepare('SELECT SUM(folder) AS folders, COUNT(*) - SUM(folder) AS files FROM content_files').first();
-  return { root: await rootId(env), defaultRoot: DEFAULT_ROOT, readAt: state?.doneAt || null, reading: Boolean(state?.frontier?.length),
+  const place = await whereIs(env, await rootId(env)).catch((err) => ({ error: err.message }));
+  return { root: await rootId(env), place, defaultRoot: DEFAULT_ROOT, readAt: state?.doneAt || null, reading: Boolean(state?.frontier?.length),
     folders: Math.max(0, (counts?.folders || 0) - 1), files: counts?.files || 0, error: (await getState(env, 'content_error')) || null, configured: Boolean(env.GOOGLE_SERVICE_ACCOUNT) };
 }
 

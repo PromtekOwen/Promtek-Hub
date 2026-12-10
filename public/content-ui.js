@@ -513,6 +513,9 @@ function settingsHtml() {
       ${s.configured ? '' : '<p class="bad">The hub has no Google account set up (GOOGLE_SERVICE_ACCOUNT).</p>'}
       <form data-cl-form="root" class="cl-root"><label>Folder link or ID<input name="root" value="${esc(s.root)}" autocomplete="off"></label>
         <div class="row"><button class="btn secondary small" type="submit">Save</button></div></form>
+      ${s.place ? `<p class="small">${s.place.error ? `<span class="bad">Couldn't check where the folder is: ${esc(s.place.error)}</span>`
+        : s.place.shared ? `✓ In the shared drive${s.place.drive ? ` <b>${esc(s.place.drive)}</b>` : ''}, so uploads can go into it.`
+        : `<span class="bad">In ${esc(s.place.owner ? `${s.place.owner}'s` : 'someone\'s')} own My Drive, not a shared drive: uploads and new folders won't work until it's moved into a shared drive.</span>`}</p>` : ''}
       <p class="small">${s.readAt ? `${s.files} file${s.files === 1 ? '' : 's'} in ${s.folders} folder${s.folders === 1 ? '' : 's'}, read from Drive ${when(new Date(s.readAt).toISOString())}.` : 'Not read from Drive yet.'}${s.reading ? ' Still reading the rest.' : ''}</p>
       ${s.error ? `<p class="bad small">${esc(s.error)}</p>` : ''}
       <button class="btn secondary small" data-cl-sync>Read the Drive folder now</button></section>`;
