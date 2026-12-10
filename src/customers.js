@@ -281,7 +281,7 @@ export async function detail(env, viewer, raw) {
     quotes: quotes.map((q) => ({ key: q.issue_key, summary: q.summary, status: q.status, assignee: q.assignee_name, updated: q.updated_at })),
     pscs: pscs.map((p) => ({ key: p.issue_key, summary: p.summary, type: p.issuetype, status: p.status, assignee: p.assignee_name, updated: p.updated_at })),
     about: await (await import('./prospects.js')).aboutCustomer(env, k).catch(() => null),
-    canStats: canStats(viewer), canManage: canManage(viewer),
+    canStats: canStats(viewer), canManage: canManage(viewer), canPortal: Boolean(viewer?.isAdmin || viewer?.can?.customerPortal),
   };
 }
 

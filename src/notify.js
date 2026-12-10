@@ -17,6 +17,7 @@ export const EVENTS = {
   ],
   psc: [
     { id: 'psc-new', label: 'New PSC', about: 'A PSC is raised for a customer', app: true, email: false, scope: 'all', scopes: ['all'] },
+    { id: 'psc-portal', label: 'Raised through a customer portal', about: 'A customer raises a PSC on their portal page', app: true, email: true },
     { id: 'psc-assigned', label: 'Assigned to me', about: 'A PSC is given to you', app: true, email: true },
     { id: 'psc-customer-comment', label: 'Customer comment added', about: 'The customer replies or adds a comment', app: true, email: false, scope: 'mine' },
     { id: 'psc-team-comment', label: 'Team comment added', about: 'Someone in the team comments or adds an internal note', app: false, email: false, scope: 'mine' },
@@ -42,6 +43,7 @@ export const EVENTS = {
     { id: 'gap-assessment', label: 'Skill assessments', about: 'You\'re asked to assess someone for a gap analysis', app: true, email: true },
   ],
   quotes: [
+    { id: 'quote-portal', label: 'Quote asked for through a customer portal', about: 'A customer asks for a quote on their portal page', app: true, email: true },
     { id: 'quote-request', label: 'Asked for an estimate', about: 'Someone wants your view on a quote', app: true, email: true },
     { id: 'quote-expected', label: 'Quotes needing an expected month', about: 'Each Monday, for team leads: your team\'s pending quotes with no expected acceptance month', app: true, email: true },
   ],

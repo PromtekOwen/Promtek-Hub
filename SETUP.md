@@ -1527,6 +1527,43 @@ Retiring an asset that isn't in maintenance goes through the workflow's own step
 
 The hub reads the register from Jira every hour, and again while the tile is in use. **Read everything from Jira now** in the settings does it straight away.
 
+## Part 25: Customer portals
+
+Each customer can have a private page showing their work with Promtek. It's reached by a secret link, with no sign-in. The link is 43 random characters, so it can't be guessed, but **anyone with the link can see the page**. Send it only to the customer.
+
+**What the customer sees**
+- **Jobs in progress:** each job's stage, how far through it is, and each part (Software, Hardware, Site visit) as a percentage. Jobs finished in the last four months are listed separately.
+- **Invoicing:** each milestone with its percentage and where it's got to (not reached yet, being invoiced, invoiced, paid, overdue), plus how much of the job is invoiced and paid as a percentage. **No money is ever shown.** Amounts written in Jira summaries (e.g. "£3,750", "+ VAT") are taken out before the page sees them.
+- **Documents:** the latest issued version of each document whose type is marked **For the customer** in the Jobs tile, to download. Internal documents are never shown.
+- **Support requests:** open PSCs, and those resolved in the last two months. Snags and items with the admin status are left out.
+- **Quotes** that are open, and their **service contract**: level, start, renewal and end dates.
+
+**What the customer can do.** The page is view-only, except for two forms:
+- **Raise a support request:** they choose what kind it is in plain words (e.g. "Something has stopped working" is an Incident), then add a summary, details and up to 5 pictures. It's made in their Jira project under their PSC & Snag List, using the hub's Jira account. Their name, email and phone are written at the bottom of the description. The Service team are told ("Raised through a customer portal").
+- **Ask for a quote:** they give a title, what they need, and which areas (or none if not sure). It's made as a quote in the Sales tile and in Jira under their Quote List, with their contact details in the description and as the quote's contact. The Sales team are told ("Quote asked for through a customer portal").
+
+Up to 10 requests an hour are taken from each portal, and forms filled in by bots are quietly dropped.
+
+**Setting it up**
+
+1. Run every line of `schema-105.sql` in the D1 console.
+2. In `wrangler.jsonc`, inside `"assets"`, add `"/c/*"` to `"run_worker_first"`, so it reads `"run_worker_first": ["/hooks/*", "/c/*"]`. Deploy.
+3. Let customers past the sign-in for portal pages only. In **Zero Trust → Access → Applications**:
+   - add a **Self-hosted** application for your hub's hostname, with the path `c/`;
+   - give it one policy, with action **Bypass** and include **Everyone**.
+
+   Only `/c/` is let through. The rest of the hub still needs a Promtek sign-in.
+4. On the Admin page, give **Customer portals** to whoever sends customers their links. Management have it already.
+5. Open a customer in the Customers tile, open **Customer portal** and click **Make a portal link**. **Copy** puts the link on the clipboard, ready to email. **Open it** shows exactly what the customer sees.
+
+**Looking after links**
+- **What it shows:** each part of the page, and each form, can be switched off for that customer.
+- **Activity:** visits (counted once per person every half hour, with the country), downloads, and every PSC and quote request with the name and email given.
+- **Replace the link** makes a new one, and the old one stops working straight away. Use it if a link has gone to the wrong person or someone has left the customer.
+- **Switch off** makes the link show nothing until it's switched back on.
+
+Making, replacing and switching off links is recorded in the audit log.
+
 ## Adding more apps later
 
 Each app lives in its own folder under `public/apps/`, and gets one entry in `public/modules.js` with a name, description, link and icon. Set `comingSoon: true` to show a placeholder tile, or `adminOnly: true` to show it only to admins. Apps that need to save data get their own API routes in `src/index.js` and tables in the same database.

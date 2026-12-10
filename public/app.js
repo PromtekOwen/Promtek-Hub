@@ -4844,6 +4844,7 @@ let custTab = 'overview';       // 'overview' or 'stats' on a customer
 let custOne = null;             // the customer open
 let custStats = null;           // its statistics
 let custComms = null;           // its recent emails, once that section is opened
+let custPortal = null;          // its portal link, for those who look after them
 let custQuery = '';
 let custShow = 'all';           // all, uk, sa, psc
 let custSort = 'name';          // name or updated
@@ -4890,8 +4891,9 @@ async function customersHtml() {
 }
 
 async function customerHtml() {
-  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; }
+  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; custPortal = null; }
   const d = custOne;
+  if (d.canPortal && (!custPortal || custPortal.key !== d.key)) custPortal = { key: d.key, ...(await api(`/api/customers/portal?key=${encodeURIComponent(d.key)}`).catch((err) => ({ error: err.message }))) };
   if (custTab === 'stats' && !d.canStats) custTab = 'overview';
   const active = d.contracts.find((c) => c.active);
   const head = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-cust-back="1">All customers</button></div>
@@ -4963,12 +4965,40 @@ function customerOverviewHtml(d) {
       ${fact('Size', a.size)}${fact('Sites', a.sites)}${fact('What they wanted from us', a.interest)}${fact('Areas', (a.areas || []).map(qDisc).join(', '))}
       ${fact('How they found us', [a.source, a.sourceDetail].filter(Boolean).join(': '))}${fact('Notes', a.notes)}</dl></div>`,
     { sub: `What the sales team knew about them as a prospect${a.by ? `, added by ${esc(a.by)}` : ''}${a.since ? ` on ${esc(fullDate(a.since.slice(0, 10)))}` : ''}.` }) : '';
-  return `${about}${custSitesHtml(d)}${custContactsHtml(d)}
+  return `${about}${custSitesHtml(d)}${custContactsHtml(d)}${d.canPortal ? custPortalHtml(d) : ''}
     ${custSec('contracts', 'Service contracts', listOf(d.contracts.map((c) => item(c, `<div class="muted cust-item-sub">${[c.tier, c.start ? `from ${fullDate(c.start)}` : '', c.end ? `to ${fullDate(c.end)}` : '', c.renewal ? `renewal ${fullDate(c.renewal)}` : ''].filter(Boolean).map(esc).join(', ')}</div>`)), 'No service contract.'), { count: d.contracts.length })}
     ${custSec('jobs', 'Active jobs', listOf(d.jobs.map((j) => item(j, `<div class="cust-progress"><span class="bar"><span style="width:${Math.min(100, Math.round((j.progress || 0) * 100))}%"></span></span><small class="muted">${Math.round((j.progress || 0) * 100)}% complete${j.updated ? `, updated ${esc(agoText(j.updated))}` : ''}</small></div>`)), 'No active jobs.'), { count: d.jobs.length })}
     ${custSec('quotes', 'Open quotes', listOf(d.quotes.map((x) => simple(x, [x.assignee, x.updated ? `updated ${agoText(x.updated)}` : ''].filter(Boolean).map(esc).join(', '))), 'No open quotes.'), { count: d.quotes.length })}
     ${custSec('pscs', 'Open PSCs', listOf(d.pscs.map((x) => simple(x, [x.type, x.assignee || 'Unassigned', x.updated ? `updated ${agoText(x.updated)}` : ''].filter(Boolean).map(esc).join(', '))), 'No open PSCs.'), { count: d.pscs.length })}
     ${custSec('comms', 'Recent communications', comms, { count: custComms && !custComms.error ? custComms.comments.length : null, sub: 'Their emails, as the mail handler put them on their items, from the last four months.' })}`;
+}
+
+// The customer's portal: a private page reached by a secret link, with no sign-in.
+const CUST_PORTAL_EVENT = { view: 'Looked', download: 'Downloaded', psc: 'Raised a PSC', quote: 'Asked for a quote' };
+function custPortalHtml(d) {
+  const p = custPortal;
+  if (!p || p.error) return custSec('portal', 'Customer portal', `<p class="bad" style="margin:0">${esc(p?.error || 'Not read yet.')}</p>`);
+  if (!p.exists) {
+    return custSec('portal', 'Customer portal', `<p style="margin-top:0">A private page for ${esc(d.name)}: their jobs and progress, invoicing milestones (percentages only, never money), documents marked For the customer, support requests, quotes and service contract. They can raise a PSC or ask for a quote from it.</p>
+      <p class="muted">Anyone with the link can see the page, so send it only to the customer. It can be replaced or switched off at any time.</p>
+      <div class="row"><button class="btn" data-cust-portal="make">Make a portal link</button></div>`, { sub: 'Not set up.' });
+  }
+  const evs = p.events.slice(0, 25);
+  const evLine = (e) => `<li class="cust-item"><div class="cust-item-head"><span><strong>${esc(CUST_PORTAL_EVENT[e.kind] || e.kind)}</strong>${e.key ? ` ${custJira(e.key)}` : ''}${e.detail ? ` <span class="muted">${esc(e.detail)}</span>` : ''}</span><small class="muted">${esc(timeOf(e.at))}</small></div>
+      ${e.name || e.email ? `<div class="muted cust-item-sub">${[e.name, e.email, e.phone].filter(Boolean).map(esc).join(', ')}</div>` : e.country ? `<div class="muted cust-item-sub">From ${esc(e.country)}</div>` : ''}</li>`;
+  const secs = Object.entries(p.sectionNames).map(([k, label]) => `<label class="inline-check"><input type="checkbox" data-cust-portal-sec="${k}"${p.sections[k] ? ' checked' : ''}> ${esc(label)}</label>`).join('');
+  const body = `<div class="cust-portal-link">
+      <input type="text" readonly value="${esc(p.link)}" aria-label="Portal link" data-cust-portal-url${p.enabled ? '' : ' disabled'}>
+      <button class="btn secondary small" data-cust-portal="copy"${p.enabled ? '' : ' disabled'}>Copy</button>
+      <a class="btn secondary small" href="${esc(p.link)}" target="_blank" rel="noopener noreferrer">Open it</a></div>
+    <p class="muted">${p.enabled ? '<span class="psc-chip ok">On</span>' : '<span class="psc-chip warn">Switched off: the link shows nothing</span>'}
+      Made by ${esc(p.createdBy || 'someone')} on ${esc(fullDate(String(p.createdAt).slice(0, 10)))}${p.resetAt ? `, replaced by ${esc(p.resetBy || 'someone')} on ${esc(fullDate(String(p.resetAt).slice(0, 10)))}` : ''}.
+      ${p.lastSeen ? `Last looked at ${esc(timeOf(p.lastSeen))}, ${n(p.views)} visit${p.views === 1 ? '' : 's'} in all.` : 'Not looked at yet.'}</p>
+    <div class="row">${p.enabled ? '<button class="btn secondary" data-cust-portal="off">Switch off</button>' : '<button class="btn" data-cust-portal="on">Switch on</button>'}
+      <button class="btn secondary" data-cust-portal="reset">Replace the link</button></div>
+    <h4>What it shows</h4><div class="cust-portal-secs">${secs}</div>
+    <h4>Activity</h4>${evs.length ? `<ul class="cust-items">${evs.map(evLine).join('')}</ul>` : '<p class="muted" style="margin:0">Nothing yet.</p>'}`;
+  return custSec('portal', 'Customer portal', body, { sub: 'A private page for the customer, reached by this link with no sign-in. Anyone with it can see the page, so send it only to them. Replacing it stops the old link working straight away.' });
 }
 
 // Tokens used of those in the contract. Jira's count of used tokens already includes any overdraft
@@ -5043,8 +5073,15 @@ view.addEventListener('input', (event) => {
   const pos = event.target.selectionStart;
   render().then(() => { const box = view.querySelector('#cust-search'); if (box) { box.focus(); box.setSelectionRange(pos, pos); } });
 });
-view.addEventListener('change', (event) => {
+view.addEventListener('change', async (event) => {
   if (currentRoute() === '#/customers' && event.target.matches('[data-cust-sort]')) { custSort = event.target.value; render(); }
+  const sec = event.target.closest?.('[data-cust-portal-sec]');
+  if (sec && currentRoute() === '#/customers' && custOpen) {
+    try {
+      const r = await api('/api/customers/portal/sections', { method: 'POST', body: JSON.stringify({ key: custOpen, sections: { [sec.dataset.custPortalSec]: sec.checked } }) });
+      custPortal = { key: custOpen, ...r }; toast('Saved');
+    } catch (err) { toast(err.message); sec.checked = !sec.checked; }
+  }
 });
 // Each section remembers whether it's open; the emails are read the first time theirs is.
 view.addEventListener('toggle', async (event) => {
@@ -5100,6 +5137,24 @@ async function customersClick(event) {
     return busy(remove, async () => {
       await api(`/api/customers/${kind === 'site' ? 'site-remove' : 'contact-remove'}`, { method: 'POST', body: JSON.stringify({ key: custOpen, id: Number(remove.dataset.id) }) });
       toast('Removed'); custEdit = null; await custReload(); render();
+    });
+  }
+  const portal = t('[data-cust-portal]');
+  if (portal) {
+    const act = portal.dataset.custPortal;
+    if (act === 'copy') {
+      const box = view.querySelector('[data-cust-portal-url]');
+      try { await navigator.clipboard.writeText(box.value); toast('Link copied'); } catch { box.select(); toast('Copy the selected link'); }
+      return true;
+    }
+    if (act === 'reset' && !confirm('Replace the link? The current one stops working straight away, so the customer will need the new one.')) return true;
+    if (act === 'off' && !confirm('Switch the portal off? The link will show nothing until it\'s switched on again.')) return true;
+    return busy(portal, async () => {
+      const path = { make: 'make', reset: 'reset', on: 'enabled', off: 'enabled' }[act];
+      const r = await api(`/api/customers/portal/${path}`, { method: 'POST', body: JSON.stringify({ key: custOpen, on: act === 'on' }) });
+      custPortal = { key: custOpen, ...r }; custSecs.add('portal');
+      toast({ make: 'Portal link made', reset: 'New link made; the old one no longer works', on: 'Portal switched on', off: 'Portal switched off' }[act]);
+      render();
     });
   }
   const primary = t('[data-cust-primary]');

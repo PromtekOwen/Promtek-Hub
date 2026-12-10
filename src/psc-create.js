@@ -30,7 +30,7 @@ export async function options(env, viewer) {
 }
 
 // The list it goes under: known from the daily read of the lists, or looked up now.
-async function listFor(env, projectKey, typeName) {
+export async function listFor(env, projectKey, typeName) {
   const kind = PSC_HOME[typeName] || 'pscs';
   const known = await env.DB.prepare('SELECT issue_key FROM customer_lists WHERE project_key = ? AND kind = ?').bind(projectKey, kind).first().catch(() => null);
   if (known?.issue_key) return known.issue_key;
@@ -40,7 +40,7 @@ async function listFor(env, projectKey, typeName) {
 }
 
 // Plain text in Jira's document format: a paragraph per blank-line gap, line breaks kept.
-function adf(text) {
+export function adf(text) {
   const paras = String(text || '').replace(/\r\n/g, '\n').split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
   return {
     type: 'doc', version: 1,
@@ -48,7 +48,7 @@ function adf(text) {
   };
 }
 
-async function attach(env, key, files) {
+export async function attach(env, key, files) {
   const failed = [];
   for (const f of files) {
     const form = new FormData();

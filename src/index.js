@@ -106,6 +106,8 @@ export default {
     // Quoter's webhook: it can't sign in, so its deliveries are checked by their hash instead.
     // Cloudflare Access needs a Bypass rule for this one path (SETUP.md, Part 21).
     if (url.pathname === '/hooks/quoter') return (await import('./quotestatus.js')).webhook(request, rawEnv, ctx);
+    // Customer portals: no sign-in, the secret link is checked instead. Access lets /c/ through (SETUP.md, Part 25).
+    if (url.pathname.startsWith('/c/')) return (await import('./portal-web.js')).handle(request, rawEnv, ctx, url);
     if (!url.pathname.startsWith('/api/')) return rawEnv.ASSETS.fetch(request);
 
     if (fromAnotherSite(request, url)) return json({ error: 'That request didn\'t come from the hub.' }, 403);
@@ -1265,6 +1267,23 @@ async function route(request, env, url, user) {
     const q = (k) => url.searchParams.get(k);
     if (method === 'GET' && pathname === '/api/customers') return json(await Cu.list(env, user));
     if (method === 'GET' && pathname === '/api/customers/one') return json(await Cu.detail(env, user, q('key')));
+    if (pathname.startsWith('/api/customers/portal')) {
+      const Pt = await import('./portal.js');
+      const origin = url.origin;
+      if (method === 'GET' && pathname === '/api/customers/portal') return json(await Pt.status(env, user, q('key'), origin));
+      if (method === 'GET' && pathname === '/api/customers/portals') return json(await Pt.linked(env, user));
+      if (method === 'POST') {
+        const b = await request.json().catch(() => ({}));
+        const act = pathname.slice('/api/customers/portal/'.length);
+        const label = async () => (await env.DB.prepare('SELECT name FROM customers WHERE project_key = ?').bind(String(b.key || '').toUpperCase()).first().catch(() => null))?.name || b.key;
+        const log = async (action) => Audit.record(env, user, { area: 'Customers', action, subjectType: 'customer', subjectId: String(b.key || '').toUpperCase(), label: await label() }).catch(() => {});
+        if (act === 'make') { const r = await Pt.make(env, user, b.key, origin); await log('made a customer portal link'); return json(r); }
+        if (act === 'reset') { const r = await Pt.reset(env, user, b.key, origin); await log('replaced a customer portal link'); return json(r); }
+        if (act === 'enabled') { const r = await Pt.setEnabled(env, user, b.key, Boolean(b.on), origin); await log(b.on ? 'switched a customer portal on' : 'switched a customer portal off'); return json(r); }
+        if (act === 'sections') return json(await Pt.setSections(env, user, b.key, b.sections, origin));
+      }
+      return json({ error: 'Not found' }, 404);
+    }
     if (method === 'GET' && pathname === '/api/customers/stats') return json(await Cu.stats(env, user, q('key'), { fresh: q('fresh') === '1' }));
     if (method === 'GET' && pathname === '/api/customers/comms') return json(await Cu.comms(env, user, q('key'), { fresh: q('fresh') === '1' }));
     const post = { 'site-save': Cu.saveSite, 'site-remove': Cu.removeSite, 'contact-save': Cu.saveContact, 'contact-remove': Cu.removeContact, 'contact-primary': Cu.setPrimary };

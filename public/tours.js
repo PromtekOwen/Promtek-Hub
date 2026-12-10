@@ -604,6 +604,7 @@ export const TOURS = {
     steps: [
       { target: '#view', title: 'Customers', text: 'Every customer: what\'s open for them, their contract, and who to call. Search for one and open it.' },
       { optional: true, target: '[data-cust-tab="stats"]', title: 'Statistics', text: 'Inside a customer, Statistics shows their jobs, time and spend over the years.' },
+      { optional: true, target: '[data-cust-sec="portal"]', title: 'Customer portal', text: 'A private page for the customer, reached by a secret link with no sign-in: their jobs, invoicing milestones as percentages, documents for the customer, PSCs, quotes and contract, where they can raise a PSC or ask for a quote. Make the link here, choose what it shows, see who has looked, and replace or switch it off at any time.' },
     ],
   },
   '#/custfeedback': {

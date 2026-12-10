@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS customer_portals (project_key TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL DEFAULT 1, sections TEXT, created_at TEXT NOT NULL, created_by TEXT, reset_at TEXT, reset_by TEXT, last_seen_at TEXT, views INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS customer_portal_events (id INTEGER PRIMARY KEY AUTOINCREMENT, project_key TEXT NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL, visitor TEXT, country TEXT, name TEXT, email TEXT, phone TEXT, item_key TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_portal_events ON customer_portal_events(project_key, at);

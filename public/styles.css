@@ -3732,3 +3732,9 @@ body.station-mode .appbar, body.station-mode nav.tabs-nav { display: none; }
 .it-maint-check { font-weight: 500; }
 .it-maint-check input { width: auto; flex: none; margin: 0; }
 .as-acts .linklike, .as-acts a.linklike { font-size: .88rem; font-weight: 700; }
+/* Customers: the customer portal link */
+.cust-portal-link { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-bottom: .6rem; }
+.cust-portal-link input { flex: 1 1 320px; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+.cust-portal-secs { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .35rem 1rem; }
+.cust-portal-secs .inline-check { font-weight: 500; }
+.cust-portal-secs input { width: auto; margin: 0; flex: none; }

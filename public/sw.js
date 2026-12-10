@@ -1,6 +1,6 @@
 // Promtek Hub service worker: lets the hub install as an app and open with a
 // cached shell when the connection drops. API data is never cached.
-const CACHE = 'promtek-hub-v18';
+const CACHE = 'promtek-hub-v19';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/theme.js', '/phone-tables.js', '/app.js', '/dropdown.js', '/line-list.js', '/label-pdf.js', '/jobs-timeline.js', '/station-ui.js', '/assets-ui.js', '/scan-enter.js', '/modules.js', '/tours.js', '/practice.js', '/practice-stock.js', '/manifest.webmanifest',
   '/logo-white.png', '/icon-192.png', '/icon-512.png', '/favicon-32.png',
@@ -29,7 +29,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/cdn-cgi/')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/cdn-cgi/') || url.pathname.startsWith('/c/')) return;
 
   // Network first so updates show straight away; fall back to the cache offline.
   event.respondWith(
