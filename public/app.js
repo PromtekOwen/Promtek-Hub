@@ -625,6 +625,10 @@ const pages = {
         if (reportTeam) params.set('team', reportTeam);
         return tabs + quotingHtml(await api(`/api/reports/quoting?${params}`));
       }
+      if (effortMode === 'days') {
+        const monday = addDays(mondayOf(todayIso()), effortWeek * 7);
+        return tabs + effortDaysHtml(await api(`/api/reports/days?week=${monday}${reportTeam ? `&team=${encodeURIComponent(reportTeam)}` : ''}`));
+      }
       return tabs + teamReportHtml(await api(`/api/reports/team?weeks=${reportWeeks}${reportTeam ? `&team=${encodeURIComponent(reportTeam)}` : ''}`));
     },
   },
@@ -6363,6 +6367,8 @@ async function timeClick(event) {
 // ---------- reports ----------
 
 let reportWeeks = 8;
+let effortMode = 'weeks';   // the Effort report: 'weeks', or 'days' for one week day by day
+let effortWeek = 0;         // weeks back from this one, for the day-by-day view
 let reportAccount = null;
 let reportView = 'team';
 let reportTeam;
@@ -6374,7 +6380,7 @@ const lag = (days) => (days == null ? '—' : days < 1 ? 'same day' : `${days.to
 
 function teamReportHtml(data) {
   const weeks = data.weeks;
-  const header = weeks.map((w) => `<th class="num">${shortDate(w)}</th>`).join('');
+  const header = weeks.map((w) => `<th class="num"><button class="linklike" data-effort-jump="${esc(w)}" title="See this week day by day">${shortDate(w)}</button></th>`).join('');
   const rows = data.people.map((p) => {
     const cells = weeks.map((w) => {
       const week = p.weeks[w];
@@ -6390,27 +6396,91 @@ function teamReportHtml(data) {
         ${p.team ? `<small class="muted"> ${esc(p.team)}</small>` : ''}</td>
       ${cells}
       <td class="num">${lag(avgLag)}</td>
+      <td class="num">${overtimeCell(p.overtime)}</td>
     </tr>`;
   }).join('');
 
   return `
     <div class="card">
       <div class="row" style="justify-content:space-between">
-        <div class="tabs">${[8, 13, 26].map((w) =>
-          `<button class="tab${w === reportWeeks ? ' on' : ''}" data-weeks="${w}">${w} weeks</button>`).join('')}</div>
+        <div class="row">${effortModeHtml()}<div class="tabs">${[8, 13, 26].map((w) =>
+          `<button class="tab${w === reportWeeks ? ' on' : ''}" data-weeks="${w}">${w} weeks</button>`).join('')}</div></div>
         <div class="row">
           <a class="btn secondary" href="/api/reports/export?type=weekly">Weekly CSV</a>
           <a class="btn secondary" href="/api/reports/export?type=ledger">All time logs CSV</a>
           <a class="btn secondary" href="/api/reports/export?type=snapshots">Snapshots CSV</a>
         </div>
       </div>
-      <p class="muted" style="margin:.85rem 0 0">Hours logged per week, with XP underneath. A standard week is 37.5 hours.
-      The last column is how long after doing the work people record it, averaged over the last four weeks.</p>
+      <p class="muted" style="margin:.85rem 0 0">Hours logged per week, with XP underneath. A standard week is 37.5 hours. Tap a week's date to see it day by day.
+      Logging delay is how long after doing the work people record it, averaged over the last four weeks.
+      Overtime balance is each person's running balance as it stands today, the same one they see on My time: time over their usual hours adds to it, and time off in lieu and short days take it off.</p>
     </div>
     <div class="table-wrap" style="margin-top:1rem"><table>
-      <thead><tr><th>Person</th>${header}<th class="num">Logging delay</th></tr></thead>
+      <thead><tr><th>Person</th>${header}<th class="num">Logging delay</th><th class="num">Overtime balance</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="99" class="muted">No time logged yet.</td></tr>'}</tbody>
     </table></div>`;
+}
+
+// A person's overtime balance today, as on their My time, with any working days they've left unlogged.
+function overtimeCell(o) {
+  if (!o) return '<span class="muted">—</span>';
+  return `<span class="ot-bal ${o.seconds < 0 ? 'bad' : o.seconds > 0 ? 'good' : ''}" title="Since ${esc(longDate(o.since))}${o.toilSeconds ? `; ${esc(duration(o.toilSeconds))} taken as TOIL` : ''}">${signedDuration(o.seconds)}</span>${o.missingDays ? `<small class="muted">${o.missingDays} day${o.missingDays === 1 ? '' : 's'} not logged</small>` : ''}`;
+}
+
+const effortModeHtml = () => `<div class="tabs" role="group" aria-label="Show">
+    <button class="tab${effortMode === 'weeks' ? ' on' : ''}" data-effort-mode="weeks">By week</button>
+    <button class="tab${effortMode === 'days' ? ' on' : ''}" data-effort-mode="days">By day</button></div>`;
+
+// One week, day by day: a bar for each person's day, made of their time logs, like My time.
+function effortDaysHtml(data) {
+  const today = todayIso();
+  const arrow = (d) => svgIcon(d);
+  // Weekdays always; the weekend only when someone worked it.
+  const days = data.days.filter((d, i) => i < 5 || data.people.some((p) => p.logs.some((l) => l.date === d)));
+  const worked = (logs) => logs.reduce((a, l) => a + (isLunch(l) ? 0 : l.seconds), 0);
+  let teamTotal = 0;
+  let teamExpected = 0;
+  const cards = data.people.map((p) => {
+    const byDay = Object.fromEntries(days.map((d) => [d, p.logs.filter((l) => l.date === d)]));
+    const bar = days.map((d) => byDay[d].reduce((a, l) => a + l.seconds, 0));
+    const secs = days.map((d) => worked(byDay[d]));
+    const total = secs.reduce((a, b) => a + b, 0);
+    teamTotal += total; teamExpected += p.weekSeconds;
+    const scale = Math.max(8 * 3600, ...bar);
+    const chart = days.map((d, i) => {
+      const off = !p.workDays.includes(String(data.days.indexOf(d) + 1));
+      return `<div class="col${d === today ? ' today' : ''}${off && !bar[i] ? ' off' : ''}">
+        <span class="h">${secs[i] ? duration(secs[i]) : ''}</span>
+        ${bar[i] ? `<span class="fill stack" style="height:${Math.max(2, (bar[i] / scale) * 100).toFixed(1)}%">${byDay[d].map((l, j) => {
+          const label = `${l.key ? `${l.key} ` : ''}${l.title || (isLunch(l) ? 'Lunch' : 'Time logged')}, ${duration(l.seconds)}${l.start ? ` from ${l.start}` : ''}`;
+          return `<button class="seg-log ${isLunch(l) ? 'lunch' : `s${j % 4}`}" data-effort-seg="${esc(`${p.name}, ${shortDate(d)}: ${label}`)}" style="flex-grow:${l.seconds}" title="${esc(label)}" aria-label="${esc(label)}"></button>`;
+        }).join('')}</span>` : `<span class="fill none" style="height:2%"></span>`}
+        <span class="d">${dateOf(d).toLocaleDateString('en-GB', { weekday: 'short' })}</span>
+      </div>`;
+    }).join('');
+    const short = total < p.weekSeconds * 0.9 && effortWeek < 0;
+    return `<article class="card effort-day">
+        <header><button class="linklike" data-engineer="${esc(p.account_id)}"><b>${esc(p.name)}</b></button>${p.team ? `<small class="muted">${esc(p.team)}</small>` : ''}
+          <span class="effort-total${short ? ' low' : ''}">${duration(total)} <small class="muted">of ${duration(p.weekSeconds)}</small></span>
+          ${p.overtime ? `<span class="effort-ot">Overtime balance ${overtimeCell(p.overtime)}</span>` : ''}</header>
+        <div class="chart" style="grid-template-columns:repeat(${days.length}, minmax(0, 1fr))">${chart}</div>
+      </article>`;
+  }).join('');
+  const monday = data.week;
+  return `
+    <div class="card">
+      <div class="row" style="justify-content:space-between">${effortModeHtml()}</div>
+      <div class="week-nav" style="margin-top:.8rem">
+        <button class="icon-btn" data-effort-week="-1" aria-label="Previous week">${arrow('<path d="M15 5l-7 7 7 7"/>')}</button>
+        <div style="text-align:center">
+          <strong>${effortWeek === 0 ? 'This week' : effortWeek === -1 ? 'Last week' : `Week of ${shortDate(monday)}`}</strong><br>
+          <span class="muted">${duration(teamTotal)} logged by ${data.people.length} ${data.people.length === 1 ? 'person' : 'people'}${teamExpected ? `, of ${duration(teamExpected)}` : ''}</span>
+        </div>
+        <button class="icon-btn" data-effort-week="1" aria-label="Next week" ${effortWeek >= 0 ? 'disabled' : ''}>${arrow('<path d="M9 5l7 7-7 7"/>')}</button>
+      </div>
+      <p class="help" style="margin:.6rem 0 0;text-align:center">Each bar is a day, made of that person's time logs; the striped parts are lunch and breaks, which aren't counted in the hours. Tap a piece to see what it was. Overtime balances are as they stand today, the same as each person sees on My time.</p>
+    </div>
+    <div class="effort-days">${cards || '<div class="card"><p class="muted">No one to show.</p></div>'}</div>`;
 }
 
 const DISCIPLINE_NAMES = { software: 'Software', hardware: 'Hardware', engineering: 'Site visit', condor: 'Condor' };
@@ -18904,6 +18974,18 @@ view.addEventListener('click', async (event) => {
   if (viewBtn) { reportView = viewBtn.dataset.view; return render(); }
   const eloWeeksBtn = event.target.closest('button[data-elo-weeks]');
   if (eloWeeksBtn) { eloWeeks = Number(eloWeeksBtn.dataset.eloWeeks); return render(); }
+  const modeBtn = event.target.closest('button[data-effort-mode]');
+  if (modeBtn) { effortMode = modeBtn.dataset.effortMode; return render(); }
+  const jumpBtn = event.target.closest('button[data-effort-jump]');
+  if (jumpBtn) {
+    effortMode = 'days';
+    effortWeek = Math.min(0, Math.round((Date.parse(`${jumpBtn.dataset.effortJump}T12:00:00Z`) - Date.parse(`${mondayOf(todayIso())}T12:00:00Z`)) / (7 * 86_400_000)));
+    return render();
+  }
+  const effortWeekBtn = event.target.closest('button[data-effort-week]');
+  if (effortWeekBtn) { effortWeek = Math.min(0, effortWeek + Number(effortWeekBtn.dataset.effortWeek)); return render(); }
+  const segBtn = event.target.closest('button[data-effort-seg]');
+  if (segBtn) { toast(segBtn.dataset.effortSeg); return; }
   const weeksBtn = event.target.closest('button[data-weeks]');
   if (weeksBtn) { reportWeeks = Number(weeksBtn.dataset.weeks); return render(); }
   const actionBtn = event.target.closest('button[data-action]');

@@ -1547,6 +1547,9 @@ async function route(request, env, url, user) {
         team: url.searchParams.get('team') || null,
       }));
     }
+    if (method === 'GET' && pathname === '/api/reports/days') {
+      return json(await (await import('./reports.js')).teamDays(env, { week: url.searchParams.get('week'), team: url.searchParams.get('team') || null }));
+    }
     if (method === 'GET' && pathname === '/api/reports/quoting') {
       return json(await quotingSummary(env, {
         discipline: url.searchParams.get('discipline') || null,

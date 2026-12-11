@@ -495,7 +495,7 @@ export const TOURS = {
     practice: true,
     intro: 'Read the team\'s effort, how jobs ran against their quotes, how long stages take, and how everyone\'s ELO is moving.',
     steps: [
-      { target: '#view .tabs', title: 'Reports', text: 'Effort shows time logged week by week, Quoting shows how jobs ran against their estimates, Stages shows how long each kind of stage usually takes, and ELO shows how everyone\'s rating moves over time.' },
+      { target: '#view .tabs', title: 'Reports', text: 'Effort shows time logged week by week (or one week day by day, with each day\'s time logs as a bar like My time), Quoting shows how jobs ran against their estimates, Stages shows how long each kind of stage usually takes, and ELO shows how everyone\'s rating moves over time.' },
       { target: '.table-wrap', title: 'Hours each week', text: 'Each engineer\'s hours and XP by week. Short weeks stand out, and the last column is how long after the work people log it.' },
       { act: 'click', target: withText('[data-engineer]', 'Sam Turner'), title: 'One engineer', text: 'Tap Sam Turner.' },
       { target: 'dl.stats', title: 'Their figures', text: 'Their level, ELO, average week and logging delay, then their hours, ELO history and what they spent most time on.' },

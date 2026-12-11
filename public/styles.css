@@ -3937,3 +3937,18 @@ button.cl-tag { cursor: pointer; }
 .cl-tagsug li { padding: .45rem .6rem; border-radius: 6px; cursor: pointer; font-weight: 400; }
 .cl-tagsug li.on, .cl-tagsug li:hover { background: var(--brand-hover); }
 .cl-del p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
+
+.effort-days { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: 1rem; margin-top: 1rem; }
+.effort-day { margin: 0; }
+.effort-day header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; margin-bottom: .8rem; }
+.effort-day header small { font-size: .8rem; }
+.effort-total { margin-left: auto; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.effort-total.low { color: var(--danger); }
+.effort-day .chart { height: 130px; gap: .35rem; }
+.effort-day .chart .col.off .d { color: var(--muted); font-weight: 400; }
+
+.ot-bal { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ot-bal.good { color: var(--good, #1e7f43); } .ot-bal.bad { color: var(--danger); }
+td .ot-bal + small { display: block; }
+.effort-ot { flex-basis: 100%; font-size: .85rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem; }
+.effort-ot .ot-bal { font-size: .95rem; }

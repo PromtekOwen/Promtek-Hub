@@ -202,6 +202,14 @@ The hub is split between Promtek UK and Promtek Africa. Someone's country is the
 
 Team leads, Management and admins get a **Reports** tile showing hours, XP, worklogs and days logged per person per week, with columns for however many weeks you pick. Hours under 20 in a week are highlighted, and the last column shows how long after doing the work people record it, which is the number to watch if the goal is better logging. Reports and the XP page's leaderboard can be filtered by team; a lead's reports open on the team they lead.
 
+**By day** (on the Effort tab, or tapping a week's date) shows one week day by day. Each person gets a card with a bar for each day, built from their time logs, the same as on My time.
+- Each piece of a bar is one time log; tap it to see the job, what was done, how long it took and when it started.
+- Lunch and breaks show striped and aren't counted in the hours.
+- Weekends show only if someone worked one, and a day someone doesn't normally work is greyed.
+- The arrows move between weeks. The total shows red when a past week came in under 90% of the person's usual hours.
+
+**Overtime balance.** Both views show each person's overtime balance as it stands today: the same running balance they see on My time, worked out the same way. Hovering shows when it runs from and any TOIL taken, and working days left unlogged are noted under it. Anyone who can open Reports sees it (team leads, Management and admins to begin with). People who have left don't have one.
+
 Selecting a name opens that engineer: weekly hours, level and ELO history, what they spent the most time on, and their recent logs. Three CSV exports cover the raw time logs, the weekly summary and the snapshots.
 
 Every Monday morning the hub records a snapshot of everyone's XP, level, ELO and effort for the week just gone, so the history survives even as the numbers move. There's a button on the Admin page if you ever need to record one by hand.

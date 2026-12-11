@@ -320,6 +320,8 @@ export const FEATURES = [
   f('org', 'versions', 'Chart versions issued for the IMS'),
 
   // Reports
+  f('reports', 'overtime', 'The Effort report shows each person\'s overtime balance as it stands today, the same as on their My time', '2026-11-28'),
+  f('reports', 'effortdays', 'The Effort report shows a week day by day: each person\'s days as bars made of their time logs, like My time', '2026-11-28'),
   f('reports', 'weekly', 'Hours, XP, worklogs and days logged per person per week'),
 
   // Admin

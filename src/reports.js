@@ -3,6 +3,7 @@ import { londonDate, mondayOf, ledgerStamp, remembered } from './sync.js';
 import { progressFor, rankFor, RANKS } from './progression.js';
 import { peakElos, rankWithPeak } from './elo.js';
 import { teamsOf } from './permissions.js';
+import { workDaysOf, weekHoursOf } from './hours.js';
 
 const STANDARD_WEEK_SECONDS = 37.5 * 3600;
 
@@ -45,7 +46,62 @@ export async function teamWeeks(env, { weeks = 8, team = null } = {}) {
     const person = byPerson.get(row.account_id);
     if (person) person.weeks[row.week_start] = row;
   }
+  const balances = await overtimeBalances(env, [...byPerson.keys()]);
+  for (const [id, p] of byPerson) p.overtime = balances.get(id) || null;
   return { weeks: weeksBack(weeks), standardWeekSeconds: STANDARD_WEEK_SECONDS, people: [...byPerson.values()] };
+}
+
+// Each person's overtime balance as it stands today: the same one they see on My time.
+export async function overtimeBalances(env, ids) {
+  const T = await import('./toil.js');
+  const [toilId, lunchId, holidayId, developmentId] = await Promise.all([T.toilIssueId(env).catch(() => null),
+    (await import('./specialitems.js')).lunchIssueId(env).catch(() => null), T.holidayIssueId(env).catch(() => null), T.developmentIssueId(env).catch(() => null)]);
+  const today = londonDate();
+  const out = new Map();
+  const list = [...new Set(ids)].filter(Boolean);
+  for (let i = 0; i < list.length; i += 90) {
+    const part = list.slice(i, i + 90);
+    const { results } = await env.DB.prepare(`SELECT * FROM employees WHERE active = 1 AND account_id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+    for (const e of results) {
+      try {
+        const b = await T.balanceFor(env, e, { today, toilId, lunchId, holidayId, developmentId });
+        if (b) out.set(e.account_id, { seconds: b.seconds, since: b.start, missingDays: b.missing.days, toilSeconds: b.toilSeconds });
+      } catch { /* left without one */ }
+    }
+  }
+  return out;
+}
+
+// One week, day by day, for everyone (or a team): each person's time logs on each day, for bars like My time's.
+export async function teamDays(env, { week = null, team = null } = {}) {
+  const monday = /^\d{4}-\d{2}-\d{2}$/.test(week || '') ? mondayOf(week) : mondayOf(londonDate());
+  const sunday = londonDate(Date.parse(`${monday}T12:00:00Z`) + 6 * 86_400_000);
+  const teamSql = ' AND (e.teams LIKE ? OR (e.teams IS NULL AND e.team = ?))';
+  const teamArgs = team ? [`%"${team}"%`, team] : [];
+  const { results: people } = await env.DB.prepare(
+    `SELECT e.account_id, e.name, e.team, e.work_days, e.weekly_hours, e.active FROM employees e
+      WHERE e.account_id NOT LIKE 'pending-%'${team ? teamSql : ''} ORDER BY e.name`
+  ).bind(...teamArgs).all();
+  const { results: logs } = await env.DB.prepare(
+    `SELECT l.account_id, l.work_date, l.start_time, l.seconds, l.description, j.issue_key, j.summary
+       FROM xp_ledger l JOIN employees e ON e.account_id = l.account_id LEFT JOIN jobs j ON j.issue_id = l.issue_id
+      WHERE l.work_date BETWEEN ? AND ?${team ? teamSql : ''}
+      ORDER BY l.work_date, COALESCE(l.start_time, '99:99'), l.created_at`
+  ).bind(monday, sunday, ...teamArgs).all();
+  const byPerson = new Map();
+  for (const l of logs) {
+    if (!byPerson.has(l.account_id)) byPerson.set(l.account_id, []);
+    byPerson.get(l.account_id).push({ date: l.work_date, start: l.start_time ? String(l.start_time).slice(0, 5) : null, seconds: l.seconds,
+      key: l.issue_key || null, title: l.summary || l.description || null });
+  }
+  // Everyone still here, and anyone who has since left but logged time that week.
+  const shown = people.filter((p) => p.active !== 0 || byPerson.has(p.account_id));
+  const balances = await overtimeBalances(env, shown.map((p) => p.account_id));
+  return {
+    week: monday, days: Array.from({ length: 7 }, (_, i) => londonDate(Date.parse(`${monday}T12:00:00Z`) + i * 86_400_000)),
+    people: shown.map((p) => ({ account_id: p.account_id, name: p.name, team: p.team, workDays: workDaysOf(p.work_days),
+      weekSeconds: weekHoursOf(p) * 3600, logs: byPerson.get(p.account_id) || [], overtime: balances.get(p.account_id) || null })),
+  };
 }
 
 // One engineer in detail: weekly trend, snapshots and their most recent time logs.
