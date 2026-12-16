@@ -218,6 +218,10 @@ function detailHtml(r) {
       ${S.data.canManage ? coreHtml(r) : ''}
       <div class="qs-fields">
         ${f('expected_month', 'Expected order acceptance month', `<input type="month" data-qs-edit="expected_month" data-id="${r.id}" value="${val('expected_month')}">`)}
+        ${S.reason?.id === r.id ? `<div class="qs-reason" role="group" aria-label="Reason for the change">
+          <label>Reason for the change <small class="muted">(${esc(monthText(r.expected_month))} to ${S.reason.value ? esc(monthText(S.reason.value)) : 'no month'})</small>
+            <textarea rows="2" maxlength="1000" data-qs-reason-text placeholder="Customer's budget moved to next year, waiting on their board…"></textarea></label>
+          <div class="row"><button class="btn small" data-qs-reason-save>Save the change</button><button class="btn secondary small" data-qs-reason-cancel>Keep ${esc(monthText(r.expected_month))}</button></div></div>` : ''}
         ${f('confidence', 'Confidence of order acceptance (%), if you know better', `<input type="number" min="0" max="100" step="1" data-qs-edit="confidence" data-id="${r.id}" value="${r.confidence != null ? Math.round(r.confidence * 1000) / 10 : ''}" placeholder="${Math.round(model().likelihood(r).p * 100)}">`)}
         ${f('milestones', 'Milestone allocation (e.g. 70/30 or 50/40/10)', `<input data-qs-edit="milestones" data-id="${r.id}" value="${val('milestones')}">`)}
         ${f('milestone1', 'Milestone 1 expected date', `<input type="date" data-qs-edit="milestone1" data-id="${r.id}" value="${val('milestone1')}">`)}
@@ -227,10 +231,25 @@ function detailHtml(r) {
         ${f('comments', 'Comments', `<textarea rows="2" data-qs-edit="comments" data-id="${r.id}">${val('comments')}</textarea>`)}
       </div>
       ${r.status === 'pending' ? whyHtml(r) : ''}
+      ${monthTrailHtml(log)}
       <h3>History</h3>
       ${log == null ? '<p class="muted">Loading…</p>' : log.length ? `<ul class="plain qs-log">${log.map((l) => `<li><span class="muted">${new Date(l.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
           <strong>${esc(l.field)}</strong>${l.before != null || l.after != null ? `: ${esc(l.before ?? '(blank)')} → ${esc(l.after ?? '(blank)')}` : ''} <span class="muted">by ${esc(l.by_name || 'someone')}</span>${l.comment ? ` <em>${esc(l.comment)}</em>` : ''}</li>`).join('')}</ul>` : '<p class="muted">No changes yet.</p>'}
     </div>`;
+}
+
+// The expected month's changes, each with the reason given, and notes kept from the old quote status sheet.
+const MONTH_FIELD = 'Expected order acceptance month';
+function monthTrailHtml(log) {
+  if (!log) return '';
+  const trail = log.filter((l) => l.field === MONTH_FIELD || l.field === 'Note');
+  if (!trail.length) return '';
+  const when = (at) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const show = (m) => (m ? monthText(m) : 'no month');
+  return `<h3>Expected month: changes and reasons</h3>
+    <ol class="plain qs-trail">${trail.map((l) => `<li><span class="muted">${esc(when(l.at))}</span>
+      ${l.field === 'Note' ? '<strong>Note</strong>' : l.before ? `<strong>${esc(show(l.before))} → ${esc(show(l.after))}</strong>` : `<strong>Set to ${esc(show(l.after))}</strong>`}
+      <span class="muted">by ${esc(l.by_name || 'someone')}</span>${l.comment ? `<span class="qs-trail-why">${esc(l.comment)}</span>` : ''}</li>`).join('')}</ol>`;
 }
 
 // The quote's invoicing milestones as Quoter has them, with what each is worth.
@@ -451,6 +470,21 @@ async function onClick(e) {
     return;
   }
   if (t('[data-qs-stale]')) { S.showStale = !S.showStale; return redraw(); }
+  if (t('[data-qs-reason-cancel]')) { S.reason = null; return redraw(); }
+  if (t('[data-qs-reason-save]')) {
+    const why = view.querySelector('[data-qs-reason-text]')?.value.trim();
+    if (!why) { H.toast('Give a reason for the change.'); view.querySelector('[data-qs-reason-text]')?.focus(); return; }
+    const { id, value } = S.reason;
+    try {
+      const r = await post('edit', { id, field: 'expected_month', value, comment: why });
+      S.reason = null;
+      const i = S.data.rows.findIndex((x) => x.id === id);
+      if (i >= 0) S.data.rows[i] = { ...S.data.rows[i], ...r.row };
+      H.toast('Saved, with the reason');
+      S.log = null; await redraw(); loadLog(id);
+    } catch (err) { H.toast(err.message); }
+    return;
+  }
   if (t('[data-qs-check]')) {
     S.checking = true; await redraw();
     try {
@@ -479,6 +513,14 @@ async function onChange(e) {
   if (el.matches('[data-qs-sort]')) { S.sort = el.value; return redraw(); }
   if (el.matches('[data-qs-edit]')) {
     const id = Number(el.dataset.id);
+    // A month already set is only moved with a reason.
+    const row = S.data.rows.find((x) => x.id === id);
+    if (el.dataset.qsEdit === 'expected_month' && row?.expected_month && el.value !== row.expected_month) {
+      S.reason = { id, value: el.value };
+      await redraw();
+      view.querySelector('[data-qs-reason-text]')?.focus();
+      return;
+    }
     try {
       const r = await post('edit', { id, field: el.dataset.qsEdit, value: el.value });
       H.toast('Saved');

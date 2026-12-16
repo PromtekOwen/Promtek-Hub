@@ -3970,3 +3970,10 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .cl-type-row label { display: flex; flex-direction: column; gap: .25rem; font-weight: 600; }
 .cl-type-place { grid-column: 1 / -1; margin: 0; }
 @media (max-width: 640px) { .cl-type-row { grid-template-columns: 1fr; } }
+.qs-reason { grid-column: 1 / -1; display: grid; gap: .45rem; padding: .7rem .8rem; border-radius: var(--radius); background: var(--surface); border-left: 3px solid var(--amber, #e8a317); box-shadow: var(--shadow); max-width: 36rem; }
+.qs-reason label { font-size: .82rem; font-weight: 600; margin: 0; } .qs-reason textarea { margin: .25rem 0 0; width: 100%; }
+.qs-reason .row { display: flex; flex-wrap: wrap; gap: .5rem; }
+.qs-trail { display: grid; gap: .1rem; margin: .2rem 0 .8rem; padding: 0; list-style: none; font-size: .85rem; }
+.qs-trail li { padding: .35rem 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: .2rem .5rem; align-items: baseline; }
+.qs-trail-why { flex-basis: 100%; padding: .3rem .6rem; border-radius: 6px; background: var(--surface); }
+.qt-team small { display: block; color: var(--muted); font-size: .75rem; margin-top: .15rem; }

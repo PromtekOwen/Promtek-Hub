@@ -349,9 +349,13 @@ export async function edit(env, viewer, input) {
   }
   const before = row[field];
   if (String(before ?? '') === String(value ?? '')) return { ok: true, row: { ...row, country: countryOf(row) } };
+  // Moving (or clearing) an expected month once it's been set needs a reason, kept with the change.
+  const reason = String(input.comment || input.reason || '').trim();
+  if (field === 'expected_month' && before && !reason) throw Object.assign(new Error('Give a reason for changing the expected month.'), { status: 400, needsReason: true });
   await env.DB.prepare(`UPDATE quoter_quotes SET ${field} = ? WHERE id = ?`).bind(value, row.id).run();
   const show = (x) => (x == null ? null : field === 'confidence' ? `${Math.round(Number(x) * 1000) / 10}%` : field === 'team' ? TEAMS[x] || String(x) : String(x));
-  await addLog(env, row.id, [{ field: EDITABLE[field], before: show(before), after: show(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email }, input.comment ? String(input.comment).slice(0, 500) : null);
+  await addLog(env, row.id, [{ field: EDITABLE[field], before: show(before), after: show(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email }, reason ? reason.slice(0, 1000) : null);
+  if (field === 'expected_month' || field === 'team' || field === 'milestones') await setState(env, 'cashflow_dirty', '1').catch(() => {});
   const now = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(row.id).first();
   return { ok: true, row: { ...now, country: countryOf(now) } };
 }
@@ -647,6 +651,18 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
   }
   const seen = new Map();
   const stmts = [];
+  // Notes written in the "If lost" column against quotes that weren't lost: kept as notes in each
+  // quote's history instead. Expected months the hub didn't have are logged as coming from the sheet.
+  const SHEET = { name: 'The old quote status sheet', email: null };
+  const ENDED = ['lost', 'declined', 'expired'];
+  const { results: noted } = await env.DB.prepare("SELECT quote_row, comment FROM quoter_quote_log WHERE field = 'Note' AND by_name = ?").bind(SHEET.name).all();
+  const hasNote = new Set(noted.map((n) => `${n.quote_row}|${n.comment}`));
+  const logs = [];
+  let notes = 0, months = 0, monthsDiffer = 0;
+  const at = new Date().toISOString();
+  const log = (rowId, field, before, after, comment = null) => logs.push(env.DB.prepare('INSERT INTO quoter_quote_log (quote_row, at, field, before, after, by_name, by_email, comment) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)')
+    .bind(rowId, at, field, before, after, SHEET.name, comment));
+  const later = [];
   for (const r of rows.slice(1)) {
     const number = clean(get(r, c.number));
     if (!number && !(clean(get(r, c.customer)) && clean(get(r, c.status)))) { skipped++; continue; }
@@ -659,13 +675,22 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
     const k = keyOf(number, v.customer, v.name, v.created, v.one_time);
     const nth = seen.get(k) || 0; seen.set(k, nth + 1);
     const h = (have.get(k) || [])[nth];
+    const note = v.lost_feedback && !ENDED.includes(String((h?.quoter_id ? h.status : v.status) || '').toLowerCase()) ? v.lost_feedback : null;
+    if (note) v.lost_feedback = null;
     if (!h) {
-      const at = v.created ? `${v.created}T12:00:00.000Z` : now;
+      const created = v.created ? `${v.created}T12:00:00.000Z` : now;
       stmts.push(env.DB.prepare(`INSERT INTO quoter_quotes (number, name, customer, owner_name, status, won_date, one_time, monthly, currency, created_at, published_at, expected_month, milestones, milestone1, milestone2, milestone3, lost_feedback, comments, source)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sheet')`)
-        .bind(number, v.name, v.customer, v.owner_name, v.status, v.won_date, v.one_time, v.monthly, currency, at, at, v.expected_month, v.milestones, v.milestone1, v.milestone2, v.milestone3, v.lost_feedback, v.comments));
+        .bind(number, v.name, v.customer, v.owner_name, v.status, v.won_date, v.one_time, v.monthly, currency, created, created, v.expected_month, v.milestones, v.milestone1, v.milestone2, v.milestone3, v.lost_feedback, v.comments));
+      // Its row number is only known once it's in, so its history is written afterwards.
+      later.push({ key: [number, v.customer, v.name, created], month: v.expected_month, note });
       added++;
     } else {
+      if (v.expected_month && !h.expected_month) { log(h.id, EDITABLE.expected_month, null, v.expected_month); months++; }
+      else if (v.expected_month && h.expected_month && v.expected_month !== h.expected_month) monthsDiffer++;
+      if (note && !hasNote.has(`${h.id}|${note}`)) { log(h.id, 'Note', null, null, note); hasNote.add(`${h.id}|${note}`); notes++; }
+      // A note copied into "If lost" by an earlier load, on a quote that wasn't lost, comes out of there.
+      if (note && h.lost_feedback === note) stmts.push(env.DB.prepare('UPDATE quoter_quotes SET lost_feedback = NULL WHERE id = ?').bind(h.id));
       // What sales add is taken from the sheet where the hub has nothing; Quoter's own figures only if Quoter hasn't sent the quote.
       const q = Boolean(h.quoter_id);
       stmts.push(env.DB.prepare(`UPDATE quoter_quotes SET name = ?, customer = ?, owner_name = ?, status = ?, won_date = ?, one_time = ?, monthly = ?,
@@ -678,6 +703,16 @@ export async function importCsv(env, viewer, { csv, currency: cur = 'GBP' }) {
     }
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
-  return { added, updated, skipped, beforeTracking: skippedOld };
+  for (const l of later) {
+    if (!l.month && !l.note) continue;
+    const row = await env.DB.prepare("SELECT id FROM quoter_quotes WHERE COALESCE(number, '') = COALESCE(?, '') AND COALESCE(customer, '') = COALESCE(?, '') AND COALESCE(name, '') = COALESCE(?, '') AND created_at = ? AND source = 'sheet' ORDER BY id DESC")
+      .bind(...l.key).first();
+    if (!row) continue;
+    if (l.month) { log(row.id, EDITABLE.expected_month, null, l.month); months++; }
+    if (l.note) { log(row.id, 'Note', null, null, l.note); notes++; }
+  }
+  for (let i = 0; i < logs.length; i += 50) await env.DB.batch(logs.slice(i, i + 50));
+  if (months || added) await setState(env, 'cashflow_dirty', '1').catch(() => {});
+  return { added, updated, skipped, beforeTracking: skippedOld, months, monthsDiffer, notes };
 }
 

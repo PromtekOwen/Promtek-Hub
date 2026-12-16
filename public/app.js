@@ -1059,19 +1059,24 @@ const qtFor = () => Boolean(me?.user?.isAdmin || (me?.user?.groups || []).some((
 const QT_KINDS = {
   targetEnd: { one: 'invoice milestone needs a Target End', many: 'invoice milestones need a Target End', title: 'Invoice milestones with no Target End',
     help: 'Order milestones still New with no Target End: the date the work for each should be finished and invoiced. It goes straight to Jira.' },
-  expectedMonth: { one: 'quote needs an expected acceptance month', many: 'quotes need an expected acceptance month', title: 'Quotes with no expected acceptance month',
-    help: 'Pending quotes for your teams with no expected acceptance month: the month the order is expected, so it shows in the pipeline.' },
+  // Pending quotes with no expected month, a list for each team (from the same list from the server).
+  expectedService: { source: 'expectedMonth', team: 'service', one: 'Service quote needs an expected order month', many: 'Service quotes need an expected order month', title: 'Service quotes with no expected order month',
+    help: 'Pending Service quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
+  expectedProjecting: { source: 'expectedMonth', team: 'projecting', one: 'Projecting quote needs an expected order month', many: 'Projecting quotes need an expected order month', title: 'Projecting quotes with no expected order month',
+    help: 'Pending Projecting quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
 };
+const qtSource = (kind) => QT_KINDS[kind]?.source || kind;
 // UK or South Africa, for whoever has tasks from both; remembered on this device.
 let qtCountry = (() => { try { return localStorage.getItem('hub-qt-country') || ''; } catch { return ''; } })();
 const qtRegionOf = (kind, x) => (kind === 'targetEnd' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
-const qtRegions = () => [...new Set(Object.keys(QT_KINDS).flatMap((k) => (homeTasks?.[k] || []).map((x) => qtRegionOf(k, x))).filter(Boolean))];
+const qtRegions = () => [...new Set(Object.keys(QT_KINDS).flatMap((k) => (homeTasks?.[qtSource(k)] || []).map((x) => qtRegionOf(qtSource(k), x))).filter(Boolean))];
 const qtList = (kind) => {
-  const all = homeTasks?.[kind] || [];
+  const team = QT_KINDS[kind]?.team;
+  const all = (homeTasks?.[qtSource(kind)] || []).filter((x) => !team || (x.team || 'projecting') === team);
   const country = qtRegions().length > 1 ? qtCountry : '';
-  return country ? all.filter((x) => qtRegionOf(kind, x) === country) : all;
+  return country ? all.filter((x) => qtRegionOf(qtSource(kind), x) === country) : all;
 };
-const qtCount = () => qtList('targetEnd').length + qtList('expectedMonth').length;
+const qtCount = () => Object.keys(QT_KINDS).reduce((t, k) => t + qtList(k).length, 0);
 const qtCountryHtml = () => (qtRegions().length > 1
   ? `<span class="segment qt-country" role="group" aria-label="Country">${[['', 'Both'], ['uk', 'UK'], ['sa', 'South Africa']].map(([k, l]) => `<button class="seg${qtCountry === k ? ' on' : ''}" data-qt-country="${k}">${l}</button>`).join('')}</span>` : '');
 const qtMoney = (v, cur) => (v == null ? '' : `${cur === 'ZAR' || cur === 'sa' ? 'R' : '£'}${Math.round(v).toLocaleString('en-GB')}`);
@@ -1092,21 +1097,39 @@ function quickTasksOpen(kind) {
         <td>${esc(x.terms || '')}<small class="muted">${esc(x.key)}</small></td><td class="num">${qtMoney(x.value, x.region)}</td>
         <td><input type="date" data-qt-te="${esc(x.key)}" aria-label="Target End for ${esc(x.key)}"></td><td class="qt-done" aria-live="polite"></td></tr>`
     : `<tr data-qt-row="${x.id}"><td><strong>${esc(x.number || '—')}</strong><small class="muted">${esc(x.name || '')}</small></td>
-        <td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')}${x.team ? ` · ${esc(x.team === 'service' ? 'Service' : 'Projecting')}` : ''}</small></td><td class="num">${qtMoney(x.value, x.currency)}</td>
+        <td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')}</small></td><td class="num">${qtMoney(x.value, x.currency)}</td>
+        <td class="qt-team">${x.teamSet ? `${esc(x.team === 'service' ? 'Service' : 'Projecting')}` : `<select data-qt-team="${x.id}" aria-label="Team for ${esc(x.number || 'this quote')}">${[['projecting', 'Projecting'], ['service', 'Service']].map(([k, l]) => `<option value="${k}"${(x.team || 'projecting') === k ? ' selected' : ''}>${l}</option>`).join('')}</select><small class="muted">Guessed: check it</small>`}</td>
         <td><input type="month" data-qt-month="${x.id}" aria-label="Expected acceptance month for ${esc(x.number || 'this quote')}"></td><td class="qt-done" aria-live="polite"></td></tr>`;
   const host = document.createElement('div');
   host.className = 'modal-backdrop';
-  host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+  host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title" data-qt-kind="${esc(kind)}">
       <h2 id="qt-title" style="margin-top:0">${esc(d.title)}${qtCountry && qtRegions().length > 1 ? ` <span class="muted">(${qtCountry === 'sa' ? 'South Africa' : 'UK'})</span>` : ''}</h2>
       <p class="help">${esc(d.help)} Each one saves as soon as it's entered.</p>
-      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Expected month</th>'}<th></th></tr></thead>
-      <tbody>${list.map(row).join('') || '<tr><td colspan="5" class="muted">None left.</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th>'}<th></th></tr></thead>
+      <tbody>${list.map(row).join('') || `<tr><td colspan="${kind === 'targetEnd' ? 5 : 6}" class="muted">None left.</td></tr>`}</tbody></table></div>
       <div class="modal-actions"><button class="btn secondary" data-qt-close>Done</button></div></div>`;
   document.body.appendChild(host);
   host.querySelector('input')?.focus();
 }
 
 document.addEventListener('change', async (event) => {
+  const team = event.target.closest?.('[data-qt-team]');
+  if (team) {
+    const tr = team.closest('tr');
+    const mark = tr.querySelector('.qt-done');
+    team.disabled = true; mark.textContent = 'Saving…';
+    try {
+      await api('/api/quote-status/edit', { method: 'POST', body: JSON.stringify({ id: Number(team.dataset.qtTeam), field: 'team', value: team.value }) });
+      const x = (homeTasks.expectedMonth || []).find((q) => String(q.id) === team.dataset.qtTeam);
+      if (x) { x.team = team.value; x.teamSet = true; }
+      const kind = document.querySelector('.qt-modal')?.dataset.qtKind;
+      // Set to the other team, it moves to that team's list.
+      if (kind && QT_KINDS[kind]?.team && QT_KINDS[kind].team !== team.value) { tr.classList.add('qt-saved'); mark.innerHTML = `<span class="good">Moved to ${team.value === 'service' ? 'Service' : 'Projecting'}</span>`; tr.querySelector('[data-qt-month]').disabled = true; }
+      else { team.closest('td').textContent = team.value === 'service' ? 'Service' : 'Projecting'; mark.innerHTML = '<span class="good">Team saved</span>'; }
+      if (currentRoute() === '#/') homeFeedMount();
+    } catch (err) { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; team.disabled = false; }
+    return;
+  }
   const el = event.target.closest?.('[data-qt-te], [data-qt-month]');
   if (!el || !el.value) return;
   const tr = el.closest('tr');
@@ -1131,7 +1154,7 @@ function homeSlides() {
   const slides = [{ id: 'you', label: 'You', html: levelSlideHtml() }];
   if (!f) return slides;
   // Shown while there's anything in either country, so the country choice can always be changed back.
-  const qtAny = Object.keys(QT_KINDS).some((k) => homeTasks?.[k]?.length);
+  const qtAny = Object.keys(QT_KINDS).some((k) => homeTasks?.[qtSource(k)]?.length);
   if (qtFor() && homeTasks && qtAny) slides.push({ id: 'tasks', label: 'Quick tasks', count: qtCount(), html: quickTasksSlideHtml() });
   // One at a time on a phone, two side by side in height on a wider screen.
   const room = matchMedia('(max-width: 480px)').matches ? 1 : 2;
@@ -2512,6 +2535,7 @@ async function renderSettings(route) {
   if (route === '#/quotes') settingsData.quoteConfig = await api('/api/admin/quote-config');
   if (route === '#/quotes' && me.user.isAdmin) settingsData.quoter = await api('/api/quotes/quoter/settings').catch((err) => ({ error: err.message }));
   if (route === '#/quotes' && me.user.isAdmin) settingsData.quoteHook = (await api('/api/quote-status').catch(() => null))?.hook || null;
+  if (route === '#/quotes' && me.user.isAdmin) settingsData.cashflow = await api('/api/quote-status/cashflow').catch((err) => ({ error: err.message }));
   if (route === '#/condor') settingsData.bitbucket = await api('/api/admin/bitbucket').catch(() => ({ configured: false, last: null, week: null }));
   if (route === '#/org') settingsData.org = await api('/api/admin/org');
   if (route === '#/psc') {
@@ -2587,8 +2611,28 @@ function quoteHookHtml() {
     <h3>Load the spreadsheet</h3>
     <p class="help">To start with the quotes already in the quote status sheets: in Google Sheets, open a sheet's first tab and choose File → Download → Comma-separated values, then choose which sheet it is and load that file here. The UK sheet's quotes go under the UK in pounds, and the South Africa sheet's under Africa in rand. Quotes already loaded are recognised, so loading it again only fills in what's missing, and anything Quoter has since sent is kept as Quoter has it.</p>
     <div class="q-contact"><label>Which sheet<select data-qh-country><option value="GBP">UK (pounds)</option><option value="ZAR">South Africa (rand)</option></select></label>
-      <label>The sheet's first tab as CSV<input type="file" accept=".csv,text/csv" data-qh-csv></label></div>
-    <div class="result" id="qh-result" role="status"></div></div>`;
+      <label>The sheet's first tab as CSV, or the whole sheet as an Excel file<input type="file" accept=".csv,text/csv,.xlsx" data-qh-csv></label></div>
+    <p class="help">Expected months the hub doesn't have yet are taken from the sheet (and show in each quote's history as from the old sheet); any the hub already has are kept. Notes written in the "If lost" column against quotes that weren't lost go into each quote's history as notes, not as lost feedback.</p>
+    <div class="result" id="qh-result" role="status"></div></div>
+    ${cashflowHtml()}`;
+}
+
+// The finance cash flow spreadsheet's Quoted Orders tab, filled from the quote status.
+function cashflowHtml() {
+  const c = settingsData.cashflow;
+  if (!c) return '';
+  if (c.error && !c.sheet) return `<div class="card"><h2 style="margin-top:0">Cash flow spreadsheet</h2><p class="bad">${esc(c.error)}</p></div>`;
+  const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return `<div class="card"><h2 style="margin-top:0">Cash flow spreadsheet</h2>
+    <p class="help">The finance cash flow spreadsheet's tab is filled from the quote status: every UK quote as a row, with its quote number, customer, value, expected order date (the first of its expected month, for pending quotes only), the share invoiced first (from Quoter's order acknowledgement line, or the milestone allocation) and its status. The tab's terms, expected payment date and GBP columns are written as sums alongside. It's sent soon after a change, and checked every 15 minutes.</p>
+    <p class="help">Share the spreadsheet with the hub's Google account${c.account ? ` (<b class="cl-acct">${esc(c.account)}</b>)` : ''} as an editor, and turn on the Google Sheets API for that account's Google Cloud project.</p>
+    <div class="q-contact"><label>Spreadsheet link<input data-cf-sheet value="${esc(c.link || '')}"></label>
+      <label>Tab<input data-cf-tab value="${esc(c.tab || '')}"></label>
+      <label class="inline" style="align-self:end;margin-bottom:.7rem"><input type="checkbox" data-cf-on${c.on ? ' checked' : ''}> Keep it up to date</label></div>
+    <p class="row"><button class="btn secondary" data-cf-save>Save</button><button class="btn secondary" data-cf-send>Send it now</button>${c.link ? `<a class="linklike" href="${esc(c.link)}" target="_blank" rel="noopener">Open the spreadsheet</a>` : ''}</p>
+    <p>${c.sentAt ? `Last sent ${esc(when(c.sentAt))}: ${n(c.rows)} quotes, ${n(c.counted)} with an expected order date.` : 'Not sent yet.'}</p>
+    ${c.error ? `<p class="bad">${esc(c.error)}</p>` : ''}
+    <div class="result" id="cf-result" role="status"></div></div>`;
 }
 
 function quoterSettingsHtml() {
@@ -2674,6 +2718,21 @@ async function quoterSettingsClick(event) {
     render();
     return true;
   }
+  const cfSave = t('[data-cf-save]') || t('[data-cf-send]');
+  if (cfSave) {
+    const out = document.getElementById('cf-result');
+    cfSave.disabled = true;
+    try {
+      const sending = cfSave.matches('[data-cf-send]');
+      if (!sending || view.querySelector('[data-cf-sheet]').value !== settingsData.cashflow?.link || view.querySelector('[data-cf-tab]').value !== settingsData.cashflow?.tab) {
+        settingsData.cashflow = await api('/api/quote-status/cashflow', { method: 'POST', body: JSON.stringify({ sheet: view.querySelector('[data-cf-sheet]').value, tab: view.querySelector('[data-cf-tab]').value, on: view.querySelector('[data-cf-on]').checked }) });
+      }
+      if (sending) { if (out) out.textContent = 'Sending…'; settingsData.cashflow = await api('/api/quote-status/cashflow/send', { method: 'POST', body: '{}' }); toast('Sent to the cash flow spreadsheet'); }
+      else toast('Saved');
+    } catch (err) { toast(err.message); settingsData.cashflow = await api('/api/quote-status/cashflow').catch(() => settingsData.cashflow); }
+    render();
+    return true;
+  }
   const pull = t('[data-qh-pull]');
   if (pull) {
     pull.disabled = true; pull.textContent = 'Reading…';
@@ -2725,6 +2784,18 @@ async function quoterSettingsClick(event) {
   return false;
 }
 
+// The quote status sheet's first tab, from an Excel file, as the CSV the import reads (dates as dates).
+async function quoteSheetCsv(file) {
+  const { readSheet } = await import('./xlsx-read.js');
+  const { rows } = await readSheet(file);
+  const head = (rows[0] || []).map((c) => String(c?.value ?? '').toLowerCase());
+  const datey = head.map((h) => /date|month|created/.test(h));
+  // The day as it is in the UK (the reader gives an instant, which in summer is the evening before in UTC).
+  const day = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Europe/London' });
+  const cell = (c, i) => { if (!c) return ''; const v = datey[i] && c.date ? day(c.date) : String(c.value ?? ''); return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  return rows.map((r) => Array.from({ length: Math.max(head.length, r.length) }, (_, i) => cell(r[i], i)).join(',')).join('\n');
+}
+
 async function quoterCsvChange(event) {
   const el = event.target;
   if (el.matches?.('[data-qh-csv]') && el.files?.[0]) {
@@ -2732,8 +2803,11 @@ async function quoterCsvChange(event) {
     out.textContent = 'Loading…';
     try {
       const currency = view.querySelector('[data-qh-country]')?.value || 'GBP';
-      const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv: await el.files[0].text(), currency }) });
-      out.textContent = `${currency === 'ZAR' ? 'South Africa' : 'UK'}: ${r.added} added, ${r.updated} already here${r.beforeTracking ? `, ${r.beforeTracking} left out as created before 17 June 2025` : ''}.`;
+      const file = el.files[0];
+      const csv = /\.xlsx$/i.test(file.name) ? await quoteSheetCsv(file) : await file.text();
+      const r = await api('/api/quote-status/import', { method: 'POST', body: JSON.stringify({ csv, currency }) });
+      out.textContent = `${currency === 'ZAR' ? 'South Africa' : 'UK'}: ${r.added} added, ${r.updated} already here${r.beforeTracking ? `, ${r.beforeTracking} left out as created before 17 June 2025` : ''}.`
+        + `${r.months ? ` ${r.months} expected ${r.months === 1 ? 'month' : 'months'} filled in.` : ''}${r.monthsDiffer ? ` ${r.monthsDiffer} kept as the hub has them, which differ from the sheet.` : ''}${r.notes ? ` ${r.notes} ${r.notes === 1 ? 'note' : 'notes'} from the "If lost" column on quotes that weren't lost kept in their history.` : ''}`;
       if (quoteStatusMod) quoteStatusMod.forget();
     } catch (err) { out.textContent = err.message; }
     el.value = '';

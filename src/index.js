@@ -1033,6 +1033,16 @@ async function route(request, env, url, user) {
     }
     if (method === 'GET' && sub === 'needing-month') return json(await QS.needingMonth(env, user));
     if (method === 'POST' && sub === 'import') return json(await QS.importCsv(env, user, body));
+    if (sub.startsWith('cashflow')) {
+      const CF = await import('./cashflow.js');
+      if (method === 'GET' && sub === 'cashflow') return json(await CF.status(env, user));
+      if (method === 'POST' && sub === 'cashflow') {
+        const r = await CF.save(env, user, body);
+        await Audit.record(env, user, { area: 'Quotes', action: 'Set the cash flow spreadsheet', subjectType: 'cashflow', subjectId: r.sheet, label: `${r.tab}${r.on ? '' : ' (off)'}` }).catch(() => {});
+        return json(r);
+      }
+      if (method === 'POST' && sub === 'cashflow/send') return json(await CF.sendNow(env, user));
+    }
   }
   if (pathname.startsWith('/api/quotes')) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};

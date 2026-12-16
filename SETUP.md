@@ -1395,6 +1395,29 @@ Building quotes (**Send to Quoter** in the Quote builder, **Make it in Quoter** 
 
 **Likelihood.** It starts from the share of decided quotes (won or lost) that were won, then moves up or down by how quotes have gone for the same customer (or, for a customer with nothing decided yet, how customers' first quotes have gone), the same value band, the same kind of quote (read from its name: budget, maintenance or calibration contract, tokens, Condor, spares and hardware, site visits and service, or projects and software) and the same salesperson. Each is held towards the overall rate until there's enough history to trust it. Last, it allows for age: most quotes are won within days, so one still pending long after quotes like it were usually won is less likely to be. Open a quote to see what made up its figure. Pending quotes aren't counted as failures, so a customer with lots of open quotes isn't marked down for them. **Expected from pending** adds up each pending quote's value times its likelihood, and is the figure to plan on rather than the pending total.
 
+**Expected order months.** Pending quotes with no expected order month are on the home screen's **Quick tasks**, in two lists: Service and Projecting. Where a quote's team was only guessed, it can be set there too, and the quote moves to the right list. Once a quote has an expected month, changing or clearing it asks for a reason. Open a quote to see **Expected month: changes and reasons**: each change, who made it, when, and why. The Historical_Log in Export Report has them too.
+
+**The old spreadsheet's notes.** In Sales settings, **Load the spreadsheet** takes the old quote status spreadsheet as an Excel file or a CSV. It fills in expected months the hub doesn't have (months set in the hub are kept), and where the **If lost** column was used for notes on quotes that weren't lost, each note goes into that quote's changes and reasons instead of being treated as lost feedback. Loading it again doesn't add anything twice.
+
+### The cash flow spreadsheet (Quoted Orders)
+
+The hub writes the UK quotes to the **Quoted Orders** tab of the finance cash flow spreadsheet, so its expected orders come from the hub instead of the old quote status spreadsheet.
+
+1. In Google Cloud, in the project of the hub's Google service account (the one in `GOOGLE_SERVICE_ACCOUNT`), go to **APIs & Services → Library**, search for **Google Sheets API** and click **Enable**.
+2. Open the cash flow spreadsheet, click **Share**, and add the service account's email (its `client_email`, ending `iam.gserviceaccount.com`) as an **Editor**. Untick **Notify people**.
+3. In Sales settings, under **Cash flow spreadsheet**, paste the spreadsheet's link, check the tab is **Quoted Orders**, tick **Keep it up to date** and click **Save**, then **Send it now**.
+
+What it writes, from row 2 down, one row per UK quote (not removed, not a duplicate, not a draft), oldest first:
+
+- **A** Quote Ref, **B** Customer, **C** Value (one-off total).
+- **D** Expected order date: the 1st of the expected month, for pending quotes only. Won and lost quotes are left blank so the cash flow doesn't count them as still to come, as are pending quotes with no update for two months.
+- **E** Initial milestone: Quoter's Order Acknowledgement %, or else the first part of the milestone allocation (70/30 gives 0.7).
+- **F**, **G** and **H** get the tab's formulas: the customer's terms from the Terms tab, the date plus terms, and value times initial milestone.
+- **J** Status: the hub's status names (Pending, Accepted, Lost and so on).
+- **I** (Euros) and anything right of J are left alone. Rows below the last quote are cleared in A–H and J.
+
+It's checked with each sync: within a couple of minutes of an expected month, team or milestone being changed in the hub, and every 15 minutes for anything else (new quotes and statuses from Quoter). If nothing has changed it doesn't touch the sheet. If Google refuses, the card says why (usually the sheet isn't shared with the account, or the Sheets API isn't enabled).
+
 **Insights** shows month-by-month quoting and winning, average and median quote values, how long quotes take to win, recurring monthly value won, win rates by value, by kind of quote and for new against existing customers, the customers most won from, pending quotes by age with the largest that have sat for over 90 days, and how reliable the likelihood has been: every decided quote is scored as if it were still pending, without its own result, and the figures given are set against what happened.
 
 ## Part 22: Condor Dev
