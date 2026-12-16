@@ -1,6 +1,6 @@
 // Quick tasks on the home screen: things a person can fill in straight away, without going into a tile.
 //   targetEnd       order invoice milestones still New with no Target End (leads, for their teams; management, all)
-//   expectedMonth   pending quotes with no expected acceptance month (leads, for their teams; management, all)
+//   expectedMonth   pending quotes with no expected acceptance month (leads, for their teams; sales and developers, all)
 import { canTile } from './permissions.js';
 
 const teamOfDivision = (d) => (/service/i.test(d || '') ? 'Service' : /condor/i.test(d || '') ? 'Condor' : 'Projecting');
@@ -26,8 +26,8 @@ export async function quickTasks(env, viewer) {
     }
     out.targetEnd.sort((a, b) => (b.value || 0) - (a.value || 0));
   }
-  if (all || leads.length) {
-    try { out.expectedMonth = (await (await import('./quotestatus.js')).needingMonth(env, viewer)).quotes; } catch { out.expectedMonth = []; }
+  if (leads.length || (viewer.groups || []).some((g) => g === 'sales' || g === 'developer')) {
+    try { const n = await (await import('./quotestatus.js')).needingMonth(env, viewer); out.expectedMonth = n.quotes; out.expectedTeams = n.teams; } catch { out.expectedMonth = []; }
   }
   return out;
 }

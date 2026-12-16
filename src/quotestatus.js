@@ -256,6 +256,13 @@ const dayOf = (v) => String(v || '').slice(0, 10);
 
 // Adds to each quote: when it was last updated (in Quoter, by its own date, or in the hub by someone), whether a pending one has gone
 // two months or more without one (stale), and, where quotes share the same number, which one counts.
+// Once every quote in Quoter has been checked, hub quotes it didn't find (from the spreadsheet, or added by hand) are marked.
+export async function markNotInQuoter(env, rows) {
+  const pull = await pullStatus(env).catch(() => null);
+  if (pull?.lastFullCheck) for (const r of rows) if (!r.quoter_id && r.source !== 'quoter' && String(r.created_at || '') < pull.lastFullCheck) r.not_in_quoter = true;
+  return rows;
+}
+
 export async function annotate(env, rows, today = new Date().toISOString().slice(0, 10)) {
   const { results: logs } = await env.DB.prepare("SELECT quote_row, MAX(at) AS at FROM quoter_quote_log WHERE field != 'Shown' AND COALESCE(by_name, '') != 'Quoter' GROUP BY quote_row").all().catch(() => ({ results: [] }));
   const touched = new Map(logs.map((l) => [l.quote_row, dayOf(l.at)]));
@@ -297,9 +304,7 @@ export async function list(env, viewer) {
     ...r, country: countryOf(r),
     hubQuote: byQuoter.get(String(r.quoter_id)) || byKey.get(String(r.number || '').toUpperCase().replace(/\s*V\d+$/i, '')) || null,
   }));
-  // Once every quote in Quoter has been checked, hub quotes it didn't find (from the spreadsheet, or added by hand) are marked.
-  const pull = await pullStatus(env).catch(() => null);
-  if (pull?.lastFullCheck) for (const r of rows) if (!r.quoter_id && r.source !== 'quoter' && String(r.created_at || '') < pull.lastFullCheck) r.not_in_quoter = true;
+  await markNotInQuoter(env, rows);
   const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS, quoter: pull ? { connected: pull.connected, checking: pull.checking, lastFullCheck: pull.lastFullCheck, at: pull.at, error: pull.error } : null };
   if (viewer.isAdmin) out.hook = await hookStatus(env);
   return out;
@@ -591,13 +596,15 @@ export async function remindLeads(env, { today = new Date() } = {}) {
 // for management and admins. For the Invoicing tile, beside milestones with no Target End.
 export async function needingMonth(env, viewer) {
   const P = await import('./permissions.js');
-  const all = viewer.isAdmin || (viewer.groups || []).includes('management');
+  // Team leads get their own team's; the sales team and developers get both. Management and admins only as leads.
+  const all = (viewer.groups || []).some((g) => g === 'sales' || g === 'developer');
   const mine = Object.entries(TEAMS).filter(([, name]) => (viewer.leads || []).some((t) => t === name || (name === 'Projecting' && t === 'Condor'))).map(([k]) => k);
   if (!all && !mine.length) return { quotes: [], teams: [] };
   const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status = 'pending' AND (expected_month IS NULL OR expected_month = '')").all();
   await annotate(env, results);
+  await markNotInQuoter(env, results);
   const only = P.onlyCountry ? P.onlyCountry(viewer, 'quotes') : null;
-  const quotes = results.filter((r) => !r.dup_of && !r.stale && !r.not_sent && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
+  const quotes = results.filter((r) => !r.dup_of && !r.stale && !r.not_sent && !r.not_in_quoter && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
     .sort((a, b) => (b.one_time || 0) - (a.one_time || 0))
     .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, region: countryOf(r), team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
   return { quotes, teams: all ? Object.keys(TEAMS) : mine };

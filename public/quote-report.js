@@ -195,7 +195,7 @@ export function buildQuoteReport(x) {
     ['Customers quoted', nCust, '0', `${repeat} quoted more than once · top 5 are ${wonTotal ? Math.round((top5 / wonTotal) * 100) : 0}% of won value`],
     ['Pending with no expected month', noMonth.length, '0', `${cur}${Math.round(sum(noMonth)).toLocaleString('en-GB')} between them`],
     ['Lost quotes with feedback', lost.filter((r) => (r.lost_feedback || '').trim()).length, '0', `of ${lost.length} lost`],
-    ['On the sheet but not found in Quoter', x.missingCount, '0', 'Under the Not in Quoter filter'],
+    ['On the sheet but not found in Quoter', x.missingCount, '0', 'Listed under Not found in Quoter on the Quote status tab, apart from the figures'],
   ];
   for (const [l, v, fmt, d] of kv) I.push([null, cell(l), cell(v, fmt), cell(d)]);
 

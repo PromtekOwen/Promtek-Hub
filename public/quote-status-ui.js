@@ -46,8 +46,10 @@ const number = (r) => `${r.number || '—'}${r.revision > 1 && !/\bv\d+$/i.test(
 
 // Quotes for the country, year and person chosen (drafts aside), before the status and search filters.
 // The quotes that count: not removed, only the furthest-along of quotes sharing a number, and not pending
-// quotes that have gone two months without an update (unless asked for).
-const counted = (r) => !r.hidden && !r.dup_of && (S.showStale || !r.stale);
+// quotes that have gone two months without an update (unless asked for). Quotes the last full check didn't
+// find in Quoter are kept apart, in their own list.
+const counted = (r) => !r.hidden && !r.dup_of && !r.not_in_quoter && (S.showStale || !r.stale);
+const missingRows = () => (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden);
 const live = () => (S.data?.rows || []).filter(counted);
 // The period quotes are counted over: rolling months, the financial year (from 1 May), or a calendar year.
 const PERIODS = [['m1', 'Last month'], ['m3', 'Last 3 months'], ['m6', 'Last 6 months'], ['m12', 'Last 12 months'], ['fy', 'This financial year'], ['fyprev', 'Last financial year']];
@@ -74,13 +76,17 @@ function shown() {
   const q = S.search.trim().toLowerCase();
   const rows = S.status === 'draft' || S.status === 'published' ? live().filter((r) => inView(r) && (S.status === 'draft' ? r.status === 'draft' : r.status === 'pending' && notSent(r)))
     : S.status === 'removed' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.hidden)
-    : S.status === 'missing' ? (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden) : base();
-  return rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed' || S.status === 'missing'
+    : base();
+  return sortRows(rows.filter((r) => (S.status === 'all' || S.status === 'draft' || S.status === 'removed'
       || S.status === 'published' || (S.status === 'won' ? isWon(r) : S.status === 'sent' ? r.status === 'pending' : r.status === S.status))
-    && (!q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q))))
-    .sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
+    && matches(r, q)));
+}
+const matches = (r, q) => !q || [r.number, r.customer, r.name, r.owner_name].some((x) => String(x || '').toLowerCase().includes(q));
+function sortRows(rows) {
+  return rows.sort((a, b) => ({ created: () => created(b).localeCompare(created(a)), value: () => (b.one_time || 0) - (a.one_time || 0), customer: () => String(a.customer || '').localeCompare(String(b.customer || '')),
       expected: () => String(a.expected_month || '9999').localeCompare(String(b.expected_month || '9999')) }[S.sort] || (() => 0))());
 }
+const shownMissing = () => sortRows(missingRows().filter((r) => matches(r, S.search.trim().toLowerCase())));
 // The likelihood model for the country, from every quote there (built once per load).
 let modelFor = null;
 function model() {
@@ -150,7 +156,12 @@ function quotesHtml() {
       <button class="btn secondary" data-qs-export${S.exporting ? ' disabled' : ''}>${S.exporting ? 'Preparing report…' : 'Export Report'}</button>
       ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
     </div>${checkNote()}${staleNote()}${missingNote()}`;
-  if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>`;
+  const missing = S.showMissing ? missingTableHtml() : '';
+  if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>${missing}`;
+  return `${filters}<div class="card qs-table-card">${tableHtml(rows)}
+      <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>${missing}`;
+}
+function tableHtml(rows) {
   const body = rows.slice(0, 400).map((r) => {
     const open = S.open === r.id;
     return `<tr class="qs-row${open ? ' on' : ''}" data-qs-open="${r.id}" tabindex="0">
@@ -161,10 +172,17 @@ function quotesHtml() {
         <td class="num">${r.status === 'pending' ? `${pct(chance(r))}${r.confidence != null ? '<small class="muted">set by sales</small>' : ''}` : isWon(r) ? '<span class="muted">Won</span>' : '—'}</td><td>${monthText(r.expected_month)}</td></tr>
       ${open ? `<tr class="qs-detail"><td colspan="7">${detailHtml(r)}</td></tr>` : ''}`;
   }).join('');
-  return `${filters}<div class="card qs-table-card"><div class="table-wrap"><table class="qs-table">
+  return `<div class="table-wrap"><table class="qs-table">
       <thead><tr><th>Quote</th><th>Customer and who quoted</th><th>Created</th><th>Status</th><th class="num">Value</th><th class="num">Likelihood</th><th>Expected</th></tr></thead>
-      <tbody>${body}</tbody></table></div>
-      <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>`;
+      <tbody>${body}</tbody></table></div>`;
+}
+// The quotes the last full check didn't find in Quoter, in a list of their own under the main one.
+function missingTableHtml() {
+  const rows = shownMissing();
+  return `<div class="card qs-table-card qs-missing" id="qs-missing"><div class="qs-detail-head"><h2 style="margin:0">Not found in Quoter</h2><button class="btn secondary small" data-qs-missing>Hide them</button></div>
+    <p class="help">From the spreadsheet or added by hand, and not found when every quote in Quoter was last checked. They're left out of the list above and the figures. ${S.data.canManage ? 'Open one to remove it if it shouldn\'t be here; if Quoter sends it later, it moves back into the list.' : 'If Quoter sends one later, it moves back into the list.'}</p>
+    ${rows.length ? tableHtml(rows) : '<p class="muted">None match the search.</p>'}
+    ${rows.length > 400 ? `<p class="help">The first 400 of ${rows.length}.</p>` : ''}</div>`;
 }
 
 let checkTimer = null;
@@ -186,10 +204,10 @@ function checkNote() {
 
 // Quotes in the hub that the last full check didn't find in Quoter: from the spreadsheet or added by hand.
 function missingNote() {
-  const rows = (S.data?.rows || []).filter((r) => r.country === S.country && r.not_in_quoter && !r.hidden);
+  const rows = missingRows();
   if (!rows.length) return '';
-  return `<p class="qs-stale muted small">${rows.length} ${rows.length === 1 ? 'quote here wasn\'t' : 'quotes here weren\'t'} found in Quoter.
-    <button class="linklike" data-qs-status="missing">${S.status === 'missing' ? 'Showing them' : 'Show them'}</button>${S.data.canManage ? ' to remove any that shouldn\'t be here' : ''}.</p>`;
+  return `<p class="qs-stale muted small">${rows.length} ${rows.length === 1 ? 'quote here wasn\'t' : 'quotes here weren\'t'} found in Quoter, so ${rows.length === 1 ? 'it\'s' : 'they\'re'} kept apart from the list and the figures.
+    <button class="linklike" data-qs-missing>${rows.length === 1 ? (S.showMissing ? 'Hide it' : 'Show it') : S.showMissing ? 'Hide them' : `Show them${S.data.canManage ? ' to remove any that shouldn\'t be here' : ''}`}</button></p>`;
 }
 
 // Pending quotes left out for having gone two months without an update, with the choice to show them.
@@ -457,6 +475,11 @@ async function onClick(e) {
     if (b.dataset.qsShow) S.show = b.dataset.qsShow;
     if (b.dataset.qsStatus) S.status = b.dataset.qsStatus;
     S.open = null; return redraw();
+  }
+  if (t('[data-qs-missing]')) {
+    S.showMissing = !S.showMissing; S.open = null; await redraw();
+    if (S.showMissing) document.getElementById('qs-missing')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
   }
   const go = t('[data-qs-goto]');
   if (go) { S.show = 'quotes'; S.status = 'all'; S.search = ''; S.open = Number(go.dataset.qsGoto); S.log = null; await redraw(); loadLog(S.open); return; }

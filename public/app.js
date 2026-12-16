@@ -1054,16 +1054,14 @@ function weekSlideHtml(w) {
 
 // ---------- quick tasks ----------
 
-// For team leads, management and admins: things to fill in for their teams, from the home screen.
-const qtFor = () => Boolean(me?.user?.isAdmin || (me?.user?.groups || []).some((g) => g === 'management' || g === 'lead'));
+// Things to fill in from the home screen: Target Ends for leads, management and admins; expected months for leads, sales and developers.
+const qtFor = () => Boolean(me?.user?.isAdmin || (me?.user?.groups || []).some((g) => g === 'management' || g === 'lead' || g === 'sales' || g === 'developer'));
 const QT_KINDS = {
   targetEnd: { one: 'invoice milestone needs a Target End', many: 'invoice milestones need a Target End', title: 'Invoice milestones with no Target End',
     help: 'Order milestones still New with no Target End: the date the work for each should be finished and invoiced. It goes straight to Jira.' },
-  // Pending quotes with no expected month, a list for each team (from the same list from the server).
-  expectedService: { source: 'expectedMonth', team: 'service', one: 'Service quote needs an expected order month', many: 'Service quotes need an expected order month', title: 'Service quotes with no expected order month',
-    help: 'Pending Service quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
-  expectedProjecting: { source: 'expectedMonth', team: 'projecting', one: 'Projecting quote needs an expected order month', many: 'Projecting quotes need an expected order month', title: 'Projecting quotes with no expected order month',
-    help: 'Pending Projecting quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
+  // Pending quotes with no expected month: a team lead's own team's, or both for sales and developers.
+  expectedMonth: { one: 'Quote needing expected order month', many: 'Quotes needing expected order month', title: 'Quotes with no expected order month',
+    help: 'Pending quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
 };
 const qtSource = (kind) => QT_KINDS[kind]?.source || kind;
 // UK or South Africa, for whoever has tasks from both; remembered on this device.
@@ -1123,8 +1121,8 @@ document.addEventListener('change', async (event) => {
       const x = (homeTasks.expectedMonth || []).find((q) => String(q.id) === team.dataset.qtTeam);
       if (x) { x.team = team.value; x.teamSet = true; }
       const kind = document.querySelector('.qt-modal')?.dataset.qtKind;
-      // Set to the other team, it moves to that team's list.
-      if (kind && QT_KINDS[kind]?.team && QT_KINDS[kind].team !== team.value) { tr.classList.add('qt-saved'); mark.innerHTML = `<span class="good">Moved to ${team.value === 'service' ? 'Service' : 'Projecting'}</span>`; tr.querySelector('[data-qt-month]').disabled = true; }
+      // Set to a team this person doesn't look after, it goes to that team's lead.
+      if (kind === 'expectedMonth' && homeTasks.expectedTeams && !homeTasks.expectedTeams.includes(team.value)) { homeTasks.expectedMonth = homeTasks.expectedMonth.filter((q) => String(q.id) !== team.dataset.qtTeam); tr.classList.add('qt-saved'); mark.innerHTML = `<span class="good">Passed to the ${team.value === 'service' ? 'Service' : 'Projecting'} lead</span>`; tr.querySelector('[data-qt-month]').disabled = true; }
       else { team.closest('td').textContent = team.value === 'service' ? 'Service' : 'Projecting'; mark.innerHTML = '<span class="good">Team saved</span>'; }
       if (currentRoute() === '#/') homeFeedMount();
     } catch (err) { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; team.disabled = false; }

@@ -40,7 +40,8 @@ export async function rowsFor(env) {
   const QS = await import('./quotestatus.js');
   const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status != 'draft' AND COALESCE(currency, 'GBP') != 'ZAR'").all();
   await QS.annotate(env, results);
-  const rows = results.filter((r) => !r.dup_of)
+  await QS.markNotInQuoter(env, results);
+  const rows = results.filter((r) => !r.dup_of && !r.not_in_quoter)
     .sort((a, b) => String(a.published_at || a.created_at || '').localeCompare(String(b.published_at || b.created_at || '')) || String(a.number || '').localeCompare(String(b.number || '')) || a.id - b.id);
   return rows.map((r) => {
     let oa = null;
