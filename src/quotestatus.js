@@ -257,8 +257,8 @@ const dayOf = (v) => String(v || '').slice(0, 10);
 // Adds to each quote: when it was last updated (in Quoter, by its own date, or in the hub by someone), whether a pending one has gone
 // two months or more without one (stale), and, where quotes share the same number, which one counts.
 // Once every quote in Quoter has been checked, hub quotes it didn't find (from the spreadsheet, or added by hand) are marked.
-export async function markNotInQuoter(env, rows) {
-  const pull = await pullStatus(env).catch(() => null);
+export async function markNotInQuoter(env, rows, pull) {
+  if (pull === undefined) pull = await pullStatus(env).catch(() => null);
   if (pull?.lastFullCheck) for (const r of rows) if (!r.quoter_id && r.source !== 'quoter' && String(r.created_at || '') < pull.lastFullCheck) r.not_in_quoter = true;
   return rows;
 }
@@ -304,7 +304,8 @@ export async function list(env, viewer) {
     ...r, country: countryOf(r),
     hubQuote: byQuoter.get(String(r.quoter_id)) || byKey.get(String(r.number || '').toUpperCase().replace(/\s*V\d+$/i, '')) || null,
   }));
-  await markNotInQuoter(env, rows);
+  const pull = await pullStatus(env).catch(() => null);
+  await markNotInQuoter(env, rows, pull);
   const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS, quoter: pull ? { connected: pull.connected, checking: pull.checking, lastFullCheck: pull.lastFullCheck, at: pull.at, error: pull.error } : null };
   if (viewer.isAdmin) out.hook = await hookStatus(env);
   return out;
