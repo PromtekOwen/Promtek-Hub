@@ -315,7 +315,7 @@ async function devRoute(request, env, url, real) {
 
 // The requests that belong to one tile alone.
 const TILE_APIS = {
-  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'], assets: ['/api/assets/'], content: ['/api/content/'],
+  condor: ['/api/mes/'], jobs: ['/api/jobs', '/api/approvals'], obsolescence: ['/api/obs/'], pow: ['/api/pow/'], coshh: ['/api/coshh'], customers: ['/api/customers'], it: ['/api/it/'], assets: ['/api/assets/'], content: ['/api/content/'], trainingdocs: ['/api/trainingdocs/'],
   requests: ['/api/requests'], feedback: ['/api/feedback'], stock: ['/api/stock'], performance: ['/api/performance/'], vehicles: ['/api/vehicles'], eotq: ['/api/eotq'], nearmiss: ['/api/nearmiss'],
 };
 
@@ -1208,6 +1208,51 @@ async function route(request, env, url, user) {
         const [fn, note] = posts[what];
         const r = await fn(env, user, body);
         if (note && !r.unchanged) { const n = note(r); await Audit.record(env, user, { area: 'Content Library', action: n.action, subjectType: 'content', subjectId: body.id || r.id || '', label: n.label }).catch(() => {}); }
+        return json(r);
+      }
+    }
+  }
+
+  if (pathname.startsWith('/api/trainingdocs/')) {
+    const D = await import('./training-docs.js');
+    const what = pathname.slice('/api/trainingdocs/'.length);
+    const q = (k) => url.searchParams.get(k);
+    const audit = (action, subjectId, label) => Audit.record(env, user, { area: 'Training Docs', action, subjectType: 'trainingdocs', subjectId: String(subjectId || ''), label }).catch(() => {});
+    if (method === 'GET') {
+      if (what === 'list') return json(await D.list(env, user));
+      if (what === 'settings') return json(await D.settings(env, user));
+      if (what === 'thumb') return await D.thumbnail(env, q('id'), Math.min(800, Math.max(100, Number(q('size')) || 400)));
+      if (what === 'file') return await D.file(env, q('id'), { download: q('download') === '1', range: request.headers.get('range') });
+      if (what === 'suggestion') return await D.suggestionFile(env, user, q('id'), { download: q('download') === '1' });
+    }
+    if (method === 'POST' && what === 'upload') {
+      const r = await D.upload(env, user, request, url);
+      await audit('Uploaded a file', r.id, r.name);
+      return json(r);
+    }
+    if (method === 'POST' && what === 'suggest') {
+      const r = await D.suggest(env, user, request, url);
+      await audit('Suggested a document for review', r.id, r.name);
+      return json(r);
+    }
+    if (method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const posts = {
+        rename: [D.rename, (r) => ({ action: 'Renamed', label: `${r.before} → ${r.name}` })],
+        move: [D.move, (r) => ({ action: 'Moved', label: `${r.name} → ${r.to}` })],
+        details: [D.details, (r) => ({ action: 'Changed the description or tags of', label: r.name })],
+        delete: [D.remove, (r) => ({ action: 'Deleted (to Drive\'s bin)', label: r.name })],
+        folder: [D.newFolder, (r) => ({ action: 'Made a folder', label: r.name })],
+        cover: [D.cover, (r) => ({ action: 'Changed the picture on a folder', label: r.picture ? `${r.name}: ${r.picture}` : `${r.name}: the newest picture in it` })],
+        review: [D.review, (r) => ({ action: r.declined ? 'Turned down a suggested document' : 'Approved a suggested document', label: r.declined ? r.name : `${r.name} → ${r.folder}` })],
+        withdraw: [D.withdraw, (r) => ({ action: 'Took back a suggested document', label: r.name })],
+        settings: [D.saveSettings, (r) => ({ action: 'Set the kinds of training and their Drive folders', label: (r.types || []).map((t) => t.name).join(', ') || 'none' })],
+        refresh: [D.refresh, null],
+      };
+      if (posts[what]) {
+        const [fn, note] = posts[what];
+        const r = await fn(env, user, body);
+        if (note && !r.unchanged) { const n = note(r); await audit(n.action, body.id || r.id || '', n.label); }
         return json(r);
       }
     }

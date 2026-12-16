@@ -788,6 +788,14 @@ const pages = {
     },
   },
 
+  '#/trainingdocs': {
+    band: () => '<h1>Training Docs</h1><p>Training documents for each kind of training: find them, preview them and download them.</p>',
+    async render() {
+      const ui = await trainingDocsUi();
+      return ui.render();
+    },
+  },
+
   '#/performance': {
     band: () => '<h1>Performance</h1><p>What each department costs, what its time is worth in Units, and how it\'s doing.</p>',
     async render() {
@@ -2523,6 +2531,7 @@ async function renderSettings(route) {
   if (route === '#/stock') settingsData.stock = await (await stockUi()).settingsRender();
   if (route === '#/assets') settingsData.assets = await (await assetsUi()).settingsRender();
   if (route === '#/content') settingsData.content = await (await contentUi()).settingsRender();
+  if (route === '#/trainingdocs') settingsData.trainingdocs = await (await trainingDocsUi()).settingsRender();
   if (route === '#/performance') settingsData.performance = await (await perfUi()).settingsRender();
   const back = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-settings="close">Back to the app</button></div>`;
   if (me.user.isAdmin) await loadAccess().catch(() => null);
@@ -19035,6 +19044,7 @@ const WAITING_FOR = {
   '#/stock': () => 'Loading stock',
   '#/assets': () => 'Loading the asset register',
   '#/content': () => 'Loading the Content Library',
+  '#/trainingdocs': () => 'Loading Training Docs',
   '#/performance': () => 'Loading performance',
   '#/features': () => 'Loading features',
   '#/quotes': () => (quotesView?.kind === 'new' ? 'Fetching customers from Jira' : quotesOpenRefresh ? 'Reading quotes from Jira' : 'Loading'),
@@ -19077,6 +19087,7 @@ const TILE_SETTINGS = {
   '#/wip': { label: 'WIP settings', render: () => settingsWipHtml(), who: 'Management and admins.', can: 'wip' },
   '#/jobs': { label: 'Jobs settings', render: () => settingsJobsHtml(), who: 'Admins, team leads, Management and developers.', can: 'jobDocs' },
   '#/content': { label: 'Content Library settings', render: () => settingsData.content || '' },
+  '#/trainingdocs': { label: 'Training Docs settings', render: () => settingsData.trainingdocs || '' },
   '#/assets': { label: 'Asset settings', render: () => settingsData.assets || '', who: 'Admins, and those given Manage assets.', can: 'assetsManage' },
   '#/stock': { label: 'Stock settings', render: () => settingsData.stock || '', who: 'Admins, team leads, management and developers.', can: 'stockManage' },
   '#/performance': { label: 'Performance settings', render: () => settingsData.performance || '', who: 'Admins and the people given access below.', tile: 'performance' },
@@ -21819,6 +21830,13 @@ async function contentUi() {
   contentMod ||= await import('./content-ui.js');
   contentMod.init({ api, esc, toast });
   return contentMod;
+}
+
+let trainingDocsMod = null;
+async function trainingDocsUi() {
+  trainingDocsMod ||= await import('./trainingdocs-ui.js');
+  trainingDocsMod.init({ api, esc, toast });
+  return trainingDocsMod;
 }
 
 let stockMod = null;

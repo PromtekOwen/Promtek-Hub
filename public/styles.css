@@ -3952,3 +3952,21 @@ button.cl-tag { cursor: pointer; }
 td .ot-bal + small { display: block; }
 .effort-ot { flex-basis: 100%; font-size: .85rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: .1rem .4rem; }
 .effort-ot .ot-bal { font-size: .95rem; }
+
+/* Training Docs: suggestions held for review */
+.cl-count { display: inline-grid; place-items: center; min-width: 1.35rem; height: 1.35rem; padding: 0 .35rem; margin-left: .3rem; border-radius: 999px; background: #fff; color: var(--blue-deep); font-size: .78rem; font-weight: 800; }
+.btn.secondary .cl-count { background: var(--blue-deep); color: #fff; }
+.cl-status { flex: none; font-size: .75rem; font-weight: 700; padding: .15rem .55rem; border-radius: 999px; background: var(--brand-hover); color: var(--blue-deep); white-space: nowrap; }
+.cl-status.warn { background: #fff3d6; color: #8a5a00; } .cl-status.good { background: #dff3e6; color: #1e6b3a; } .cl-status.bad { background: #fbe3e3; color: #a12a2a; }
+.cl-sugs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .5rem; }
+.cl-sug { width: 100%; display: flex; align-items: center; gap: .75rem; text-align: left; font: inherit; color: inherit; padding: .7rem .85rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visible { border-color: var(--brand-b); }
+.cl-sug-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .15rem; }
+.cl-sug-main b { overflow-wrap: anywhere; }
+.cl-sug-main small { overflow-wrap: anywhere; }
+.cl-sug-go { flex: none; font-weight: 700; color: var(--blue-deep); }
+.cl-types { display: flex; flex-direction: column; gap: .8rem; margin: .5rem 0 1rem; }
+.cl-type-row { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(14rem, 2fr) auto; gap: .5rem .7rem; align-items: end; padding-bottom: .8rem; border-bottom: 1px solid var(--line); }
+.cl-type-row label { display: flex; flex-direction: column; gap: .25rem; font-weight: 600; }
+.cl-type-place { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 640px) { .cl-type-row { grid-template-columns: 1fr; } }

@@ -1682,6 +1682,43 @@ If Google refuses an upload over storage, the tile says which case it is, with G
 - **Rename** keeps the file's ending if it's left off. **Move** goes to any folder in the library. **Delete** (after a check) sends the file to the shared drive's bin in Drive, where it can be restored for 30 days. The hub's account needs to be a **Content manager** of the shared drive to delete; folders are deleted in Drive.
 - Uploads, renames, moves, deletions, new folders, category pictures and changes to descriptions and tags are recorded in the audit log. Files show as added by whoever uploaded them in the hub.
 
+## Part 28: Training Docs
+
+The **Training Docs** tile shows training documents for each kind of training, from their Drive folders. It looks and works like the Content Library: picture tiles, search, filters, previews and downloads. Each kind of training is a category at the top, with its Drive folder's contents inside.
+
+**Turning it on**
+1. Run `schema-108.sql` in the D1 console.
+2. Put each kind of training's folder in a **shared drive**, with the hub's Google account as a **Content manager** of that shared drive. The tile's settings show the account's address.
+3. In the tile's settings (admins), add each kind of training: a name, and the link to its Drive folder (copied from the address bar in Drive). **Save** checks the hub can see each folder and shows whether it's in a shared drive. The name shown on the tile is the one set here, not the folder's name in Drive.
+
+The folders are read again every 15 minutes, or straight away with **Refresh**. If the hub can't see one folder, that kind of training is left out and named in the error; the rest still show.
+
+**Suggesting a document (everyone)**
+- **Suggest a document** sends a file for review: choose the kind of training (and a folder in it), and add a description and tags.
+- Documents can be up to 25 MB.
+- Until it's approved, it's held in the hub, not in Drive, and it doesn't show on the tile.
+- **Your suggestions** shows each one as waiting, approved or turned down (with the reason), for 30 days. A waiting one can be taken back.
+
+**Reviewing (Management and admins)**
+- Those who can approve get a notification when something is waiting, and **Waiting for review** shows a count.
+- Open one to preview it (pictures, PDFs and video show in the hub; other files can be downloaded to check).
+- Before approving, you can change its name, choose another folder, and edit the description and tags.
+- **Approve and add to Drive** puts it into the folder in Drive, shown as added by whoever suggested it.
+- **Turn down** asks for a reason, which whoever suggested it sees. The file is then deleted from the hub.
+- If Drive refuses it (storage, permissions), it stays waiting with the reason, ready to approve again.
+- Approving and turning down are recorded in the audit log.
+- Decisions are kept for 90 days, then cleared.
+
+**Who can do what**
+- **Everyone** can open the tile, find, preview and download documents, and suggest new ones.
+- **Approve training documents** is the permission (Management, to begin with, and admins always) for:
+  - reviewing suggestions;
+  - uploading straight in (no review);
+  - making folders, renaming, moving and deleting files;
+  - setting category pictures.
+  Change it under Admin, Who can use what.
+- A kind of training's own folder can't be renamed or moved from the tile; change it in the settings.
+
 ## Adding more apps later
 
 Each app lives in its own folder under `public/apps/`, and gets one entry in `public/modules.js` with a name, description, link and icon. Set `comingSoon: true` to show a placeholder tile, or `adminOnly: true` to show it only to admins. Apps that need to save data get their own API routes in `src/index.js` and tables in the same database.

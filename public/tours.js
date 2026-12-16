@@ -620,6 +620,14 @@ export const TOURS = {
       { target: '[data-as-add]', title: 'Add an asset', text: 'Anyone can add one. Category, make and model narrow as you type, a category to the makes used under it and a make to its models; anything new is added to the list, here and in Jira.' },
     ],
   },
+  '#/trainingdocs': {
+    steps: [
+      { target: () => document.querySelector('.cl-crumbs') || document.querySelector('#view'), title: 'Training Docs', text: 'Training documents for each kind of training, from their Drive folders. Tap a kind of training to go into it, and the names along the top to come back out.' },
+      { optional: true, target: '.cl-bar', title: 'Find a document', text: 'Search looks at names, descriptions, tags and folder names, in the place you\'re in and everything inside it. Narrow it by kind of file, tag or when it was added.' },
+      { optional: true, target: '[data-cl-suggest]', title: 'Suggest a document', text: 'Have a training document others should have? Send it here. Management check it first; it appears, and goes into Drive, once it\'s approved.' },
+      { optional: true, target: '[data-cl-review]', title: 'Waiting for review', text: 'Documents people have suggested. Preview each, choose its folder, name and tags, then approve it into Drive or turn it down with a reason.' },
+    ],
+  },
   '#/content': {
     steps: [
       { target: () => document.querySelector('.cl-crumbs') || document.querySelector('#view'), title: 'The Content Library', text: 'The Marketing team\'s shared Drive folder, laid out just as it is in Drive. Tap a folder to go into it, and the names along the top to come back out.' },

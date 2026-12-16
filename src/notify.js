@@ -75,6 +75,9 @@ export const EVENTS = {
   ],
   nearmiss: [{ id: 'near-miss', label: 'Near miss reported', about: 'Someone reports a near miss', app: true, email: true }],
   feedback: [{ id: 'feedback', label: 'Feedback to read', about: 'Feedback is waiting to be read or posted', app: true, email: true }],
+  trainingdocs: [
+    { id: 'doc-review', label: 'Training document to review', about: 'Someone suggests a training document, waiting for approval (for those who approve them)', app: true, email: true },
+  ],
   assets: [
     { id: 'asset-assigned', label: 'An asset assigned to you', about: 'A laptop, phone or other asset is now yours to look after', app: true, email: true },
     { id: 'asset-maintenance', label: 'Maintenance asked for', about: 'Someone has asked for maintenance on an asset (for those who manage assets)', app: true, email: true },

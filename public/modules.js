@@ -97,6 +97,13 @@ export const MODULES = [
     detail: () => 'Marketing content from the shared Drive: brochures, photos, videos and more',
   },
   {
+    id: 'trainingdocs',
+    name: 'Training Docs',
+    route: '#/trainingdocs',
+    icon: icon('<path d="M4.5 5.5h6a2 2 0 012 2v12a1.5 1.5 0 00-1.5-1.5h-6.5z"/><path d="M19.5 5.5h-6a2 2 0 00-2 2v12a1.5 1.5 0 011.5-1.5h6.5z"/><path d="M15 9.5h2.5M15 12.5h2.5M7 9.5h2.5"/>'),
+    detail: () => 'Training documents for each kind of training: find them, preview and download, and suggest new ones',
+  },
+  {
     id: 'stock',
     name: 'Stock',
     route: '#/stock',
