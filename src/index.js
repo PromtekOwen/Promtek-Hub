@@ -1170,6 +1170,12 @@ async function route(request, env, url, user) {
       return json(await involveRoute(env, user, C, pathname.endsWith('uninvolve') ? 'uninvolve' : method === 'POST' ? 'involve' : 'involvement', { ...input, kind: 'job' }));
     }
     if (method === 'GET' && pathname === '/api/jobs') return json(await Disputes.listActive(env, user, { scope: url.searchParams.get('scope') || 'mine' }));
+    if (method === 'POST' && pathname === '/api/jobs/history/drive') {
+      const JH = await import('./jobs-history.js');
+      const r = await JH.setDrive(env, user, body);
+      await Audit.record(env, user, { area: 'Jobs', action: r.drive ? 'Set a job\'s Google Drive link' : 'Took off a job\'s Google Drive link', subjectType: 'job', subjectId: r.key, label: r.key, note: r.drive }).catch(() => {});
+      return json(r);
+    }
     if (method === 'GET' && pathname === '/api/jobs/history') return json(await (await import('./jobs-history.js')).history(env, user, { from: url.searchParams.get('from'), to: url.searchParams.get('to') }));
     if (method === 'GET' && pathname === '/api/jobs/category') return json(await Disputes.categoryDetail(env, url.searchParams.get('id')));
     if (method === 'POST' && pathname === '/api/jobs/order-date') return json(await Disputes.setOrderDate(env, user, body));

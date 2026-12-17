@@ -1798,13 +1798,15 @@ The document keeps Word's own look: only the text and pictures change. The conte
 
 ## Part 31: Jobs history
 
-The Jobs tile has two tabs: **Open jobs** (as before) and **History**: every job that had work done on it in a period: time logged on the job or anything under it, or one of its categories finished.
+The Jobs tile has two tabs: **Open jobs** (as before) and **History**: every job that made progress in a period: its progress percentage changed, time was logged on it or anything under it, or one of its categories was finished. **Progress** shows its percentage at the start of the period and at the end. Progress changes are kept day by day from when this was added; for earlier months, the WIP's month-end figures show which months a job's progress moved in (so a short period in the past shows the jobs that moved in its months).
 - **Period**: this week, last week, this month, last month, the last 3 months, this financial year, this year, or any **From** and **To** dates.
 - **Filters**: team, country (for those who see both), customer, and a search across jobs, customers and people. Sort by hours, most recent, customer or job.
 - Each job shows its customer, team, the hours logged in the period and who logged them, when it was last worked on (and how many categories were finished), and its status now. Click a job to open it in Jira.
 - **Google Drive** opens the job's folder in the shared drive (the folder named by the job's key, as attachments are filed). The hub looks for up to 15 folders it hasn't found each time the tab is opened and remembers them; until then, **Find in Drive** searches the drive for the job's key.
+- Team leads, management and admins can **Add link** or **Change** a job's Google Drive link (paste the folder's link from Drive). A link to a folder becomes where the job's attachments are filed from then on. **Take it off** goes back to the folder the hub found.
 - **Download as Excel** gives the list as shown.
 - A job's team, title and status are read from Jira and kept for two days. Run `schema-112.sql` (Part 30) for this too.
+- Run `schema-113.sql` in the D1 console for the progress changes and the Drive links. Until it's run, the tab still works on time logged and finished categories, and Drive links can't be set.
 
 ## Part 30: Euros
 

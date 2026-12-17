@@ -345,6 +345,7 @@ async function recompute(env, ids) {
   const movesOn = (await getState(env, 'wip_moves_on')) === '1';
   const now = new Date().toISOString();
   const stmts = [];
+  const progressLogs = [];
   const same = (o, r) => ['legacy', 'progress', 'non_admin', 'children', 'open_work', 'invoiced', 'paid', 'token_qty', 'token_only', 'token_paid', 'division_jira', 'move_sig']
     .every((k) => (o[k] ?? null) === (r[k] ?? null));
   for (const o of orders) {
@@ -354,6 +355,9 @@ async function recompute(env, ids) {
          token_paid = ?, division_jira = ?, move_sig = ?, computed_at = ? WHERE issue_id = ?`
     ).bind(r.legacy, r.progress, r.non_admin, r.children, r.open_work, r.invoiced, r.paid, r.token_qty, r.token_only, r.token_paid, r.division_jira,
       r.move_sig, now, o.issue_id));
+    // Each change in an order's progress, kept by day, for the Jobs tile's history.
+    if ((o.progress ?? null) !== (r.progress ?? null) && r.progress != null) progressLogs.push(env.DB.prepare('INSERT INTO wip_progress_log (issue_id, issue_key, day, before, after) VALUES (?, ?, ?, ?, ?)')
+      .bind(o.issue_id, o.issue_key, londonDate(), o.progress ?? null, r.progress));
     // Like the rule, which ran when progress changed: an order is only moved when what it depends on
     // has changed since it was last looked at, so moving one back by hand is left alone.
     // Orders last looked at under the old rule start from where they are, so nothing moves just for the change of rule.
@@ -394,6 +398,8 @@ async function recompute(env, ids) {
     stmts.push(env.DB.prepare('UPDATE wip_contracts SET steps = ?, steps_invoiced = ?, steps_paid = ? WHERE issue_id = ?').bind(...steps, c.issue_id));
   }
   await runAll(env, stmts);
+  // The log of progress changes on its own, so a hub without its table (schema-112.sql) still saves the orders.
+  if (progressLogs.length) await runAll(env, progressLogs).catch((err) => console.warn('Progress changes not logged:', err.message));
   return orders.length + contracts.length;
 }
 const CATEGORY_DONE = 'Complete';

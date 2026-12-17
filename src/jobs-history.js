@@ -1,6 +1,9 @@
-// The Jobs tile's History: every job (order) that had work done on it in a period: time logged on it
-// or anything under it, or one of its categories finished. Each with its customer, team, the hours
-// and who did them, and the job's folder in the shared drive.
+// The Jobs tile's History: every job (order) that made progress in a period: its progress percentage
+// changed, time was logged on it or anything under it, or one of its categories was finished. Each with
+// its customer, team, its progress then and now, the hours and who did them, and the job's folder in
+// the shared drive (found by the hub, or set by hand).
+// Progress changes are kept day by day from when the hub started logging them; before that, the WIP's
+// month-end figures show which months an order's progress moved in.
 import { searchJql } from './jira.js';
 import { onlyCountry } from './permissions.js';
 import { teamOf } from './jobs.js';
@@ -50,7 +53,54 @@ export async function history(env, viewer, input = {}) {
     const { results: old } = await env.DB.prepare(`SELECT epic_id, epic_key, project_name, team FROM completed_jobs WHERE epic_id IN (${marks(part.length)}) GROUP BY epic_id`).bind(...part).all().catch(() => ({ results: [] }));
     for (const o of old) { const x = byId.get(String(o.epic_id)); x.key ||= o.epic_key; x.customer ||= o.project_name; x.teamGuess ||= o.team; }
   }
-  let jobs = [...byId.values()].filter((x) => x.key).sort((a, b) => b.seconds - a.seconds).slice(0, MAX_JOBS);
+  // Progress: each day's changes (from when the hub kept them) ...
+  const byKey = new Map([...byId.values()].filter((x) => x.key).map((x) => [x.key, x]));
+  const blank = (key) => ({ id: null, key, seconds: 0, first: null, last: null, people: [], done: 0 });
+  const moved = (key, before, after) => {
+    const x = byKey.get(key) || blank(key);
+    if (x.progressFrom === undefined) x.progressFrom = before;
+    x.progressTo = after;
+    byKey.set(key, x);
+  };
+  const { results: changes } = await env.DB.prepare('SELECT issue_id, issue_key, day, before, after FROM wip_progress_log WHERE day >= ? AND day <= ? ORDER BY day, id')
+    .bind(from, to).all().catch(() => ({ results: [] }));
+  for (const c of changes) if (c.issue_key && (c.before ?? null) !== c.after) moved(c.issue_key, c.before, c.after);
+  // ... and the WIP's month ends: any month in the period where an order's progress differs from the month before.
+  const monthOf = (d) => d.slice(0, 7);
+  const prevMonth = (m) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 2, 1)).toISOString().slice(0, 7); };
+  const nowMonth = new Date().toISOString().slice(0, 7);
+  const { results: snaps } = await env.DB.prepare('SELECT month, issue_key, progress, org, title FROM wip_snapshots WHERE month >= ? AND month <= ?')
+    .bind(prevMonth(monthOf(from)), monthOf(to)).all().catch(() => ({ results: [] }));
+  const at = new Map();
+  for (const sn of snaps) { if (!at.has(sn.issue_key)) at.set(sn.issue_key, new Map()); at.get(sn.issue_key).set(sn.month, sn); }
+  // This month so far, from the orders as they are now.
+  if (monthOf(to) >= nowMonth) {
+    const { results: live } = await env.DB.prepare('SELECT issue_key, progress, org, summary AS title FROM wip_orders WHERE gone = 0 AND customer_item = 0').all().catch(() => ({ results: [] }));
+    for (const o of live) { if (!at.has(o.issue_key)) at.set(o.issue_key, new Map()); if (!at.get(o.issue_key).has(nowMonth)) at.get(o.issue_key).set(nowMonth, o); }
+  }
+  const months = [];
+  for (let m = monthOf(from); m <= monthOf(to); m = (() => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo, 1)).toISOString().slice(0, 7); })()) months.push(m);
+  for (const [key, byMonth] of at) {
+    const start = byMonth.get(prevMonth(months[0]));
+    let changed = false;
+    for (const m of months) {
+      const a = byMonth.get(prevMonth(m)), b = byMonth.get(m);
+      if (a && b && Math.abs((a.progress ?? 0) - (b.progress ?? 0)) > 0.0001) changed = true;
+    }
+    if (!changed) continue;
+    const end = [...months].reverse().map((m) => byMonth.get(m)).find(Boolean);
+    const x = byKey.get(key) || blank(key);
+    if (x.progressFrom === undefined) { x.progressFrom = start?.progress ?? null; x.progressTo = end?.progress ?? null; }
+    x.summary ||= end?.title; x.customer ||= end?.org;
+    byKey.set(key, x);
+  }
+  let jobs = [...byKey.values()].sort((a, b) => b.seconds - a.seconds || Math.abs((b.progressTo ?? 0) - (b.progressFrom ?? 0)) - Math.abs((a.progressTo ?? 0) - (a.progressFrom ?? 0))).slice(0, MAX_JOBS);
+  // Their title, customer and country where the order is in the WIP.
+  const missing = jobs.filter((x) => !x.region).map((x) => x.key);
+  for (const part of chunk(missing, IN)) {
+    const { results } = await env.DB.prepare(`SELECT issue_key, summary, org, region, status, status_cat FROM wip_orders WHERE issue_key IN (${marks(part.length)})`).bind(...part).all();
+    for (const o of results) Object.assign(byKey.get(o.issue_key), { summary: byKey.get(o.issue_key).summary || o.summary, customer: byKey.get(o.issue_key).customer || o.org, region: o.region, status: o.status, statusCat: o.status_cat });
+  }
   // Their team, title and status from Jira (kept a couple of days), and their folder in the shared drive.
   const keys = jobs.map((x) => x.key);
   const meta = new Map();
@@ -103,13 +153,42 @@ export async function history(env, viewer, input = {}) {
   jobs = jobs.map((x) => {
     const m = meta.get(x.key) || {};
     const folder = folders.get(x.key) || null;
+    const link = m.drive_link || (folder ? `https://drive.google.com/drive/folders/${folder}` : null);
     return {
       key: x.key, summary: m.summary || x.summary || '', customer: m.customer || x.customer || '', team: m.team || x.teamGuess || null, region: x.region || 'uk',
       status: m.status || x.status || null, statusCat: m.status_cat || x.statusCat || null,
       hours: Math.round((x.seconds / 3600) * 10) / 10, first: x.first, last: x.last, done: x.done,
+      progressFrom: x.progressFrom ?? null, progressTo: x.progressTo ?? null,
       people: x.people.map((id) => names.get(id) || 'Someone').sort(),
-      drive: folder ? `https://drive.google.com/drive/folders/${folder}` : null,
+      drive: link, driveSet: Boolean(m.drive_link), driveBy: m.drive_by || null,
     };
   }).filter((x) => !only || x.region === only);
-  return { from, to, jobs, searchDrive: 'https://drive.google.com/drive/search?q=' };
+  return { from, to, jobs, searchDrive: 'https://drive.google.com/drive/search?q=', canSetDrive: canSetDrive(viewer) };
+}
+
+// ---------- a job's Google Drive link, set by hand ----------
+// Team leads, management and admins can give a job its link (or change it). A link to a folder in the
+// shared drive is also where the hub files the job's attachments from then on.
+export const canSetDrive = (viewer) => Boolean(viewer?.isAdmin || viewer?.isLead || viewer?.can?.oversight);
+export async function setDrive(env, viewer, input) {
+  if (!canSetDrive(viewer)) throw refuse('Team leads, management and admins can change a job\'s Google Drive link.', 403);
+  const key = String(input?.key || '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/.test(key)) throw refuse('That isn\'t a job key.');
+  const raw = String(input?.link || '').trim();
+  const who = viewer?.employee?.name || viewer?.email || null;
+  if (!raw) {
+    await env.DB.prepare('UPDATE job_meta SET drive_link = NULL, drive_by = NULL WHERE epic_key = ?').bind(key).run().catch(() => {});
+    return { key, drive: null };
+  }
+  let url;
+  try { url = new URL(raw); } catch { throw refuse('Paste the whole link, starting https://'); }
+  if (!/^https:$/.test(url.protocol) || !/(^|\.)google\.com$/.test(url.hostname)) throw refuse('Use a Google Drive link (drive.google.com).');
+  const folder = /\/folders\/([A-Za-z0-9_-]{10,})/.exec(url.pathname)?.[1] || (url.searchParams.get('id') && /folderview|open/.test(url.pathname) ? url.searchParams.get('id') : null);
+  const link = folder ? `https://drive.google.com/drive/folders/${folder}` : url.toString();
+  await env.DB.prepare(`INSERT INTO job_meta (epic_key, drive_link, drive_by) VALUES (?, ?, ?)
+    ON CONFLICT(epic_key) DO UPDATE SET drive_link = excluded.drive_link, drive_by = excluded.drive_by`).bind(key, link, who).run()
+    .catch((err) => { throw /no such column/i.test(String(err?.message)) ? refuse('Drive links need schema-113.sql run in the D1 console first.') : err; });
+  // A folder: attachments are filed there too.
+  if (folder) await env.DB.prepare('INSERT OR REPLACE INTO drive_folders (path, folder_id, found_at) VALUES (?, ?, ?)').bind(key, folder, new Date().toISOString()).run();
+  return { key, drive: link };
 }
