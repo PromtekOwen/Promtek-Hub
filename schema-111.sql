@@ -1,0 +1,11 @@
+ALTER TABLE condor_sites ADD COLUMN condor INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE condor_sites ADD COLUMN status TEXT;
+ALTER TABLE condor_sites ADD COLUMN status_at TEXT;
+ALTER TABLE condor_sites ADD COLUMN status_by TEXT;
+ALTER TABLE condor_sites ADD COLUMN status_note TEXT;
+ALTER TABLE condor_sites ADD COLUMN prices TEXT;
+ALTER TABLE condor_sites ADD COLUMN currency TEXT;
+ALTER TABLE condor_sites ADD COLUMN matched INTEGER;
+ALTER TABLE quoter_quotes ADD COLUMN condor INTEGER;
+CREATE TABLE IF NOT EXISTS condor_doc (id INTEGER PRIMARY KEY, model TEXT NOT NULL, version INTEGER NOT NULL, updated_at TEXT, updated_by TEXT);
+CREATE TABLE IF NOT EXISTS condor_doc_media (id TEXT PRIMARY KEY, name TEXT, mime TEXT NOT NULL, data TEXT NOT NULL, width INTEGER, height INTEGER, added_by TEXT, added_at TEXT NOT NULL);

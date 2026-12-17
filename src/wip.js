@@ -1129,6 +1129,18 @@ export async function recurring(env, viewer, { region } = {}) {
       valueSource: o?.upfront != null ? 'override' : s?.upfront != null ? 'sheet' : c.total != null ? 'jira' : 'none',
     });
   }
+  // Condor customers' monthly prices, set in the Condor tile: a year of each, as the contracts' values are.
+  try {
+    const CS = await import('./condor-sites.js');
+    for (const c of await CS.subscriptions(env, region)) {
+      rows.push({
+        key: null, condorId: c.id, org: c.name, title: `Condor${c.tier ? ` (${c.tier})` : ''}, ${c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 })} a month`,
+        status: 'Condor subscription', state: 'Active', division: 'Condor', start: c.since ? `${c.since}-01` : null, end: null, ended: null,
+        total: Math.round(c.monthly * 12 * 100) / 100, monthly: c.monthly, steps: 0, stepsInvoiced: 0, stepsPaid: 0,
+        invoiced: null, paid: null, invoicedValue: null, paidValue: null, valueSource: 'condor',
+      });
+    }
+  } catch (err) { console.warn('Condor prices not read for the WIP:', err.message); }
   const sum = (list, k) => list.reduce((t, r) => t + (r[k] || 0), 0);
   const of = (d) => rows.filter((r) => r.division === d);
   return {
@@ -1136,7 +1148,7 @@ export async function recurring(env, viewer, { region } = {}) {
     totals: {
       count: rows.length, value: sum(rows, 'total'), invoiced: sum(rows, 'invoicedValue'), paid: sum(rows, 'paidValue'),
       service: { count: of('Service').length, value: sum(of('Service'), 'total') },
-      condor: { count: of('Condor').length, value: sum(of('Condor'), 'total') },
+      condor: { count: of('Condor').length, value: sum(of('Condor'), 'total'), subscriptions: rows.filter((r) => r.valueSource === 'condor').length, monthly: sum(rows.filter((r) => r.valueSource === 'condor'), 'monthly') },
     },
   };
 }

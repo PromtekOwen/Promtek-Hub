@@ -510,6 +510,20 @@ async function revenueByMonth(env, country) {
     c[d] = (c[d] || 0) + r.value;
     c.invoiced = (c.invoiced || 0) + r.value;
   }
+  // Condor customers' monthly prices (set in the Condor tile), as Condor's earnings in each month they paid,
+  // up to this month.
+  try {
+    const CS = await import('./condor-sites.js');
+    const first = [...months.keys()].sort()[0] || today.slice(0, 7);
+    const span = [];
+    for (let m = `${Math.min(Number(first.slice(0, 4)), Number(today.slice(0, 4)) - 2)}-01`; m <= today.slice(0, 7); m = shiftMonth(m, 1)) span.push(m);
+    for (const [mo, v] of Object.entries(await CS.incomeByMonth(env, country, span))) {
+      const c = cell(mo);
+      c.condor = (c.condor || 0) + v;
+      c.invoiced = (c.invoiced || 0) + v;
+      c.condorSubscriptions = v;
+    }
+  } catch (err) { console.warn('Condor prices not read for Performance:', err.message); }
   // Every selling department has a figure for a month anything was invoiced in, even if it's nothing.
   for (const c of months.values()) if (c.invoiced != null) for (const d of SELLABLE) c[d] ??= 0;
   for (const r of manual) {

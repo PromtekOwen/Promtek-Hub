@@ -608,7 +608,9 @@ const pages = {
         <button class="tab${reportView === 'quoting' ? ' on' : ''}" data-view="quoting">Quoting</button>
         <button class="tab${reportView === 'stages' ? ' on' : ''}" data-view="stages">Stages</button>
         <button class="tab${reportView === 'elo' ? ' on' : ''}" data-view="elo">ELO</button>
-      </div>${teamPickerHtml(reportTeam, 'data-report-team')}`;
+        <button class="tab${reportView === 'condor' ? ' on' : ''}" data-view="condor">Condor</button>
+      </div>${reportView === 'condor' ? '' : teamPickerHtml(reportTeam, 'data-report-team')}`;
+      if (reportView === 'condor') return tabs + condorReportHtml(await api(`/api/reports/condor?region=${condorReportRegion}`));
       if (reportView === 'elo') return tabs + eloReportHtml(await api(`/api/reports/elo?weeks=${eloWeeks}${reportTeam ? `&team=${encodeURIComponent(reportTeam)}` : ''}`));
       if (reportView === 'stages') {
         const params = new URLSearchParams();
@@ -6754,6 +6756,36 @@ function eloTeamChart(data) {
       <path d="${line(data.average)}" fill="none" stroke="var(--blue-deep)" stroke-width="3" stroke-linejoin="round"><title>Team average</title></path>
       ${ticks}</svg>
     <p class="help" style="padding:.4rem 0 0"><span class="key-dot" style="background:var(--blue-deep)"></span>Team average <span class="key-dot" style="background:#9fb4c3"></span>Each engineer. Dashed lines are where the ranks change.</p>`;
+}
+
+// Condor across the customers: what they pay each month, tiers and versions, and who might take it up.
+let condorReportRegion = 'uk';
+function condorReportHtml(d) {
+  const sym = d.region === 'sa' ? 'R' : '£';
+  const money = (v) => `${sym}${Math.round(v || 0).toLocaleString('en-GB')}`;
+  const max = Math.max(1, ...d.months.map((m) => m.income));
+  const bars = d.months.map((m) => `<div class="crep-month" title="${esc(m.month)}: ${money(m.income)}"><span class="crep-bar" style="height:${Math.round((m.income / max) * 100)}%"></span><small>${new Date(`${m.month}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short' })}</small></div>`).join('');
+  const total = (list) => list.reduce((t, x) => t + x.n, 0);
+  const share = (list) => { const t = Math.max(1, total(list)); return list.sort((a, b) => b.n - a.n).map((x) => `<li><span>${esc(x.label || x.key || 'Not set')}</span><span class="crep-track"><span style="width:${Math.round((x.n / t) * 100)}%"></span></span><b>${x.n}</b></li>`).join(''); };
+  const STATUS = { not_approached: 'Not approached', not_interested: 'Not interested', interested: 'Interested', quoted: 'Quoted', ordered: 'Ordered' };
+  return `<div class="qs-bar"><span class="segment" role="group" aria-label="Region"><button class="seg${d.region === 'uk' ? ' on' : ''}" data-crep-region="uk">UK</button><button class="seg${d.region === 'sa' ? ' on' : ''}" data-crep-region="sa">South Africa</button></span></div>
+    <dl class="stats">
+      <div><dt>Condor customers</dt><dd>${n(d.customers)}</dd></div>
+      <div><dt>Paying monthly</dt><dd>${n(d.paying.length)}</dd></div>
+      <div><dt>A month now</dt><dd>${money(d.monthly)}<small>${money(d.monthly * 12)} a year</small></dd></div>
+      <div><dt>The last 12 months</dt><dd>${money(d.months.reduce((t, m) => t + m.income, 0))}</dd></div>
+    </dl>
+    <div class="card"><h3 style="margin-top:0">Condor income by month</h3><div class="crep-months">${bars}</div>
+      <p class="help">What Condor customers pay a month, from the prices set in the Condor tile.</p></div>
+    <div class="crep-grid">
+      <div class="card"><h3 style="margin-top:0">Tiers</h3><ul class="crep-share">${share(d.tiers.map((x) => ({ ...x })))}</ul></div>
+      <div class="card"><h3 style="margin-top:0">Versions</h3><ul class="crep-share">${share(d.versions.map((x) => ({ ...x })))}</ul></div>
+      <div class="card"><h3 style="margin-top:0">Customers without Condor</h3><ul class="crep-share">${share(d.statuses.map((x) => ({ ...x, label: STATUS[x.key] || x.key })))}</ul></div>
+    </div>
+    ${d.paying.length ? `<div class="card"><h3 style="margin-top:0">Paying monthly</h3><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Tier</th><th>Since</th><th class="num">A month</th></tr></thead><tbody>
+      ${d.paying.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.tier || '—')}</td><td>${p.since ? esc(new Date(`${p.since}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })) : '—'}</td><td class="num">${money(p.monthly)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    ${d.pipeline.length ? `<div class="card"><h3 style="margin-top:0">Interested, quoted and ordered</h3><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Status</th><th>Condor quote</th><th>Since</th></tr></thead><tbody>
+      ${d.pipeline.sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).map((p) => `<tr><td>${esc(p.name)}${p.note ? `<small class="muted" style="display:block">${esc(p.note)}</small>` : ''}</td><td>${esc(STATUS[p.status] || p.status)}</td><td>${p.quote ? `${esc(p.quote.ref)} <small class="muted">${esc(p.quote.status)}</small>` : '—'}</td><td>${p.at ? fullDate(String(p.at).slice(0, 10)) : '—'}</td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
 }
 
 function eloReportHtml(data) {
@@ -12948,15 +12980,21 @@ async function wipRecurringHtml() {
   const d = await api(`/api/wip/recurring?region=${wipRegion}`);
   const t = d.totals;
   const stat = (label, value, small = '') => `<div><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
-  const src = { sheet: 'from the old WIP sheet', jira: 'from Jira', override: 'set in the hub', none: 'not set' };
-  const rows = d.rows.map((r) => `<tr><td class="wip-title"><b>${jiraLink(r.key)}</b> <span class="wip-t">${esc(r.title || '')}</span><small>${esc(r.org || '')}</small></td>
+  const src = { sheet: 'from the old WIP sheet', jira: 'from Jira', override: 'set in the hub', none: 'not set', condor: 'a year, from the Condor tile' };
+  const rows = d.rows.map((r) => (r.valueSource === 'condor'
+    // A Condor customer's monthly price: no invoicing steps to show.
+    ? `<tr class="wip-condor-sub"><td class="wip-title"><b><a href="#/condor">Condor</a></b> <span class="wip-t">${esc(r.title || '')}</span><small>${esc(r.org || '')}</small></td>
+      <td>${r.start ? fullDate(r.start) : '—'}</td><td>—</td>
+      <td class="num">${wipMoney(r.total)}<small>${src.condor}</small></td><td>${esc(r.state)}</td><td>${esc(r.division)}</td>
+      <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>`
+    : `<tr><td class="wip-title"><b>${jiraLink(r.key)}</b> <span class="wip-t">${esc(r.title || '')}</span><small>${esc(r.org || '')}</small></td>
       <td>${r.start ? fullDate(r.start) : '—'}</td><td>${r.end ? fullDate(r.end) : '—'}</td>
       <td class="num">${wipMoney(r.total)}${r.valueSource !== 'jira' ? `<small>${src[r.valueSource]}</small>` : ''}</td><td>${esc(r.state)}</td><td>${esc(r.division)}</td>
       <td class="num">${wipPct(r.invoiced)}<small>${n(r.stepsInvoiced)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.invoicedValue)}</td>
-      <td class="num">${wipPct(r.paid)}<small>${n(r.stepsPaid)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.paidValue)}</td></tr>`).join('');
+      <td class="num">${wipPct(r.paid)}<small>${n(r.stepsPaid)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.paidValue)}</td></tr>`)).join('');
   return `${wipControls()}
     <dl class="stats">
-      ${stat('Contracts', n(t.count), `${n(t.service.count)} Service, ${n(t.condor.count)} Condor`)}
+      ${stat('Contracts', n(t.count), `${n(t.service.count)} Service, ${n(t.condor.count)} Condor${t.condor.subscriptions ? ` (${n(t.condor.subscriptions)} paying monthly, ${wipMoney(t.condor.monthly)} a month)` : ''}`)}
       ${stat('Recurring value', wipMoney(t.value), `${wipMoney(t.service.value)} Service, ${wipMoney(t.condor.value)} Condor`)}
       ${stat('Invoiced', wipMoney(t.invoiced), t.value ? `${wipPct(t.invoiced / t.value)} of the value` : '')}
       ${stat('Paid', wipMoney(t.paid), `${wipMoney(t.invoiced - t.paid)} invoiced, not yet paid`)}
@@ -12965,7 +13003,7 @@ async function wipRecurringHtml() {
       <thead><tr><th>Contract</th><th>Start</th><th>Ends</th><th class="num">Value</th><th>Status</th><th>Division</th>
         <th class="num">Invoiced</th><th class="num">Value invoiced</th><th class="num">Paid</th><th class="num">Value paid</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="10" class="muted">No active service contracts.</td></tr>'}</tbody></table></div>
-    <p class="help">Service contracts from Jira. Invoiced and Paid are the share of each contract's invoicing steps that are invoiced or paid. Expired contracts stay until they are fully paid.</p>`;
+    <p class="help">Service contracts from Jira, and Condor customers' monthly prices from the Condor tile (counted as a year each). Invoiced and Paid are the share of each contract's invoicing steps that are invoiced or paid. Expired contracts stay until they are fully paid.</p>`;
 }
 
 async function wipHistoryHtml() {
@@ -13373,7 +13411,7 @@ async function wipExport(button, { fy = null } = {}) {
       sheets.push({ name: 'Monthly Recurring', cols: 12, freeze: { rows: 1, cols: 1 }, widths: [15.33, 12.22, 11.78, 27.56, 59.22, 15, 23.56, 14.22, 16.56, 14.22, 15, 14.22], rowStyle: banded,
         filter: `A1:L${n}`,
         rows: [['OrderID', 'Start Date', 'Exp End', 'Organisation', 'Title', 'Recurring Total', 'Contract Status', 'Division', 'Percentage Invoiced', 'Value Invoiced', 'Percentage Paid', 'Value Paid'],
-          ...rec.rows.map((r) => [{ v: r.key, link: `${WIP_XL.jira}${encodeURIComponent(r.key)}` }, D(r.start), D(r.end), r.org, r.title, M(r.total), r.state, r.division, P(r.invoiced), M(r.invoicedValue), P(r.paid), M(r.paidValue)]),
+          ...rec.rows.map((r) => [r.key ? { v: r.key, link: `${WIP_XL.jira}${encodeURIComponent(r.key)}` } : 'Condor', D(r.start), D(r.end), r.org, r.title, M(r.total), r.state, r.division, P(r.invoiced), M(r.invoicedValue), P(r.paid), M(r.paidValue)]),
           [], [], [{ v: 'Recurring value', s: { bold: true } }, null, null, null, null, M(rec.totals.value)], ['Service', null, null, null, null, M(rec.totals.service.value)],
           ['Condor', null, null, null, null, M(rec.totals.condor.value)]],
         validations: [{ ref: `G2:G${n}`, list: [...new Set(rec.rows.map((r) => r.state).filter(Boolean))] }, { ref: `H2:H${n}`, list: [...new Set(rec.rows.map((r) => r.division).filter(Boolean))] }] });
@@ -19065,6 +19103,7 @@ view.addEventListener('click', async (event) => {
   if (engineerBtn) { reportAccount = engineerBtn.dataset.engineer || null; return render(); }
   const viewBtn = event.target.closest('button[data-view]');
   if (viewBtn) { reportView = viewBtn.dataset.view; return render(); }
+  if (event.target.closest('[data-crep-region]')) { condorReportRegion = event.target.closest('[data-crep-region]').dataset.crepRegion; return render(); }
   const eloWeeksBtn = event.target.closest('button[data-elo-weeks]');
   if (eloWeeksBtn) { eloWeeks = Number(eloWeeksBtn.dataset.eloWeeks); return render(); }
   const modeBtn = event.target.closest('button[data-effort-mode]');

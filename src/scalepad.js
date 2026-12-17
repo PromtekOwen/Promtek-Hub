@@ -106,11 +106,14 @@ const s = (...xs) => { for (const x of xs) if (x != null && String(x).trim() !==
 // Every line on a quote, wherever it sits (sections, bundles), as { name, quantity }.
 export function linesOf(q) {
   const out = [];
-  const walk = (x) => {
+  // Each line with the section (group) it's in, and its category where Quoter gives one.
+  const walk = (x, group = null) => {
     if (!x || typeof x !== 'object') return;
-    if (Array.isArray(x)) { x.forEach(walk); return; }
-    if ((x.name || x.title) && (x.quantity != null || x.qty != null || x.quantity_decimal !== undefined)) out.push({ name: s(x.name, x.title), quantity: n(x.quantity_decimal ?? x.quantity ?? x.qty) ?? 0, options: x.options });
-    for (const k of ['sections', 'line_items', 'lineItems', 'items', 'children', 'bundle_items']) if (x[k]) walk(x[k]);
+    if (Array.isArray(x)) { x.forEach((y) => walk(y, group)); return; }
+    const isLine = (x.name || x.title) && (x.quantity != null || x.qty != null || x.quantity_decimal !== undefined);
+    if (isLine) out.push({ name: s(x.name, x.title), quantity: n(x.quantity_decimal ?? x.quantity ?? x.qty) ?? 0, options: x.options, group, category: plainOf(x.category) ?? null });
+    const inner = isLine ? group : (s(x.name, x.title) || group);
+    for (const k of ['sections', 'line_items', 'lineItems', 'items', 'children', 'bundle_items']) if (x[k]) walk(x[k], inner);
   };
   walk(q.sections || q.line_items || []);
   return out;

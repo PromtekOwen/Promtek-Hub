@@ -1228,6 +1228,16 @@ async function route(request, env, url, user) {
     const CS = await import('./condor-sites.js');
     const what = pathname.slice('/api/condor-sites'.length).replace(/^\//, '');
     if (method === 'GET' && what === '') return json(await CS.list(env, user));
+    if (what.startsWith('document')) {
+      const CD = await import('./condor-doc.js');
+      if (method === 'GET' && what === 'document') return json(await CD.get(env));
+      if (method === 'GET' && what === 'document/media') return CD.media(env, url.searchParams.get('id'));
+      const b = await request.json().catch(() => ({}));
+      if (method === 'POST' && what === 'document') return json(await CD.save(env, user, b));
+      if (method === 'POST' && what === 'document/reset') return json(await CD.reset(env, user));
+      if (method === 'POST' && what === 'document/media') return json(await CD.addMedia(env, user, b));
+      return json({ error: 'Not found' }, 404);
+    }
     const body = method === 'POST' ? await request.json().catch(() => ({})) : null;
     if (method === 'POST' && what === 'save') return json(await CS.save(env, user, body));
     if (method === 'POST' && what === 'remove') return json(await CS.remove(env, user, body));
@@ -1633,6 +1643,7 @@ async function route(request, env, url, user) {
       ]);
       return json({ ...stages, difficulty });
     }
+    if (method === 'GET' && pathname === '/api/reports/condor') return json(await (await import('./condor-sites.js')).report(env, user, { region: url.searchParams.get('region') === 'sa' ? 'sa' : 'uk' }));
     if (method === 'GET' && pathname === '/api/reports/elo') {
       return json(await eloReport(env, {
         weeks: Math.min(104, Math.max(4, Number(url.searchParams.get('weeks')) || 26)),

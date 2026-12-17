@@ -33,6 +33,11 @@ export function guessTeam(r) {
   if (/project|condor/.test(t)) return 'projecting';
   return SERVICE_KINDS.includes(typeOf(r.name)) ? 'service' : 'projecting';
 }
+// Whether a quote has Condor on it: a line in a Condor section (group) or category, or named Condor.
+export function hasCondor(lineItems) {
+  if (!Array.isArray(lineItems)) return null;
+  return lineItems.some((l) => [l?.group, l?.category, l?.section, l?.item_category, l?.name].some((x) => /\bcondor\b/i.test(String(x ?? '')))) ? 1 : 0;
+}
 // The invoicing milestones on a quote: its "% …" lines, the quantity being the percentage.
 export function milestonesOf(lineItems, total) {
   if (!Array.isArray(lineItems)) return null;
@@ -155,6 +160,7 @@ export async function saveFromQuoter(env, q) {
     currency: clean(q.currency?.code)?.toUpperCase() || null, revision: q.revision == null ? null : Number(q.revision) || null, parent_quoter_id: q.parent_quote_id == null ? null : String(q.parent_quote_id),
     expiry_date: day(q.expiry_date), contact_name: clean(`${person.first_name || ''} ${person.last_name || ''}`), contact_email: clean(person.email_address),
     template: clean(q.form?.title),
+    condor: hasCondor(q.line_items),
   };
   // From ScalePad's list, the dates Quoter has; from a webhook delivery, now.
   const updatedAt = clean(q.updated_at) || now;
@@ -232,6 +238,7 @@ async function saveExtras(env, id, v, ms) {
       oa_pct = CASE WHEN ? THEN ? ELSE oa_pct END, oa_value = CASE WHEN ? THEN ? ELSE oa_value END WHERE id = ?`)
     .bind(v.template || null, ms ? JSON.stringify(ms.milestones) : null, ms ? 1 : 0, ms?.oaPct ?? null, ms ? 1 : 0, ms?.oaValue ?? null, id).run()
     .catch((err) => { if (!/no such column/i.test(err.message)) throw err; });    // schema-099.sql not run yet
+  if (v.condor != null) await env.DB.prepare('UPDATE quoter_quotes SET condor = ? WHERE id = ?').bind(v.condor, id).run().catch(() => {});    // schema-111.sql
 }
 
 async function addLog(env, rowId, changes, by, comment = null) {
@@ -474,8 +481,10 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first
   // (once a check has finished, so it isn't slowed down).
   if (!st.full && !(st.linesBlockedUntil && Date.now() < Date.parse(st.linesBlockedUntil))) try {
-    const { results } = await env.DB.prepare(`SELECT id, quoter_id, one_time FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft' AND created_at >= ?
-      AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at) ORDER BY one_time DESC LIMIT ?`).bind(SP.FETCHABLE_FROM, DETAILS_PER_RUN).all();
+    // Quotes read before the hub looked for Condor lines are read once more, a few at a time.
+    const pick = (extra) => env.DB.prepare(`SELECT id, quoter_id, one_time FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND status != 'draft' AND created_at >= ?
+      AND (lines_read_at IS NULL OR lines_read_at < quoter_updated_at${extra}) ORDER BY lines_read_at IS NOT NULL, one_time DESC LIMIT ?`).bind(SP.FETCHABLE_FROM, DETAILS_PER_RUN).all();
+    const { results } = await pick(' OR condor IS NULL').catch((err) => { if (/no such column/i.test(err.message)) return pick(''); throw err; });
     // Templates by id, to name each quote's template (and so guess its team).
     let tpls = st.templates && Date.now() - Date.parse(st.templates.at) < 86_400_000 ? st.templates.map : null;
     if (!tpls && results.length) {
@@ -491,11 +500,12 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
         if (err.upstream === 403) { st.linesError = String(err.message).slice(0, 200); st.linesBlockedUntil = new Date(Date.now() + 24 * 3600 * 1000).toISOString(); break; }
         // ScalePad won't give this quote's lines: noted, so it isn't asked again until the quote changes.
         await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
+        await env.DB.prepare('UPDATE quoter_quotes SET condor = COALESCE(condor, 0) WHERE id = ?').bind(r.id).run().catch(() => {});
         st.linesError = String(err.message).slice(0, 200);
         continue;
       }
       const ms = milestonesOf(detail.lines, r.one_time ?? null);
-      await saveExtras(env, r.id, { template: tpls?.[detail.templateId] || null }, ms);
+      await saveExtras(env, r.id, { template: tpls?.[detail.templateId] || null, condor: hasCondor(detail.lines) }, ms);
       st.linesError = null;
       await env.DB.prepare('UPDATE quoter_quotes SET lines_read_at = ? WHERE id = ?').bind(new Date().toISOString(), r.id).run();
       out.details++;

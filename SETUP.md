@@ -1749,16 +1749,26 @@ The folders are read again every 15 minutes, or straight away with **Refresh**. 
 Which version of Condor each customer is on, how it's hosted and the Condor products they have. Everyone outside the Condor team sees this when they open **Condor**; the Condor team have it as the **Customers** tab.
 
 **Turning it on**
-1. Run `schema-109.sql` and then `schema-110.sql` in the D1 console.
+1. Run `schema-109.sql`, `schema-110.sql` and then `schema-111.sql` in the D1 console.
 2. In **Customers**, open **Versions and the versions spreadsheet** at the bottom and choose the versions spreadsheet (the Customer_Condor_Versions Excel file). Each row becomes a customer, with its host and whether it's Cloud or On Premise. A coloured cell under a version means they've had it (blue ones in Condor cloud, green ones on premises), and the right-most one is the version they're on now. Loading it again changes nothing; a version already set in the hub is kept.
 3. For each customer, click **Change** and set their tier (SENSE, Essentials, Production or Enterprise), the add-ons they have and their number of users, and link them to the customer in the hub if there is one.
 
 **What everyone sees**
-- How many customers are on each version (click one to show only those), and how many are in the cloud or on premises.
+- How many customers are on each version, each bar its share of all the Condor customers (click one to show only those), and how many are in the cloud or on premises.
 - **Customers**: each customer's hosting, version and Condor products. Click one for the products table (as in the Condor Products document) and the versions they've been on.
 - **Version history**: the spreadsheet's layout, a column per version, filled where a customer has had it, with ● on the version they're on now. Each version is green if they had it on premises and blue if they had it in Condor cloud, so a customer who moved to the cloud changes from green to blue at the version they moved on. When changing a customer, **Versions they've been on** has a **cloud** tick for each version; a new current version is ticked as cloud when the customer's hosting is Cloud.
 - **Download as Excel**: both, as an Excel file.
 - **Products document** on a customer's row, or **Download Condor Products document** when it's open, gives the Condor Products document with that customer's column filled in at the right of the Condor Ecosystem table.
+
+**Customers without Condor.** Below the Condor customers, every other customer in the hub, each with a status: Not approached, Not interested, Interested, Quoted or Ordered. The Condor team change the status from the list, and in **Change** note what they'd want (**About their interest**), the tier and add-ons they'd want and a short name for the document, so their Products document shows what they'd have. **They have Condor now** turns them into a Condor customer (give them a version). Sites from the versions spreadsheet are linked to the hub's customers by name the first time the list is opened; a site that doesn't match one can be linked in **Change** (**Customer in the hub**), and until it is, that customer shows in both lists.
+
+**Condor quotes.** A Condor quote for a customer without Condor sets them to **Quoted**, or **Ordered** once the quote is won, unless their status was changed after the quote. A Condor quote is a Quoter quote with a line in a Condor section or category (or a line, the quote's name or its template mentioning Condor), or a quote built in the hub's Sales tile with Condor work or Condor in its title. Quoter quotes are matched to the hub's customers by name ("AkzoNobel International Paint Ltd" matches "Akzo Nobel International Paint"). Quotes already in the hub have their lines read again once, a few each sync, to find their Condor lines.
+
+**Monthly prices.** In **Change**, a Condor customer's **Monthly price** (£ or R) from a month on. A new price starts from the month given, and earlier months keep the old one; 0 means they stopped paying. Only the Condor team, management and admins see prices. The prices are counted in:
+- **WIP → Recurring**: a row for each paying customer, under Condor, valued at a year of their current price, next to the service contracts (and in the Monthly Recurring sheet of the WIP export);
+- **Performance**: as Condor's revenue in each month they paid, alongside what's invoiced;
+- **Reports → Condor**: income by month for the last year, who pays what, tiers, versions, and the customers without Condor by status.
+If a customer's Condor is also invoiced through a service contract in Jira, it would be counted twice: leave their monthly price empty in that case.
 
 **The customer's column** follows their tier:
 - included in the tier: ✔️;
@@ -1770,7 +1780,14 @@ Which version of Condor each customer is on, how it's hosted and the Condor prod
 
 When changing a customer, any row can be set by hand instead ("Set by hand"), and the column heading uses **Name in the document's table** (a short name, like AkzoNobel IP) if one is given. The file is named Condor_Products_ followed by the customer's name.
 
-**The document itself** is the hub's copy at `public/condor/condor-products.docx` (Version 1.3, October 2026), with its last column headed "Customer". To use a newer version, save it over that file, keeping the Condor Ecosystem table's rows. The hub fills in the last column of whichever table has "SENSE dashboards" in it, matching rows by how they start. If a row is renamed, the document can't be made and says so; tell whoever looks after the hub so the row names in `public/condor-products.js` can be changed to match.
+**Changing the document (the Condor team).** **Products document** (next to Customers and Version history) is the whole document, as the hub makes it for each customer:
+- **Products in the table**: the tiers' names, and the rows of the Condor Ecosystem table: each row's name (with \*\*bold\*\* and \*italic\*), what each tier has (included, optional add-on, not available, read-only, or the number of users), whether it's an add-on customers can have ticked, and whether it's a hosting row. Rows can be added, moved and taken out; the add-ons the Condor team can tick for customers follow.
+- **Sections**: each section of the document (Condor SENSE, the add-ons, Core Capabilities…). Open one to change its heading line, title, paragraphs, bullets, subheadings and tables (each line in a cell is its own paragraph or bullet), change a picture, move or take out pieces, and add paragraphs, bullets, subheadings or pictures at the end. **Copy as a new section** starts a new product from an existing one. Sections can be moved and taken out. The cover, contents page and the technology stack diagram are kept as they are.
+- **Save** keeps the changes for everyone; **Download to check** makes the document as it stands (with an empty customer column) without saving. **Put it back as it started** undoes every change. If two people change it at once, the second to save is asked to open it again first.
+- Pictures are made smaller if needed (up to 1.4 MB each), and keep the width of the picture they replace.
+The document keeps Word's own look: only the text and pictures change. The contents page's page numbers are updated by Word when the document is opened (Word asks to update the fields: say Yes).
+
+**The document itself** starts from the hub's copy at `public/condor/condor-products.docx` (Version 1.3, October 2026), with its last column headed "Customer". The Condor team's changes are kept apart from it, so replacing that file would need the changes made again: change it in the tile instead.
 
 **The Condor team**
 - **Add a customer**, **Change** and **Remove this customer**.
