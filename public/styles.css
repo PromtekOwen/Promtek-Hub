@@ -4072,3 +4072,19 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .cd-rows input[type="number"] { width: 4.5rem; } .cd-move { white-space: nowrap; }
 .cc-price input { min-width: 0; width: 100%; }
 .cd-rows select { min-width: 9.5rem; }
+.cd-toolbar { position: sticky; top: .5rem; z-index: 5; display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; padding: .45rem .6rem; margin: 0 0 .6rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+.cd-fmt { min-width: 2rem; height: 2rem; padding: 0 .5rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; font: inherit; color: var(--ink); }
+.cd-fmt:hover { background: var(--tint); }
+.cd-swatches { display: inline-flex; gap: .2rem; align-items: center; }
+.cd-swatch { width: 1.3rem; height: 1.3rem; border-radius: 50%; border: 1px solid rgba(0,0,0,.25); padding: 0; cursor: pointer; }
+.cd-pick { position: relative; overflow: hidden; background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
+.cd-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; border: 0; }
+.cd-toolbar select { margin: 0; padding: .2rem .4rem; height: 2rem; width: auto; }
+.cd-field { display: grid; gap: .2rem; } .cd-field > span { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.cd-rich { min-height: 2.1rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; white-space: pre-wrap; font-family: 'Open Sans', var(--font, system-ui), sans-serif; font-size: 11pt; line-height: 1.4; outline: none; }
+.cd-rich:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(26,143,208,.15); }
+.cd-rich-kicker { font-weight: 700; letter-spacing: .06em; color: #008dc6; }
+.cd-rich-title { font-weight: 700; font-size: 16pt; }
+.cd-rich-subheading { font-weight: 700; }
+.cd-rich-bullet { min-height: 1.9rem; padding: .3rem .55rem; }
+.cd-toolbar select { padding-right: 1.6rem; }

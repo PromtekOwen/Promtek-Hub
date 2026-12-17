@@ -170,6 +170,73 @@ function setMarkup(p, markup) {
   return `${head}${body}${tail}</w:p>`;
 }
 
+// ---------- rich text: runs with their bold, italic, underline, colour and size ----------
+// A run is { text, b, i, u, color ('RRGGBB'), size (points) }; colour and size only when set on the run.
+const RPR_ORDER = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid',
+  'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath'];
+const rPrParts = (rPr) => (/^<w:rPr>([\s\S]*)<\/w:rPr>$/.exec(rPr || '')?.[1].match(/<w:\w+(?:\s[^>]*)?\/>|<w:(\w+)(?:\s[^>]*)?>[\s\S]*?<\/w:\1>/g) || []);
+const nameOf = (part) => /^<w:(\w+)/.exec(part)[1];
+export function toRuns(p) {
+  const out = [];
+  for (const r of p.match(RUN) || []) {
+    const rPr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(r)?.[0] || '';
+    let text = '';
+    for (const t of r.match(/<w:t(?:\s[^>]*)?>[^<]*<\/w:t>|<w:br(?:\s[^>]*)?\/>|<w:tab\/>/g) || []) {
+      if (t.startsWith('<w:br')) { if (!/w:type="page"/.test(t)) text += '\n'; }
+      else if (t === '<w:tab/>') text += '\t';
+      else text += unxml(t.replace(/<[^>]+>/g, ''));
+    }
+    if (!text) continue;
+    const run = { text };
+    if (flag(rPr, 'b')) run.b = true;
+    if (flag(rPr, 'i')) run.i = true;
+    const u = /<w:u\s[^>]*w:val="([^"]+)"/.exec(rPr)?.[1];
+    if (u && u !== 'none') run.u = true;
+    const color = /<w:color\s[^>]*w:val="([0-9A-Fa-f]{6})"/.exec(rPr)?.[1];
+    if (color) run.color = color.toUpperCase();
+    const sz = Number(/<w:sz\s[^>]*w:val="(\d+)"/.exec(rPr)?.[1]);
+    if (sz) run.size = sz / 2;
+    const prev = out[out.length - 1];
+    if (prev && ['b', 'i', 'u', 'color', 'size'].every((k) => prev[k] === run[k])) prev.text += text; else out.push(run);
+  }
+  return out;
+}
+// Markup (**bold**, *italic*) as runs, for pieces changed before the hub had rich text.
+export function runsFromMarkup(markup) {
+  const segs = [];
+  let bold = false, ital = false, buf = '';
+  const s = String(markup ?? '');
+  const push = () => { if (buf) segs.push({ text: buf, ...(bold ? { b: true } : {}), ...(ital ? { i: true } : {}) }); buf = ''; };
+  for (let k = 0; k < s.length; k++) {
+    if (s[k] === '*' && s[k + 1] === '*') { push(); bold = !bold; k++; continue; }
+    if (s[k] === '*') { push(); ital = !ital; continue; }
+    buf += s[k];
+  }
+  push();
+  return segs;
+}
+// Runs back into a paragraph: the paragraph's own settings, the look of its first run, and each run's own.
+export function setRuns(p, runs) {
+  const all = p.match(RUN) || [];
+  const first = all.find((r) => /<w:t[\s>]/.test(r)) || all[0] || '';
+  const base = rPrParts(/<w:rPr>[\s\S]*?<\/w:rPr>/.exec(first)?.[0]).filter((x) => !['b', 'bCs', 'i', 'iCs', 'u', 'color', 'sz', 'szCs'].includes(nameOf(x)));
+  const pageBreak = /<w:br\s[^>]*w:type="page"/.test(p);
+  const look = (r) => {
+    const parts = [...base];
+    if (r.b) parts.push('<w:b/>', '<w:bCs/>');
+    if (r.i) parts.push('<w:i/>', '<w:iCs/>');
+    if (r.u) parts.push('<w:u w:val="single"/>');
+    if (/^[0-9A-F]{6}$/i.test(r.color || '')) parts.push(`<w:color w:val="${r.color.toUpperCase()}"/>`);
+    if (Number(r.size) > 0) { const hp = Math.round(Number(r.size) * 2); parts.push(`<w:sz w:val="${hp}"/>`, `<w:szCs w:val="${hp}"/>`); }
+    parts.sort((a, b) => ((RPR_ORDER.indexOf(nameOf(a)) + 1) || 99) - ((RPR_ORDER.indexOf(nameOf(b)) + 1) || 99));
+    return parts.length ? `<w:rPr>${parts.join('')}</w:rPr>` : '';
+  };
+  const body = (runs || []).filter((r) => r.text).map((r) => `<w:r>${look(r)}${String(r.text).split('\n').map((line, n) => `${n ? '<w:br/>' : ''}${line.split('\t').map((x, j) => `${j ? '<w:tab/>' : ''}${x ? `<w:t xml:space="preserve">${escXml(x)}</w:t>` : ''}`).join('')}`).join('')}</w:r>`).join('');
+  const tail = pageBreak ? '<w:r><w:br w:type="page"/></w:r>' : '';
+  const head = /^<w:p(?:\s[^>]*)?>(?:\s*<w:pPr>[\s\S]*?<\/w:pPr>)?/.exec(p)?.[0] || '<w:p>';
+  return `${head}${body}${tail}</w:p>`;
+}
+
 // What a piece is, for showing and changing it in the hub.
 function describe(el) {
   const x = el.xml;
@@ -185,9 +252,9 @@ function describe(el) {
   if (/<w:fldChar|<w:instrText|<w:fldSimple/.test(x) || (picture && plain) || (x.match(/<a:blip\s/g) || []).length > 1 || /<w:txbxContent/.test(x)) return { kind: 'fixed', style, text: plain };
   if (picture) return { kind: 'picture', style, rId: /<a:blip\s[^>]*r:embed="([^"]+)"/.exec(x)?.[1] || null, inline: /<wp:inline/.test(x) };
   if (!plain) return { kind: /w:type="page"/.test(x) ? 'break' : 'empty', style };
-  if (/<w:numPr>/.test(x)) return { kind: 'bullet', style, text };
+  if (/<w:numPr>/.test(x)) return { kind: 'bullet', style, text, runs: toRuns(x) };
   const kind = { Heading1: 'kicker', Heading2: 'title', Heading3: 'subheading', Heading4: 'subheading', Heading5: 'subheading', Title: 'heading' }[style] || 'para';
-  return { kind, style, text };
+  return { kind, style, text, runs: toRuns(x) };
 }
 
 const ROW = /<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g;
@@ -296,7 +363,10 @@ function blockXml(tpl, b, ctx) {
   let x = el.xml;
   if (el.kind === 'ecosystem') x = ecosystemTable(x, ctx.range, ctx.site);
   else if (el.kind === 'table' && Array.isArray(b.cells)) x = tableWith(x, b.cells);
-  else if (typeof b.text === 'string' && b.text !== el.text && ['para', 'bullet', 'kicker', 'title', 'subheading', 'heading'].includes(el.kind)) x = setMarkup(x, b.text);
+  else if (['para', 'bullet', 'kicker', 'title', 'subheading', 'heading'].includes(el.kind)) {
+    if (Array.isArray(b.runs)) x = setRuns(x, b.runs);
+    else if (typeof b.text === 'string' && b.text !== el.text) x = setMarkup(x, b.text);
+  }
   if (b.image && el.kind === 'picture') x = ctx.swapPicture(x, b.image);
   // A copy of a piece: no bookmarks (the contents' links) or paragraph ids that would clash with the original.
   if (b.copy) x = x.replace(/<w:bookmark(Start|End)\b[^>]*\/>/g, '').replace(/\s+w14:(paraId|textId)="[^"]*"/g, '');
@@ -373,4 +443,4 @@ export async function productsDocument(site, api) {
 }
 
 // For the hub's own checks.
-export const _test = { toMarkup, setMarkup, split, describe, tableGrid, tableWith, ecosystemTable };
+export const _test = { toMarkup, setMarkup, toRuns, setRuns, runsFromMarkup, split, describe, tableGrid, tableWith, ecosystemTable };

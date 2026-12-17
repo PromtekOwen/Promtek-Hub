@@ -99,7 +99,7 @@ function matchCustomer(name, customers) {
   return hit.length === 1 ? hit[0].c.project_key : null;
 }
 
-export async function list(env, viewer) {
+export async function list(env, viewer, again = false) {
   const { results } = await env.DB.prepare('SELECT * FROM condor_sites WHERE removed = 0 ORDER BY name COLLATE NOCASE').all();
   const edit = canEdit(viewer);
   const all = (await env.DB.prepare('SELECT project_key, name, region FROM customers ORDER BY name COLLATE NOCASE').all().catch(() => ({ results: [] }))).results;
@@ -119,6 +119,7 @@ export async function list(env, viewer) {
   const ownRow = new Map(results.filter((r) => r.condor === 0 && r.project_key).map((r) => [r.project_key, r]));
   const quotes = await condorQuotes(env, all);
   const others = [];
+  let moved = false;
   for (const c of all) {
     if (withCondor.has(c.project_key)) continue;
     let r = ownRow.get(c.project_key) || { id: null, project_key: c.project_key, name: c.name, condor: 0, status: 'not_approached', status_at: null };
@@ -128,9 +129,12 @@ export async function list(env, viewer) {
       const status = q.status === 'won' ? 'ordered' : 'quoted';
       if (r.status !== status || !r.status_at || String(q.at) > String(r.status_at)) {
         r = { ...r, status, status_at: q.at, status_by: `Condor quote ${q.ref}` };
-        if (r.id) writes.push(env.DB.prepare('UPDATE condor_sites SET status = ?, status_at = ?, status_by = ? WHERE id = ?').bind(status, q.at, r.status_by, r.id));
-        else writes.push(env.DB.prepare('INSERT INTO condor_sites (name, project_key, condor, status, status_at, status_by, matched, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?, 1, ?, ?)')
-          .bind(c.name, c.project_key, status, q.at, r.status_by, now, now));
+        // Ordered: they now have Condor, so they move to the Condor customers.
+        const has = status === 'ordered' ? 1 : 0;
+        if (has) moved = true;
+        if (r.id) writes.push(env.DB.prepare('UPDATE condor_sites SET status = ?, status_at = ?, status_by = ?, condor = ? WHERE id = ?').bind(status, q.at, r.status_by, has, r.id));
+        else writes.push(env.DB.prepare('INSERT INTO condor_sites (name, project_key, condor, status, status_at, status_by, matched, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)')
+          .bind(c.name, c.project_key, has, status, q.at, r.status_by, now, now));
       }
     }
     others.push({ ...shape(r), customer_name: c.name, region: c.region || 'uk', quote: q || null });
@@ -138,6 +142,8 @@ export async function list(env, viewer) {
   // Customers without Condor added by hand, not in the hub's customers.
   for (const r of results) if (r.condor === 0 && !r.project_key) others.push({ ...shape(r), quote: null });
   for (let i = 0; i < writes.length; i += 50) await env.DB.batch(writes.slice(i, i + 50)).catch((err) => console.warn('Condor customers not updated:', err.message));
+  // Someone's Condor quote was won: read again, with them among the Condor customers.
+  if (moved && !again) return list(env, viewer, true);
   const prices = canSeePrices(viewer);
   const regions = Object.fromEntries(all.map((c) => [c.project_key, c.region || 'uk']));
   const month = thisMonth();
@@ -220,8 +226,12 @@ export async function save(env, viewer, input) {
     if (monthly != null) list.push({ from, monthly });
     vals.prices = JSON.stringify(list.sort((a, b) => (a.from < b.from ? -1 : 1)));
   }
-  // Given a version, a customer without Condor now has it.
-  if (vals.version && (before?.condor === 0 || vals.condor === 0)) { vals.condor = 1; vals.status = 'ordered'; vals.status_at = new Date().toISOString(); vals.status_by = who0; }
+  // Given a version, or Ordered, a customer without Condor now has it.
+  const wasWithout = before ? before.condor === 0 : vals.condor === 0;
+  if (wasWithout && (vals.version || vals.status === 'ordered' || vals.condor === 1)) {
+    vals.condor = 1;
+    if (vals.status !== 'ordered') { vals.status = 'ordered'; vals.status_at = new Date().toISOString(); vals.status_by = who0; }
+  }
   const name = vals.name ?? before?.name;
   const condorNow = 'condor' in vals ? vals.condor : before ? before.condor : 1;
   const clash = condorNow === 0 ? null : await env.DB.prepare('SELECT id FROM condor_sites WHERE removed = 0 AND condor != 0 AND name = ? COLLATE NOCASE AND id != ?').bind(name, id || 0).first();

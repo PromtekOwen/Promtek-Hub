@@ -136,7 +136,7 @@ function othersHtml() {
     <div class="card qs-table-card"><div class="table-wrap"><table class="qs-table cc-table cc-others">
     <thead><tr><th>Customer</th><th>Status</th><th>Condor quote</th><th>Interested in</th><th></th></tr></thead>
     <tbody>${rows || '<tr><td colspan="5" class="muted">No customers match.</td></tr>'}</tbody></table></div>
-    <p class="help">Every customer in the hub without Condor. A Condor quote for one marks them Quoted (Ordered once it's won) unless the status was changed after it. Click one to note what they might want; their Products document shows that.</p></div>`;
+    <p class="help">Every customer in the hub without Condor. A Condor quote for one marks them Quoted unless the status was changed after it. Ordered (set here, or a Condor quote being won) moves them to Customers with Condor. Click one to note what they might want; their Products document shows that.</p></div>`;
 }
 
 // The versions spreadsheet's layout: a row per customer, a column per version, filled where they've had it.
@@ -417,6 +417,7 @@ async function setStatus(key, status) {
   try {
     await post('save', site.id ? { id: site.id, status } : { project_key: site.project_key, condor: 0, status });
     await load();
+    if (status === 'ordered') H.toast(`${site.name} is now in Customers with Condor`);
   } catch (err) { H.toast(err.message); }
   return redraw();
 }

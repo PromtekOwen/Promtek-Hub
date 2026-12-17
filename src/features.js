@@ -241,6 +241,8 @@ export const FEATURES = [
   f('condor', 'withoutcondor', 'Every other customer is listed too, with how likely they are to take Condor up: Condor quotes mark them Quoted or Ordered', '2026-11-28'),
   f('condor', 'prices', 'Condor customers\' monthly prices, counted in the WIP\'s Recurring, Performance and a Condor tab in Reports', '2026-11-28'),
   f('condor', 'doceditor', 'The Condor Products document can be changed in the tile: its products table, text, lists, tables, pictures and sections', '2026-11-28'),
+  f('condor', 'richtext', 'The Products document\'s text can be made bold, italic or underlined, and given a colour and size', '2026-11-28'),
+  f('condor', 'orderedmoves', 'Setting a customer to Ordered moves them into Customers with Condor', '2026-11-28'),
   f('quotes', 'notinquoter', 'Quotes not found in Quoter are kept apart from the list and figures, in their own list that can be shown and hidden', '2026-11-28'),
   f('quotes', 'settingslists', 'The checklists, item options and supplier websites in quote settings are lists with Edit and Delete on each entry', '2026-11-28'),
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),
