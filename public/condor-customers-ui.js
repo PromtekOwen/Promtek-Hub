@@ -191,7 +191,15 @@ export async function html({ team = false } = {}) {
 }
 
 // ---------- doing things ----------
-async function redraw() { await H.render(); }
+// Redrawn in place: the page stays where it was scrolled to, and a box being used keeps focus.
+async function redraw() {
+  const y = window.scrollY;
+  const el = document.activeElement;
+  const key = el && view.contains(el) ? ['data-cc-had', 'data-cc-cloud', 'data-cc-addon', 'data-cc-override', 'data-cc-field', 'data-cc-filter'].map((a) => (el.hasAttribute(a) ? `[${a}="${CSS.escape(el.getAttribute(a))}"]` : '')).find(Boolean) : null;
+  await H.render();
+  window.scrollTo(0, y);
+  if (key) view.querySelector(key)?.focus({ preventScroll: true });
+}
 
 function startEdit(site) {
   S.draft = { id: site?.id || 0, name: site?.name || '', short_name: site?.short_name || '', project_key: site?.project_key || '', host: site?.host || '', hosting: site?.hosting || '',
