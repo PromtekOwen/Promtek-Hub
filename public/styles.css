@@ -4094,3 +4094,6 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root[data-theme="dark"] .cd-rich-kicker { color: #008dc6; }
 :root[data-theme="dark"] .cd-swatch { border-color: rgba(255,255,255,.45); }
 :root[data-theme="dark"] .cd-fmt:hover { background: var(--tint); }
+.wip-rec-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin: .6rem 0; }
+.wip-rec-pick { display: inline-flex; align-items: center; gap: .4rem; margin: 0; } .wip-rec-pick select { margin: 0; width: auto; }
+.wip-rec-month { display: block; margin-top: .3rem; padding-top: .3rem; border-top: 1px solid var(--line); }

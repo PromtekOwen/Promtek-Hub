@@ -12976,8 +12976,9 @@ async function wipOrderHtml() {
     ${edit}`;
 }
 
+let wipRecMonth = '';        // the month the Recurring tab shows ('' for this month)
 async function wipRecurringHtml() {
-  const d = await api(`/api/wip/recurring?region=${wipRegion}`);
+  const d = await api(`/api/wip/recurring?region=${wipRegion}${wipRecMonth ? `&month=${wipRecMonth}` : ''}`);
   const t = d.totals;
   const stat = (label, value, small = '') => `<div><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
   const src = { sheet: 'from the old WIP sheet', jira: 'from Jira', override: 'set in the hub', none: 'not set', condor: 'a year, from the Condor tile' };
@@ -12992,10 +12993,12 @@ async function wipRecurringHtml() {
       <td class="num">${wipMoney(r.total)}${r.valueSource !== 'jira' ? `<small>${src[r.valueSource]}</small>` : ''}</td><td>${esc(r.state)}</td><td>${esc(r.division)}</td>
       <td class="num">${wipPct(r.invoiced)}<small>${n(r.stepsInvoiced)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.invoicedValue)}</td>
       <td class="num">${wipPct(r.paid)}<small>${n(r.stepsPaid)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.paidValue)}</td></tr>`)).join('');
+  const monthPick = `<label class="wip-rec-pick">Month<select data-wip-rec-month>${d.months.map((m, i) => `<option value="${i ? m : ''}"${(wipRecMonth || '') === (i ? m : '') ? ' selected' : ''}>${i ? esc(wipMonthName(m)) : `This month (${esc(wipMonthName(m))})`}</option>`).join('')}</select></label>`;
   return `${wipControls()}
+    <div class="wip-rec-bar">${monthPick}${d.live ? '' : '<span class="muted small">The contracts whose dates cover that month, whatever they are now; invoiced and paid are as they stand today.</span>'}</div>
     <dl class="stats">
-      ${stat('Contracts', n(t.count), `${n(t.service.count)} Service, ${n(t.condor.count)} Condor${t.condor.subscriptions ? ` (${n(t.condor.subscriptions)} paying monthly, ${wipMoney(t.condor.monthly)} a month)` : ''}`)}
-      ${stat('Recurring value', wipMoney(t.value), `${wipMoney(t.service.value)} Service, ${wipMoney(t.condor.value)} Condor`)}
+      ${stat('Contracts', n(t.count), `${n(t.service.count)} Service, ${n(t.condor.count)} Condor`)}
+      ${stat('Recurring value', wipMoney(t.value), `${wipMoney(t.service.value)} Service, ${wipMoney(t.condor.value)} Condor<span class="wip-rec-month">Value ${d.live ? 'this month' : `in ${esc(wipMonthName(d.month))}`}: <b>${wipMoney(t.thisMonth)}</b> (${wipMoney(t.service.thisMonth)} Service, ${wipMoney(t.condor.thisMonth)} Condor)</span>`)}
       ${stat('Invoiced', wipMoney(t.invoiced), t.value ? `${wipPct(t.invoiced / t.value)} of the value` : '')}
       ${stat('Paid', wipMoney(t.paid), `${wipMoney(t.invoiced - t.paid)} invoiced, not yet paid`)}
     </dl>
@@ -13003,7 +13006,7 @@ async function wipRecurringHtml() {
       <thead><tr><th>Contract</th><th>Start</th><th>Ends</th><th class="num">Value</th><th>Status</th><th>Division</th>
         <th class="num">Invoiced</th><th class="num">Value invoiced</th><th class="num">Paid</th><th class="num">Value paid</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="10" class="muted">No active service contracts.</td></tr>'}</tbody></table></div>
-    <p class="help">Service contracts from Jira, and Condor customers' monthly prices from the Condor tile (counted as a year each). Invoiced and Paid are the share of each contract's invoicing steps that are invoiced or paid. Expired contracts stay until they are fully paid.</p>`;
+    <p class="help">Service contracts from Jira, and Condor customers' monthly prices from the Condor tile (counted as a year each). Invoiced and Paid are the share of each contract's invoicing steps that are invoiced or paid. Expired contracts stay until they are fully paid. Value this month is the contract invoices due in the month (by their due date, or the contract's invoicing schedule; a contract with no invoices in Jira yet counts its value spread over its months) and the Condor prices for it.</p>`;
 }
 
 async function wipHistoryHtml() {
@@ -13587,6 +13590,7 @@ function wipDrillHtml(d, when) {
 
 function wipChange2(event) {
   if (event.target.matches('[data-wip-month]')) { wipMonth = event.target.value || null; render(); return true; }
+  if (event.target.matches('[data-wip-rec-month]')) { wipRecMonth = event.target.value || ''; render(); return true; }
   if (event.target.matches('[data-wip-fy]')) { wipFy = Number(event.target.value); return true; }
   if (event.target.matches('[data-wip-pick]')) {
     const k = event.target.dataset.wipPick;

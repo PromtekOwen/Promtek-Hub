@@ -351,12 +351,11 @@ export async function importSheet(env, viewer, input) {
 // ---------- for the finance tiles ----------
 // Condor customers paying a monthly price, in a region ('uk' or 'sa'): the price in force this month,
 // and when they started paying.
-export async function subscriptions(env, region) {
+export async function subscriptions(env, region, month = thisMonth()) {
   let rows;
   try { rows = (await env.DB.prepare("SELECT * FROM condor_sites WHERE removed = 0 AND condor != 0 AND prices IS NOT NULL AND prices != '[]'").all()).results; }
   catch (err) { if (/no such (column|table)/i.test(err.message)) return []; throw err; }
   const regions = Object.fromEntries((await env.DB.prepare('SELECT project_key, region FROM customers').all().catch(() => ({ results: [] }))).results.map((c) => [c.project_key, c.region || 'uk']));
-  const month = thisMonth();
   const rg = await range(env);
   const rate = await eurRate(env);
   return rows.filter((r) => regionOf(r, regions) === region).map((r) => {

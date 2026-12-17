@@ -1106,33 +1106,67 @@ async function contractsIn(env, region) {
 }
 const isActiveContract = (c) => ACTIVE_CONTRACT.includes(lower(canonStatus(c.tile_status || c.status)));
 
-export async function recurring(env, viewer, { region } = {}) {
+// The recurring contracts in a month: this month, the active service contracts (and those that
+// need renewing); an earlier month, the contracts whose dates cover it, whatever they are now. With
+// Condor customers' monthly prices, and the value expected in the month: the contract invoices
+// due in it (their own due date, or the contract's schedule) and the Condor prices for it.
+export async function recurring(env, viewer, { region, month } = {}) {
   mustSee(viewer);
   region = regionArg(region);
-  const active = (await contractsIn(env, region)).filter(isActiveContract);
-  const { over, seed } = await overridesAndSeeds(env, active.map((c) => c.issue_key));
+  const now = thisMonth();
+  month = /^\d{4}-\d{2}$/.test(month || '') && month <= now ? month : now;
+  const first = `${month}-01`, last = endOfMonth(month);
+  const all = await contractsIn(env, region);
+  const { over, seed } = await overridesAndSeeds(env, all.map((c) => c.issue_key));
+  const startOf = (c) => c.tile_start || c.start_date || seed.get(c.issue_key)?.start_date || null;
+  const endOf = (c) => c.tile_end || c.end_date || seed.get(c.issue_key)?.end_date || null;
+  const inMonth = month === now ? all.filter(isActiveContract)
+    : all.filter((c) => { const st = startOf(c), en = endOf(c); return st && String(st).slice(0, 10) <= last && (!en || String(en).slice(0, 10) >= first); });
   const rows = [];
-  for (const c of active) {
+  for (const c of inMonth) {
     const s = seed.get(c.issue_key), o = over.get(c.issue_key);
     if (o?.excluded) continue;
     const total = o?.upfront ?? s?.upfront ?? c.total ?? null;
     const pctInv = c.steps ? c.steps_invoiced / c.steps : 0;
     const pctPaid = c.steps ? c.steps_paid / c.steps : 0;
     const status = canonStatus(c.tile_status || c.status);
-    const state = lower(status) === 'requires renewal' ? 'Requires Renewal' : 'Active';
+    const state = lower(status) === 'requires renewal' ? 'Requires Renewal' : isActiveContract(c) ? 'Active' : status || 'Ended';
     const division = o?.division || s?.division || (/condor/i.test(c.summary || '') ? 'Condor' : 'Service');
     rows.push({
       key: c.issue_key, org: c.tile_customer || c.org, title: c.summary, status, state, division,
-      start: c.tile_start || c.start_date || s?.start_date || null, end: c.tile_end || c.end_date || s?.end_date || null, ended: c.ended_at,
+      start: startOf(c), end: endOf(c), ended: c.ended_at,
       total, steps: c.steps || 0, stepsInvoiced: c.steps_invoiced || 0, stepsPaid: c.steps_paid || 0,
       invoiced: pctInv, paid: pctPaid, invoicedValue: total === null ? null : total * pctInv, paidValue: total === null ? null : total * pctPaid,
       valueSource: o?.upfront != null ? 'override' : s?.upfront != null ? 'sheet' : c.total != null ? 'jira' : 'none',
+      thisMonth: 0,
     });
   }
+  // The contract invoices due in the month.
+  try {
+    const IS = await import('./invoice-stats.js');
+    const { records } = await IS.invoiceRecords(env, region, londonDate(), await paymentTerms(env));
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    const withInvoices = new Set();
+    for (const inv of records) {
+      if (inv.kind !== 'contract') continue;
+      withInvoices.add(inv.parent);
+      if (!inv.target || String(inv.target).slice(0, 7) !== month || inv.value == null) continue;
+      const r = byKey.get(inv.parent);
+      if (r) r.thisMonth += inv.value;
+    }
+    // A contract with no invoices in Jira yet: its value spread evenly over the months it runs.
+    for (const r of rows) {
+      if (withInvoices.has(r.key) || r.total == null) continue;
+      const st = r.start ? String(r.start).slice(0, 7) : null, en = r.end ? String(r.end).slice(0, 7) : null;
+      const span = st && en && en >= st ? (Number(en.slice(0, 4)) - Number(st.slice(0, 4))) * 12 + Number(en.slice(5, 7)) - Number(st.slice(5, 7)) + 1 : 12;
+      r.thisMonth = Math.round((r.total / span) * 100) / 100;
+      r.thisMonthSpread = true;
+    }
+  } catch (err) { console.warn('Contract invoices not read for the recurring month:', err.message); }
   // Condor customers' monthly prices, set in the Condor tile: a year of each, as the contracts' values are.
   try {
     const CS = await import('./condor-sites.js');
-    for (const c of await CS.subscriptions(env, region)) {
+    for (const c of await CS.subscriptions(env, region, month)) {
       // A euro price with no rate set yet can't be counted in pounds.
       if (c.monthly == null) continue;
       const own = c.currency === 'EUR' ? `€${c.own.toLocaleString('en-GB', { maximumFractionDigits: 2 })} (${c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 })})` : c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 });
@@ -1140,18 +1174,20 @@ export async function recurring(env, viewer, { region } = {}) {
         key: null, condorId: c.id, org: c.name, title: `Condor${c.tier ? ` (${c.tier})` : ''}, ${own} a month`,
         status: 'Condor subscription', state: 'Active', division: 'Condor', start: c.since ? `${c.since}-01` : null, end: null, ended: null,
         total: Math.round(c.monthly * 12 * 100) / 100, monthly: c.monthly, steps: 0, stepsInvoiced: 0, stepsPaid: 0,
-        invoiced: null, paid: null, invoicedValue: null, paidValue: null, valueSource: 'condor',
+        invoiced: null, paid: null, invoicedValue: null, paidValue: null, valueSource: 'condor', thisMonth: c.monthly,
       });
     }
   } catch (err) { console.warn('Condor prices not read for the WIP:', err.message); }
   const sum = (list, k) => list.reduce((t, r) => t + (r[k] || 0), 0);
   const of = (d) => rows.filter((r) => r.division === d);
+  // The months that can be looked back at: two years.
+  const months = Array.from({ length: 25 }, (_, n) => shiftMonth(now, -n));
   return {
-    region, rows,
+    region, month, live: month === now, months, rows,
     totals: {
-      count: rows.length, value: sum(rows, 'total'), invoiced: sum(rows, 'invoicedValue'), paid: sum(rows, 'paidValue'),
-      service: { count: of('Service').length, value: sum(of('Service'), 'total') },
-      condor: { count: of('Condor').length, value: sum(of('Condor'), 'total'), subscriptions: rows.filter((r) => r.valueSource === 'condor').length, monthly: sum(rows.filter((r) => r.valueSource === 'condor'), 'monthly') },
+      count: rows.length, value: sum(rows, 'total'), invoiced: sum(rows, 'invoicedValue'), paid: sum(rows, 'paidValue'), thisMonth: sum(rows, 'thisMonth'),
+      service: { count: of('Service').length, value: sum(of('Service'), 'total'), thisMonth: sum(of('Service'), 'thisMonth') },
+      condor: { count: of('Condor').length, value: sum(of('Condor'), 'total'), thisMonth: sum(of('Condor'), 'thisMonth') },
     },
   };
 }
