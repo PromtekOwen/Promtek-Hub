@@ -1796,6 +1796,34 @@ The document keeps Word's own look: only the text and pictures change. The conte
 - **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
 - Changes are recorded in the audit log, under Condor.
 
+## Part 31: Jobs history
+
+The Jobs tile has two tabs: **Open jobs** (as before) and **History**: every job that had work done on it in a period: time logged on the job or anything under it, or one of its categories finished.
+- **Period**: this week, last week, this month, last month, the last 3 months, this financial year, this year, or any **From** and **To** dates.
+- **Filters**: team, country (for those who see both), customer, and a search across jobs, customers and people. Sort by hours, most recent, customer or job.
+- Each job shows its customer, team, the hours logged in the period and who logged them, when it was last worked on (and how many categories were finished), and its status now. Click a job to open it in Jira.
+- **Google Drive** opens the job's folder in the shared drive (the folder named by the job's key, as attachments are filed). The hub looks for up to 15 folders it hasn't found each time the tab is opened and remembers them; until then, **Find in Drive** searches the drive for the job's key.
+- **Download as Excel** gives the list as shown.
+- A job's team, title and status are read from Jira and kept for two days. Run `schema-112.sql` (Part 30) for this too.
+
+## Part 30: Euros
+
+Promtek's UK figures are in pounds. Anything in euros is counted in them in pounds, at one rate the hub keeps, and shown in euros beside it.
+
+**Turning it on**
+1. Run `schema-112.sql` in the D1 console.
+2. In **WIP settings**, **Euros in pounds**: set the rate (€1 = £…) and **Save the rate**. Finance (whoever can change the WIP), the Condor team and admins can set it; it's the same rate the Condor tile shows. Update it when you want the figures to use a new rate: it isn't fetched from anywhere.
+
+Until a rate is set, euro amounts are left out of pound totals (not counted as if they were pounds), and the Sales tile says how many quotes that is.
+
+**What's in euros**
+- **Quoter quotes** whose currency in Quoter is EUR. The Sales tile shows them in euros with their pounds underneath, counts their pounds in every total, and changes their totals in euros. The Sales export adds a **Euros (one time)** column.
+- **Orders**: an order made from a quote in euros (by its quote number) is in euros. Any order can be set to euros (or pounds) in the WIP: open the order, **Change what the WIP uses**, **Currency**. A value set there is in the order's currency.
+- **Service contracts**: set a contract to euros with the £/€ choice next to its value on the WIP's **Recurring** tab.
+- **Condor prices** in euros (Part 29).
+
+**Where it counts.** The WIP (orders, Recurring, month figures and history from now on), Invoicing, Performance, Reports, the expected-month Quick tasks, the forecast and the cash flow spreadsheet. On the cash flow sheet's **Quoted Orders** tab, a quote in euros has its pounds in **C** and its euros in **I** (the hub now writes column I: euros for quotes in euros, empty for the rest).
+
 ## Adding more apps later
 
 Each app lives in its own folder under `public/apps/`, and gets one entry in `public/modules.js` with a name, description, link and icon. Set `comingSoon: true` to show a placeholder tile, or `adminOnly: true` to show it only to admins. Apps that need to save data get their own API routes in `src/index.js` and tables in the same database.

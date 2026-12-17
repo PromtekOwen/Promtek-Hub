@@ -7,13 +7,14 @@
 // history, once, a few dozen calls at a time on its own turn. What it reads is kept, so
 // reading a sheet in again only reads what's new.
 import { jira } from './jira.js';
+import { fxContext } from './money.js';
 import { toMs } from './capacity.js';
 import { getState, setState, londonDate } from './sync.js';
 import { CUSTOMER_CATEGORIES } from './jira.js';
 import {
   text, options, num, regionOf, regionMap, fieldIds, overridesAndSeeds, thisMonth,
   F, OutOfCalls, budget, search, CATEGORY_TYPES, ADMIN_TYPES, isInvoice, isTokenInvoice, invoiceState, snapshotRows, historyRow, metrics, historyFrom,
-  shiftMonth, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit,
+  shiftMonth, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit, inPounds,
 } from './wip.js';
 
 const RUN_CALLS = 30;
@@ -416,11 +417,12 @@ async function placeOlder(env) {
   }
   const stmts = [];
   let used = 0;
+  const fx = await fxContext(env);
   for (const o of olds) {
     const past = byId.get(o.issue_id);
     if (!past || over.get(o.issue_key)?.excluded) continue;
     const end = first[o.region] || thisMonth();
-    const value = over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? null;
+    const value = inPounds(over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? null, over.get(o.issue_key), o.quote_no || seed.get(o.issue_key)?.quote_no, fx);
     const division = over.get(o.issue_key)?.division || seed.get(o.issue_key)?.division || oldDivision(o.labels, value);
     const accepted = seed.get(o.issue_key)?.accepted || o.created;
     let placed = false;

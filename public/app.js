@@ -858,7 +858,8 @@ const pages = {
       if (jobsView?.kind === 'dispute') return jobsDisputeHtml();
       if (jobsView?.kind === 'decide') return jobsDecideHtml();
       if (jobsView?.kind === 'difficulty') return jobsDifficultyHtml();
-      return jobsHomeHtml();
+      if (jobsTab === 'history') return `${jobsTabsHtml()}${await (await jobsHistoryUi()).html()}`;
+      return `${jobsTabsHtml()}${await jobsHomeHtml()}`;
     },
   },
 
@@ -1080,7 +1081,8 @@ const qtList = (kind) => {
 const qtCount = () => Object.keys(QT_KINDS).reduce((t, k) => t + qtList(k).length, 0);
 const qtCountryHtml = () => (qtRegions().length > 1
   ? `<span class="segment qt-country" role="group" aria-label="Country">${[['', 'Both'], ['uk', 'UK'], ['sa', 'South Africa']].map(([k, l]) => `<button class="seg${qtCountry === k ? ' on' : ''}" data-qt-country="${k}">${l}</button>`).join('')}</span>` : '');
-const qtMoney = (v, cur) => (v == null ? '' : `${cur === 'ZAR' || cur === 'sa' ? 'R' : '£'}${Math.round(v).toLocaleString('en-GB')}`);
+const qtMoney = (v, cur, eur = null) => (eur != null ? `€${Math.round(eur).toLocaleString('en-GB')}${v != null ? `<small class="muted" style="display:block">£${Math.round(v).toLocaleString('en-GB')}</small>` : ''}`
+  : v == null ? '' : `${cur === 'ZAR' || cur === 'sa' ? 'R' : '£'}${Math.round(v).toLocaleString('en-GB')}`);
 
 function quickTasksSlideHtml() {
   const rows = Object.entries(QT_KINDS).filter(([k]) => qtList(k).length).map(([k, d]) => {
@@ -1098,7 +1100,7 @@ function quickTasksOpen(kind) {
         <td>${esc(x.terms || '')}<small class="muted">${esc(x.key)}</small></td><td class="num">${qtMoney(x.value, x.region)}</td>
         <td><input type="date" data-qt-te="${esc(x.key)}" aria-label="Target End for ${esc(x.key)}"></td><td class="qt-done" aria-live="polite"></td></tr>`
     : `<tr data-qt-row="${x.id}"><td><strong>${esc(x.number || '—')}</strong><small class="muted">${esc(x.name || '')}</small></td>
-        <td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')}</small></td><td class="num">${qtMoney(x.value, x.currency)}</td>
+        <td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')}</small></td><td class="num">${qtMoney(x.value, x.currency, x.eurValue)}</td>
         <td class="qt-team">${x.teamSet ? `${esc(x.team === 'service' ? 'Service' : 'Projecting')}` : `<select data-qt-team="${x.id}" aria-label="Team for ${esc(x.number || 'this quote')}">${[['projecting', 'Projecting'], ['service', 'Service']].map(([k, l]) => `<option value="${k}"${(x.team || 'projecting') === k ? ' selected' : ''}>${l}</option>`).join('')}</select><small class="muted">Guessed: check it</small>`}</td>
         <td><input type="month" data-qt-month="${x.id}" aria-label="Expected acceptance month for ${esc(x.number || 'this quote')}"></td><td class="qt-done" aria-live="polite"></td></tr>`;
   const host = document.createElement('div');
@@ -2550,7 +2552,10 @@ async function renderSettings(route) {
   if (route === '#/contracts') settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
   if (route === '#/obs') settingsData.library = await api('/api/obs/library').catch(() => ({}));
   if (route === '#/eotq') settingsData.eotq = await api('/api/eotq/settings').catch((err) => ({ error: err.message }));
-  if (route === '#/wip') settingsData.wip = await api('/api/wip/settings').catch((err) => ({ error: err.message }));
+  if (route === '#/wip') {
+    settingsData.wip = await api('/api/wip/settings').catch((err) => ({ error: err.message }));
+    settingsData.eur = await api('/api/money/eur').catch(() => null);
+  }
   if (route === '#/invoicing') { settingsData.invoicing = await api(`/api/invoicing?region=${invRegion}`).catch((err) => ({ error: err.message })); invTerms = null; }
   if (route === '#/feedback') settingsData.feedback = await api('/api/feedback/settings').catch((err) => ({ error: err.message }));
   if (route === '#/jobs' && !jsData) await jobsSettingsLoad();
@@ -7062,6 +7067,8 @@ async function loadEloHistory(accountId = null) {
 // ---------- Jobs: difficulty, estimates, disputes ----------
 
 let jobsScope = 'mine';
+let jobsTab = 'open';           // open, or history
+const jobsTabsHtml = () => `<div class="tabs" style="margin-bottom:1rem"><button class="tab${jobsTab === 'open' ? ' on' : ''}" data-jobs-tab="open">Open jobs</button><button class="tab${jobsTab === 'history' ? ' on' : ''}" data-jobs-tab="history">History</button></div>`;
 let jobsView = null;        // null, { kind: 'dispute', id } or { kind: 'decide', id }
 let jobsDraft = null;       // the dispute or decision being filled in
 let jobsData = null;        // the last list loaded, for the names behind each avatar
@@ -7538,6 +7545,7 @@ async function jobsClick(event) {
     return true;
   }
   const t = (sel) => event.target.closest(sel);
+  if (t('[data-jobs-tab]')) { jobsTab = t('[data-jobs-tab]').dataset.jobsTab; return render(); }
   if (t('[data-jobs-scope]')) { jobsScope = t('[data-jobs-scope]').dataset.jobsScope; return render(); }
   if (t('[data-jobs-dispute]')) { jobsView = { kind: 'dispute', id: t('[data-jobs-dispute]').dataset.jobsDispute }; jobsDraft = null; window.scrollTo(0, 0); return render(); }
   if (t('[data-jobs-decide]')) { jobsView = { kind: 'decide', id: t('[data-jobs-decide]').dataset.jobsDecide }; jobsDraft = null; window.scrollTo(0, 0); return render(); }
@@ -12898,7 +12906,7 @@ function wipFiltered(rows) {
 function wipOrdersHtml(d) {
   const rows = wipFiltered(d.rows);
   const sum = (k) => rows.reduce((t, r) => t + (r[k] || 0), 0);
-  const valueCell = (r) => (r.tokens !== null && r.tokens !== undefined ? `<span class="muted">${n(r.tokens)} token${r.tokens === 1 ? '' : 's'}</span>` : wipMoney(r.value));
+  const valueCell = (r) => (r.tokens !== null && r.tokens !== undefined ? `<span class="muted">${n(r.tokens)} token${r.tokens === 1 ? '' : 's'}</span>` : r.currency === 'EUR' ? wipEur(r) : wipMoney(r.value));
   const body = rows.map((r) => `<tr class="wip-row" data-wip-open="${esc(r.key)}" tabindex="0">
       <td class="wip-title"><b>${esc(r.key)}</b>${r.isNew ? ' <span class="wip-new">New</span>' : ''} <span class="wip-t">${esc(r.title || '')}</span><small>${esc(r.org || '')}</small></td>
       <td class="num">${valueCell(r)}</td>
@@ -12947,7 +12955,8 @@ async function wipOrderHtml() {
       <div class="row">
         <label>Division <select data-wip-edit="division"><option value="">As read</option>${Object.entries(WIP_DIVISIONS).map(([k, l]) =>
           `<option value="${k}"${d.override?.division === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label>Value (${wipSym()}) <input type="number" min="0" step="0.01" data-wip-edit="upfront" value="${d.override?.upfront ?? ''}"></label>
+        <label>Currency <select data-wip-edit="currency"><option value="">As read${r.currency === 'EUR' && !d.override?.currency ? ' (euros, from its quote)' : ''}</option><option value="GBP"${d.override?.currency === 'GBP' ? ' selected' : ''}>Pounds</option><option value="EUR"${d.override?.currency === 'EUR' ? ' selected' : ''}>Euros</option></select></label>
+        <label>Value (${r.currency === 'EUR' ? '€' : wipSym()}) <input type="number" min="0" step="0.01" data-wip-edit="upfront" value="${d.override?.upfront ?? ''}"></label>
         <label class="inline"><input type="checkbox" data-wip-edit="excluded"${d.override?.excluded ? ' checked' : ''}> Leave this order out of the WIP</label>
         <button class="btn" data-wip-save="${esc(r.key)}">Save</button>
       </div><div class="result" id="wip-edit-result" role="status"></div></details>` : '';
@@ -12959,7 +12968,7 @@ async function wipOrderHtml() {
         · accepted ${r.accepted ? fullDate(r.accepted) : '—'}${r.quoteNo ? ` · quote ${esc(r.quoteNo)}` : ''}${d.entity ? ` · ${esc(d.entity)}` : ''}</p>
     </section>
     <dl class="stats">
-      ${stat('Value', r.tokens !== null ? `${n(r.tokens)} token${r.tokens === 1 ? '' : 's'}` : wipMoney(r.value), src[r.valueSource] || '')}
+      ${stat('Value', r.tokens !== null ? `${n(r.tokens)} token${r.tokens === 1 ? '' : 's'}` : r.currency === 'EUR' ? wipEur(r) : wipMoney(r.value), src[r.valueSource] || '')}
       ${stat('Complete', wipPct(r.progress), r.lastProgress !== null ? `${wipPct(r.lastProgress)} last month` : '')}
       ${stat('Non admin', r.nonAdmin === null ? '—' : wipPct(r.nonAdmin), r.legacy ? 'Older order, without category items' : `${r.open ?? 0} sub-tasks still open`)}
       ${stat('Invoiced', r.invoiced === null ? '—' : wipPct(r.invoiced), wipMoney(r.invoicedValue))}
@@ -12976,6 +12985,8 @@ async function wipOrderHtml() {
     ${edit}`;
 }
 
+// An amount in euros, with its pounds at the hub's euro rate (or a note that there's no rate yet).
+const wipEur = (r) => `€${Math.round(r.valueEur ?? 0).toLocaleString('en-GB')}<small>${r.value != null && !r.noRate ? wipMoney(r.value) : 'No euro rate set'}</small>`;
 let wipRecMonth = '';        // the month the Recurring tab shows ('' for this month)
 async function wipRecurringHtml() {
   const d = await api(`/api/wip/recurring?region=${wipRegion}${wipRecMonth ? `&month=${wipRecMonth}` : ''}`);
@@ -12990,7 +13001,8 @@ async function wipRecurringHtml() {
       <td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>`
     : `<tr><td class="wip-title"><b>${jiraLink(r.key)}</b> <span class="wip-t">${esc(r.title || '')}</span><small>${esc(r.org || '')}</small></td>
       <td>${r.start ? fullDate(r.start) : '—'}</td><td>${r.end ? fullDate(r.end) : '—'}</td>
-      <td class="num">${wipMoney(r.total)}${r.valueSource !== 'jira' ? `<small>${src[r.valueSource]}</small>` : ''}</td><td>${esc(r.state)}</td><td>${esc(r.division)}</td>
+      <td class="num">${r.currency === 'EUR' ? wipEur({ value: r.total, valueEur: r.valueEur, noRate: r.noRate }) : wipMoney(r.total)}${r.valueSource !== 'jira' ? `<small>${src[r.valueSource]}</small>` : ''}
+        ${d.canEdit ? `<select class="wip-cur" data-wip-rec-cur="${esc(r.key)}" aria-label="Currency of ${esc(r.key)}"><option value=""${r.currency ? '' : ' selected'}>£</option><option value="EUR"${r.currency === 'EUR' ? ' selected' : ''}>€</option></select>` : ''}</td><td>${esc(r.state)}</td><td>${esc(r.division)}</td>
       <td class="num">${wipPct(r.invoiced)}<small>${n(r.stepsInvoiced)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.invoicedValue)}</td>
       <td class="num">${wipPct(r.paid)}<small>${n(r.stepsPaid)} of ${n(r.steps)}</small></td><td class="num">${wipMoney(r.paidValue)}</td></tr>`)).join('');
   const monthPick = `<label class="wip-rec-pick">Month<select data-wip-rec-month>${d.months.map((m, i) => `<option value="${i ? m : ''}"${(wipRecMonth || '') === (i ? m : '') ? ' selected' : ''}>${i ? esc(wipMonthName(m)) : `This month (${esc(wipMonthName(m))})`}</option>`).join('')}</select></label>`;
@@ -13507,7 +13519,7 @@ async function wipClick(event) {
     save.disabled = true;
     try {
       await api('/api/wip/override', { method: 'POST', body: JSON.stringify({ key: save.dataset.wipSave, division: val('division').value || null,
-        upfront: val('upfront').value === '' ? null : Number(val('upfront').value), excluded: val('excluded').checked }) });
+        upfront: val('upfront').value === '' ? null : Number(val('upfront').value), excluded: val('excluded').checked, currency: val('currency')?.value || null }) });
       toast('Saved');
       return render();
     } catch (err) { document.getElementById('wip-edit-result').textContent = err.message; save.disabled = false; }
@@ -13591,6 +13603,11 @@ function wipDrillHtml(d, when) {
 function wipChange2(event) {
   if (event.target.matches('[data-wip-month]')) { wipMonth = event.target.value || null; render(); return true; }
   if (event.target.matches('[data-wip-rec-month]')) { wipRecMonth = event.target.value || ''; render(); return true; }
+  if (event.target.matches('[data-wip-rec-cur]')) {
+    const el = event.target;
+    api('/api/wip/currency', { method: 'POST', body: JSON.stringify({ key: el.dataset.wipRecCur, currency: el.value || null }) }).then(() => { toast('Saved'); render(); }).catch((err) => toast(err.message));
+    return true;
+  }
   if (event.target.matches('[data-wip-fy]')) { wipFy = Number(event.target.value); return true; }
   if (event.target.matches('[data-wip-pick]')) {
     const k = event.target.dataset.wipPick;
@@ -13671,7 +13688,7 @@ function invNoMonthHtml(nm) {
     <p class="help">Pending quotes for your ${nm.teams.length > 1 ? 'teams' : 'team'} with no expected acceptance month: add the month the order's expected, so it shows in the pipeline. Change the team if a quote is for another team.</p>
     <div class="table-wrap"><table class="inv-nm"><thead><tr><th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th></tr></thead><tbody>
     ${list.map((x) => `<tr><td><strong>${esc(x.number || '—')}</strong><small class="muted">${esc(x.name || '')}</small></td><td>${esc(x.customer || '')}<small class="muted">${esc(x.owner || '')} · ${esc(x.created || '')}</small></td>
-      <td class="num">${money(x.value, x.currency)}</td>
+      <td class="num">${x.eurValue != null ? qtMoney(x.value, x.currency, x.eurValue) : money(x.value, x.currency)}</td>
       <td><select data-qm-team="${x.id}" aria-label="Team">${QM_TEAMS.map(([k, l]) => `<option value="${k}"${x.team === k ? ' selected' : ''}>${l}${x.team === k && !x.teamSet ? ' (guessed)' : ''}</option>`).join('')}</select></td>
       <td><input type="month" data-qm-month="${x.id}" aria-label="Expected acceptance month"></td></tr>`).join('')}
     </tbody></table></div></details>`;
@@ -14235,6 +14252,15 @@ function wipRebuildHtml(r) {
     </div>`;
 }
 
+// The hub's one euro rate: euro quotes, orders, contracts and Condor prices count in pounds at it.
+function eurRateHtml() {
+  const e = settingsData.eur;
+  if (!e) return '';
+  return `<div class="card"><h2 style="margin-top:0">Euros in pounds</h2>
+    <p class="help" style="padding:0">Anything in euros (Quoter quotes in EUR, orders and contracts set to euros, Condor prices in euros) is counted in the UK's pound figures at this rate, across the WIP, Invoicing, Sales, Performance, Reports and the cash flow spreadsheet, and shown in euros beside it. Until it's set, euro amounts are left out of pound totals.${e.at ? ` Last set ${fullDate(String(e.at).slice(0, 10))}.` : ''}</p>
+    <div class="row"><label class="inline">€1 = £<input type="number" min="0.01" step="0.0001" data-eur-rate value="${esc(e.rate ?? '')}" placeholder="0.85" style="width:7rem"${e.canSet ? '' : ' disabled'}></label>${e.canSet ? '<button class="btn secondary" data-eur-rate-save>Save the rate</button>' : ''}</div></div>`;
+}
+
 function settingsWipHtml() {
   const s = settingsData.wip;
   if (s.error) return `<div class="card notice error"><p>${esc(s.error)}</p></div>`;
@@ -14246,7 +14272,7 @@ function settingsWipHtml() {
         <li>${n(imp.body.recurring.length)} service contracts</li>${imp.body.history.length ? `<li>${n(imp.body.history.length)} months of history</li>` : ''}</ul>
       ${imp.converted?.length ? `<p><strong>Statuses brought up to date</strong></p><ul>${imp.converted.map(([what, count]) => `<li>${esc(what)}: ${n(count)} rows</li>`).join('')}</ul>` : ''}
       <div class="row"><button class="btn" data-wips-import-go="1">Read it in</button><button class="btn secondary" data-wips-import-cancel="1">Cancel</button></div></div>` : '';
-  return `<div class="card">
+  return `${eurRateHtml()}<div class="card">
       <h2>Reading Jira</h2>
       <dl class="state">
         <dt>First read</dt><dd>${s.ready ? 'Done' : 'Still going'}</dd>
@@ -14396,6 +14422,10 @@ function wipParseBook(sheets) {
 }
 
 async function wipSettingsClick(event) {
+  if (event.target.closest('[data-eur-rate-save]')) {
+    try { const r = await api('/api/money/eur', { method: 'POST', body: JSON.stringify({ rate: view.querySelector('[data-eur-rate]')?.value }) }); settingsData.eur = { ...settingsData.eur, rate: r.rate, at: new Date().toISOString() }; toast('Saved'); render(); } catch (err) { toast(err.message); }
+    return true;
+  }
   const t = (sel) => event.target.closest(sel);
   if (t('[data-wips-refresh]')) {
     try { await api('/api/wip/refresh', { method: 'POST', body: '{}' }); toast('Reading everything from Jira again over the next few minutes'); } catch (err) { toast(err.message); }
@@ -19165,7 +19195,7 @@ const sectionLoading = (label = 'Loading') => `<div class="card loading-card sma
 
 // Some pages know what they are waiting for.
 const WAITING_FOR = {
-  '#/jobs': () => (jobsView ? 'Loading the job from Jira' : 'Fetching open jobs from Jira'),
+  '#/jobs': () => (jobsView ? 'Loading the job from Jira' : jobsTab === 'history' ? 'Finding the jobs worked on' : 'Fetching open jobs from Jira'),
   '#/docs': () => 'Loading the documents',
   '#/custfeedback': () => 'Loading customer feedback',
   '#/stock': () => 'Loading stock',
@@ -21965,6 +21995,14 @@ async function condorCustomersUi() {
   condorCustomersMod ||= await import('./condor-customers-ui.js');
   condorCustomersMod.init({ api, esc, toast, saveFile, render, openCustomer: (key) => { custOpen = key; custTab = 'overview'; location.hash = '#/customers'; window.scrollTo(0, 0); } });
   return condorCustomersMod;
+}
+
+// The Jobs tile's History tab, in its own module.
+let jobsHistoryMod = null;
+async function jobsHistoryUi() {
+  jobsHistoryMod ||= await import('./jobs-history-ui.js');
+  jobsHistoryMod.init({ api, esc, toast, render, saveFile, jiraBase: () => me.jiraBaseUrl });
+  return jobsHistoryMod;
 }
 
 let trainingDocsMod = null;

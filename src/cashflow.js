@@ -39,6 +39,7 @@ export function initialShare(r) {
 export async function rowsFor(env) {
   const QS = await import('./quotestatus.js');
   const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status != 'draft' AND COALESCE(currency, 'GBP') != 'ZAR'").all();
+  const rate = await (await import('./money.js')).eurRate(env);
   await QS.annotate(env, results);
   await QS.markNotInQuoter(env, results);
   const rows = results.filter((r) => !r.dup_of && !r.not_in_quoter)
@@ -48,8 +49,11 @@ export async function rowsFor(env) {
     try { const ms = r.milestones_quoted ? JSON.parse(r.milestones_quoted) : null; const o = (ms || []).filter((m) => /order acknowledg/i.test(m.text)); oa = o.length ? o.reduce((t, m) => t + (Number(m.pct) || 0), 0) : null; } catch { oa = null; }
     // Only quotes still waiting for an order count towards the cash flow, so only they have an expected order date.
     const counts = r.status === 'pending' && !r.stale;
+    // A quote in euros: its value in pounds in C (at the hub's euro rate), and in euros in I.
+    const eur = String(r.currency || '').toUpperCase() === 'EUR';
     return {
-      number: r.number || '', customer: r.customer || '', value: r.one_time ?? 0,
+      number: r.number || '', customer: r.customer || '', value: eur ? (rate && r.one_time != null ? Math.round(r.one_time * rate * 100) / 100 : '') : r.one_time ?? 0,
+      euros: eur ? r.one_time ?? '' : '',
       date: counts && r.expected_month ? `${r.expected_month}-01` : '',
       share: initialShare({ oa_pct: oa, milestones: r.milestones }) ?? '',
       status: STATUS_NAMES[r.status] || r.status || '',
@@ -80,7 +84,8 @@ async function sheets(env, path, init = {}) {
 const range = (tab, a1) => `'${String(tab).replace(/'/g, "''")}'!${a1}`;
 
 // Writes the tab: A to H for each quote (with the tab's own sums in F, G and H), and J, the status.
-// Rows below the last quote are cleared, so nothing old is left behind. Column I (euros) is left alone.
+// I is the value in euros, for quotes in euros (their pounds, in C, at the hub's euro rate). Rows below
+// the last quote are cleared, so nothing old is left behind.
 export async function send(env, { force = false } = {}) {
   const c = await config(env);
   const rows = await rowsFor(env);
@@ -95,11 +100,11 @@ export async function send(env, { force = false } = {}) {
     return [r.number, r.customer, r.value, r.date, r.share, `=SUMIF(Terms!A:A,B${at},Terms!B:B)`, `=IF(D${at}="",,D${at}+F${at})`, `=C${at}*E${at}`];
   });
   const status = rows.map((r) => [r.status]);
-  const data = n ? [{ range: range(c.tab, `A2:H${n + 1}`), values: main }, { range: range(c.tab, `J2:J${n + 1}`), values: status }] : [];
+  const data = n ? [{ range: range(c.tab, `A2:H${n + 1}`), values: main }, { range: range(c.tab, `I2:J${n + 1}`), values: rows.map((r) => [r.euros, r.status]) }] : [];
   if (data.length) await sheets(env, `${encodeURIComponent(c.sheet)}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }) });
   const below = Math.max(n + 2, 2);
   const upTo = Math.max(below + 10, (last.rows || 0) + 2, 3000);
-  await sheets(env, `${encodeURIComponent(c.sheet)}/values:batchClear`, { method: 'POST', body: JSON.stringify({ ranges: [range(c.tab, `A${below}:H${upTo}`), range(c.tab, `J${below}:J${upTo}`)] }) });
+  await sheets(env, `${encodeURIComponent(c.sheet)}/values:batchClear`, { method: 'POST', body: JSON.stringify({ ranges: [range(c.tab, `A${below}:H${upTo}`), range(c.tab, `I${below}:J${upTo}`)] }) });
   const out = { hash, rows: n, at: new Date().toISOString(), counted: rows.filter((r) => r.date).length };
   await setState(env, 'cashflow_sent', JSON.stringify(out));
   await setState(env, 'cashflow_dirty', '');

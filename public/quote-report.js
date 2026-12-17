@@ -57,6 +57,8 @@ export function buildQuoteReport(x) {
     ['On Order Acknowledgement Value', 15, (r) => r.oa_value, M2],
     ['Days to Win', 10, (r) => (daysToWin(r) == null ? null : Math.round(daysToWin(r))), '0'],
     ['Confidence From', 13, (r) => (isWon(r) || r.status === 'lost' ? 'Decided' : r.confidence != null ? 'Sales' : r.status === 'pending' ? 'Hub likelihood' : '')],
+    // Quotes in euros: their totals above are in pounds at the hub's euro rate; their euro amount here.
+    ['Euros (one time)', 13, (r) => (r.eur ? r.eur_one_time : null), M2],
   ];
   const listed = [...rows].sort((a, b) => created(b).localeCompare(created(a)));
   const quoteRows = [qCols.map(([h]) => ({ v: h, s: head() })),
@@ -65,7 +67,7 @@ export function buildQuoteReport(x) {
       const flag = r.status === 'pending' && age(r) > 30;
       return qCols.map(([, , f, fmt]) => ({ v: f(r) ?? null, s: { ...A, ...(fmt ? { fmt } : {}), ...(flag ? { fill: AMBER } : {}), border: ['bottom'], borderColor: 'E6E9EF' } }));
     })];
-  const quotes = { name: 'Quotes', fit: true, rows: quoteRows, widths: qCols.map((c) => c[1]), freeze: true, filter: `A1:W${Math.max(2, quoteRows.length)}`, heights: { 0: 42 }, selected: true };
+  const quotes = { name: 'Quotes', fit: true, rows: quoteRows, widths: qCols.map((c) => c[1]), freeze: true, filter: `A1:${String.fromCharCode(64 + qCols.length)}${Math.max(2, quoteRows.length)}`, heights: { 0: 42 }, selected: true };
 
   // ---------- Conversion_Report ----------
   const customers = [...group(rows, (r) => r.customer || '—')].map(([name, rs]) => {

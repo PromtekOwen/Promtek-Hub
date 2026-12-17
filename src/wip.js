@@ -14,6 +14,7 @@
 // switched on in the tile's settings.
 import { jira, searchPage, customerProjects } from './jira.js';
 import { raiseAlert, getState, setState, londonDate } from './sync.js';
+import { fxContext, currencyOf, toPounds } from './money.js';
 import { canonStatus } from './contracts.js';
 import { canTile, onlyCountry } from './permissions.js';
 
@@ -770,10 +771,20 @@ async function overridesAndSeeds(env, keys) {
   return { over, seed };
 }
 
-function rowFor(o, over, seed, last, month) {
+// An order's or contract's value as the WIP counts it: in pounds, a euro one at the hub's euro rate
+// (nothing while no rate is set).
+function inPounds(raw, over, quoteNo, fx) {
+  if (raw == null) return raw;
+  return currencyOf({ over, quoteNo, fx }) === 'EUR' ? toPounds(raw, fx?.rate) : raw;
+}
+
+function rowFor(o, over, seed, last, month, fx = null) {
   const tokenText = /token/i.test(seed?.upfront_text || '');
   const isToken = Boolean(o.token_only) || (tokenText && o.invoiced === 0 && !o.paid);
-  const value = isToken ? null : (over?.upfront ?? seed?.upfront ?? o.upfront ?? null);
+  const own = isToken ? null : (over?.upfront ?? seed?.upfront ?? o.upfront ?? null);
+  // An order in euros (set in the WIP, or from a quote in euros) is counted in pounds at the hub's euro rate.
+  const currency = currencyOf({ over, quoteNo: o.quote_no || seed?.quote_no, fx }) === 'EUR' ? 'EUR' : null;
+  const value = currency === 'EUR' ? toPounds(own, fx?.rate) : own;
   let division = over?.division || seed?.division || o.division_jira || (value === null ? 'ServiceTeam' : value < 10000 ? 'ServiceTeam' : 'ProjectsTeam');
   // Tokens are never on a Projecting job: one with tokens on it counts as Service, whatever it was set as.
   if ((isToken || tokenText || Number(o.token_qty) > 0) && /project/i.test(division)) division = 'ServiceTeam';
@@ -786,7 +797,7 @@ function rowFor(o, over, seed, last, month) {
   const lastWork = last ? workOf(last.non_admin, last.progress) : isNew ? 0 : null;
   return {
     id: o.issue_id, key: o.issue_key, project: o.project_key, org: o.org, title: o.summary, status: o.status, statusCat: o.status_cat,
-    division, value, tokens: isToken ? (o.token_qty || num(String(seed?.upfront_text || '').match(/[\d.]+/)?.[0]) || null) : null,
+    division, value, currency, valueEur: currency === 'EUR' ? own : null, noRate: currency === 'EUR' && own != null && !fx?.rate, tokens: isToken ? (o.token_qty || num(String(seed?.upfront_text || '').match(/[\d.]+/)?.[0]) || null) : null,
     quoteNo: o.quote_no || seed?.quote_no || null, accepted, ordered: o.created || accepted, doneAt: o.done_at, isNew,
     progress: o.progress ?? 0, lastProgress, nonAdmin: o.non_admin, lastNonAdmin,
     work, lastWork, wipValue: value === null ? null : v * work, lastValue: value === null || lastWork === null ? null : v * lastWork,
@@ -815,8 +826,9 @@ async function liveRows(env, region, month) {
   const orders = results.filter((o) => inMonth(o, month));
   const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
   const last = await lastMonthRows(env, region, month);
+  const fx = await fxContext(env);
   return orders.filter((o) => !over.get(o.issue_key)?.excluded)
-    .map((o) => rowFor(o, over.get(o.issue_key), seed.get(o.issue_key), last.get(o.issue_key), month));
+    .map((o) => rowFor(o, over.get(o.issue_key), seed.get(o.issue_key), last.get(o.issue_key), month, fx));
 }
 
 async function snapshotRows(env, region, month) {
@@ -1123,10 +1135,14 @@ export async function recurring(env, viewer, { region, month } = {}) {
   const inMonth = month === now ? all.filter(isActiveContract)
     : all.filter((c) => { const st = startOf(c), en = endOf(c); return st && String(st).slice(0, 10) <= last && (!en || String(en).slice(0, 10) >= first); });
   const rows = [];
+  const fx = await fxContext(env);
   for (const c of inMonth) {
     const s = seed.get(c.issue_key), o = over.get(c.issue_key);
     if (o?.excluded) continue;
-    const total = o?.upfront ?? s?.upfront ?? c.total ?? null;
+    // A contract in euros (set in the WIP) is counted in pounds at the hub's euro rate.
+    const ownTotal = o?.upfront ?? s?.upfront ?? c.total ?? null;
+    const eur = currencyOf({ over: o, fx }) === 'EUR';
+    const total = eur ? toPounds(ownTotal, fx.rate) : ownTotal;
     const pctInv = c.steps ? c.steps_invoiced / c.steps : 0;
     const pctPaid = c.steps ? c.steps_paid / c.steps : 0;
     const status = canonStatus(c.tile_status || c.status);
@@ -1138,7 +1154,7 @@ export async function recurring(env, viewer, { region, month } = {}) {
       total, steps: c.steps || 0, stepsInvoiced: c.steps_invoiced || 0, stepsPaid: c.steps_paid || 0,
       invoiced: pctInv, paid: pctPaid, invoicedValue: total === null ? null : total * pctInv, paidValue: total === null ? null : total * pctPaid,
       valueSource: o?.upfront != null ? 'override' : s?.upfront != null ? 'sheet' : c.total != null ? 'jira' : 'none',
-      thisMonth: 0,
+      thisMonth: 0, currency: eur ? 'EUR' : null, valueEur: eur ? ownTotal : null, noRate: eur && ownTotal != null && !fx.rate,
     });
   }
   // The contract invoices due in the month.
@@ -1183,7 +1199,7 @@ export async function recurring(env, viewer, { region, month } = {}) {
   // The months that can be looked back at: two years.
   const months = Array.from({ length: 25 }, (_, n) => shiftMonth(now, -n));
   return {
-    region, month, live: month === now, months, rows,
+    region, month, live: month === now, months, rows, canEdit: canChange(viewer), eurRate: fx.rate,
     totals: {
       count: rows.length, value: sum(rows, 'total'), invoiced: sum(rows, 'invoicedValue'), paid: sum(rows, 'paidValue'), thisMonth: sum(rows, 'thisMonth'),
       service: { count: of('Service').length, value: sum(of('Service'), 'total'), thisMonth: sum(of('Service'), 'thisMonth') },
@@ -1262,11 +1278,12 @@ function flows(month, rows, prevRows) {
 }
 
 async function datedFlows(env, region, from) {
-  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
+  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only, quote_no FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
   const out = new Map();
   if (!orders.length) return out;
   const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
-  const value = new Map(orders.map((o) => [o.issue_id, o.token_only ? 0 : (over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0)]));
+  const fx = await fxContext(env);
+  const value = new Map(orders.map((o) => [o.issue_id, o.token_only ? 0 : (inPounds(over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0, over.get(o.issue_key), o.quote_no || seed.get(o.issue_key)?.quote_no, fx) ?? 0)]));
   const start = `${from}-01`;
   for (const part of chunk(orders.map((o) => o.issue_id), IN)) {
     const { results } = await env.DB.prepare(
@@ -1479,10 +1496,11 @@ export async function monthJobs(env, viewer, { region, month, chart } = {}) {
     const inv = [], paid = [];
     if (month >= datedFrom) {
       // From the invoices' own dates, as the chart has them.
-      const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, org, summary, status, upfront, token_only FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
+      const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, org, summary, status, upfront, token_only, quote_no FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
       const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
       const byId = new Map(orders.map((o) => [o.issue_id, o]));
-      const valueOf = (o) => (o.token_only ? 0 : (over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0));
+      const fx = await fxContext(env);
+      const valueOf = (o) => (o.token_only ? 0 : (inPounds(over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0, over.get(o.issue_key), o.quote_no || seed.get(o.issue_key)?.quote_no, fx) ?? 0));
       const from = `${month}-01`, to = `${shiftMonth(month, 1)}-01`;
       for (const part of chunk(orders.map((o) => o.issue_id), IN - 4)) {
         const { results } = await env.DB.prepare(
@@ -1586,17 +1604,29 @@ export async function saveOverride(env, viewer, body) {
   const upfront = body.upfront === '' || body.upfront === null || body.upfront === undefined ? null : Number(body.upfront);
   if (upfront !== null && (!Number.isFinite(upfront) || upfront < 0 || upfront > 1e10)) throw refuse('That value isn\'t a number.', 400);
   const excluded = body.excluded ? 1 : 0;
+  // Its currency: euros, or as read (pounds, or euros when its quote was).
+  const currency = 'currency' in body ? (body.currency === 'EUR' ? 'EUR' : body.currency === 'GBP' ? 'GBP' : null) : undefined;
   const before = await env.DB.prepare('SELECT * FROM wip_overrides WHERE issue_key = ?').bind(key).first();
-  if (!division && upfront === null && !excluded) {
+  const cur = currency === undefined ? before?.currency ?? null : currency;
+  if (!division && upfront === null && !excluded && !cur) {
     await env.DB.prepare('DELETE FROM wip_overrides WHERE issue_key = ?').bind(key).run();
   } else {
     await env.DB.prepare(
-      `INSERT INTO wip_overrides (issue_key, division, upfront, excluded, note, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO wip_overrides (issue_key, division, upfront, excluded, note, updated_by, updated_at, currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(issue_key) DO UPDATE SET division = excluded.division, upfront = excluded.upfront, excluded = excluded.excluded, note = excluded.note,
-         updated_by = excluded.updated_by, updated_at = excluded.updated_at`
-    ).bind(key, division, upfront, excluded, body.note ? String(body.note).slice(0, 300) : null, viewer.email || null, new Date().toISOString()).run();
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at, currency = excluded.currency`
+    ).bind(key, division, upfront, excluded, body.note ? String(body.note).slice(0, 300) : null, viewer.email || null, new Date().toISOString(), cur).run();
   }
-  return { ok: true, key, before, after: { division, upfront, excluded } };
+  return { ok: true, key, before, after: { division, upfront, excluded, currency: cur } };
+}
+
+// Just an order's or contract's currency (from the Recurring tab), keeping whatever else is set for it.
+export async function saveCurrency(env, viewer, body) {
+  mustEdit(viewer);
+  const key = String(body.key || '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/.test(key)) throw refuse('That isn\'t a Jira key.', 400);
+  const before = await env.DB.prepare('SELECT * FROM wip_overrides WHERE issue_key = ?').bind(key).first();
+  return saveOverride(env, viewer, { key, division: before?.division || null, upfront: before?.upfront ?? null, excluded: before?.excluded, note: before?.note, currency: body.currency || null });
 }
 
 // When a search finds nothing, what changed in Jira since the last read is read now.
@@ -1727,7 +1757,7 @@ export async function importSheet(env, viewer, body) {
 }
 
 // Shared with the rebuild of past months from Jira's own history (wip-history.js).
-export { text, options, num, workOf, snapRow, liveRows, lastMonthRows, regionOf, regionMap, fieldIds, overridesAndSeeds, rowFor, contractsIn, isActiveContract, refuse, OutOfCalls, budget, search, CATEGORY_TYPES, ADMIN_TYPES, isInvoice, snapshotRows, historyRow, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit, regionArg };
+export { inPounds, text, options, num, workOf, snapRow, liveRows, lastMonthRows, regionOf, regionMap, fieldIds, overridesAndSeeds, rowFor, contractsIn, isActiveContract, refuse, OutOfCalls, budget, search, CATEGORY_TYPES, ADMIN_TYPES, isInvoice, snapshotRows, historyRow, chunk, marks, lower, floorPct, round4, runAll, IN, mustSee, mustEdit, regionArg };
 
 // ---------- Invoicing ----------
 // Every invoice milestone on the live orders, by where it has got to, and when the
@@ -2030,6 +2060,7 @@ async function contractInvoices(env, region, today, terms) {
   const list = await contractsIn(env, region);
   if (!list.length) return { invoices: [], orders: {} };
   const { over, seed } = await overridesAndSeeds(env, list.map((c) => c.issue_key));
+  const fx = await fxContext(env);
   const items = await itemsFor(env, list.map((c) => c.issue_id));
   const byContract = new Map();
   for (const i of items) {
@@ -2049,7 +2080,7 @@ async function contractInvoices(env, region, today, terms) {
     if (!all.length) continue;
     const active = isActiveContract(c);
     const s0 = seed.get(c.issue_key), o = over.get(c.issue_key);
-    const total = o?.upfront ?? s0?.upfront ?? c.total ?? null;
+    const total = inPounds(o?.upfront ?? s0?.upfront ?? c.total ?? null, o, null, fx);
     const start = c.tile_start || c.start_date || s0?.start_date || null;
     const plan = contractSchedule(start, subs.length);
     const account = String(c.project_key || c.issue_key.split('-')[0]).toUpperCase();

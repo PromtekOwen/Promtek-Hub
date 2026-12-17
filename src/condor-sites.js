@@ -45,16 +45,9 @@ export const priceIn = (r, month) => { let v = null; for (const p of pricesOf(r)
 const thisMonth = () => londonDate().slice(0, 7);
 // Rand is South Africa's; pounds and euros are the UK's (euro customers are run from the UK).
 export const regionOf = (r, regions = {}) => (r.currency === 'ZAR' ? 'sa' : r.currency === 'GBP' || r.currency === 'EUR' ? 'uk' : regions[r.project_key] || 'uk');
-// Euros in pounds, at the rate the Condor team set in the tile (null until they do).
-export async function eurRate(env) { const v = Number(await getState(env, 'condor_eur_gbp')); return v > 0 ? v : null; }
-export async function saveRate(env, viewer, input) {
-  mustEdit(viewer);
-  const v = Number(input?.rate);
-  if (!(v > 0 && v < 10)) throw refuse('Give the rate as how many pounds a euro is, like 0.85.');
-  await setState(env, 'condor_eur_gbp', String(Math.round(v * 10000) / 10000));
-  await Audit.record(env, viewer, { area: 'Condor', action: 'Set the euro rate for Condor prices', label: `€1 = £${v}` });
-  return { rate: Math.round(v * 10000) / 10000 };
-}
+// Euros in pounds, at the hub's one rate (null until it's set).
+export { eurRate, saveRate } from './money.js';
+import { eurRate } from './money.js';
 // A price in the region's own money: euros turned into pounds (left out while no rate is set).
 const inRegionMoney = (r, v, rate) => (v == null ? null : r.currency === 'EUR' ? (rate ? Math.round(v * rate * 100) / 100 : null) : v);
 

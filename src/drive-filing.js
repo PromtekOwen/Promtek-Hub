@@ -284,3 +284,10 @@ export async function filedFor(env, attachmentIds) {
   }
   return map;
 }
+
+// A job's own folder in the shared drive (named by its key), found once and remembered; null when
+// there's no such folder or the hub can't look.
+export async function jobFolder(env, key) {
+  if (!env.GOOGLE_SERVICE_ACCOUNT) return null;
+  return folderId(env, key, key, null);
+}

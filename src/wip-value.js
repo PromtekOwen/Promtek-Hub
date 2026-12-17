@@ -10,9 +10,10 @@
 // ones only count in a month something happened on them: work moved on, or an invoice was raised
 // or paid. A parked order that didn't count is kept to one side, so its balance isn't lost.
 
+import { fxContext } from './money.js';
 import {
   REGIONS, thisMonth, shiftMonth, monthOf, mustSee, regionArg, snapRow, liveRows, chunk, marks, IN, lower,
-  overridesAndSeeds, isInvoice, isTokenInvoice, invoiceState,
+  overridesAndSeeds, isInvoice, isTokenInvoice, invoiceState, inPounds,
 } from './wip.js';
 
 const PARKED = ['on hold [customer]', 'on hold [promtek]', 'snagging', 'awaiting payment', 'documentation check', 'backlog'];
@@ -28,11 +29,12 @@ const round2 = (v) => (v === null || v === undefined ? null : Math.round(v * 100
 // What was invoiced and paid in each month, order by order, from each invoice's own dates.
 async function datedByOrder(env, region, from, to) {
   const out = new Map();
-  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
+  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only, quote_no FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
   if (!orders.length) return out;
   const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
   const byId = new Map(orders.map((o) => [o.issue_id, o]));
-  const value = (o) => (o.token_only ? 0 : (over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0));
+  const fx = await fxContext(env);
+  const value = (o) => (o.token_only ? 0 : (inPounds(over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0, over.get(o.issue_key), o.quote_no || seed.get(o.issue_key)?.quote_no, fx) ?? 0));
   const start = `${from}-01`, end = `${shiftMonth(to, 1)}-01`;
   for (const part of chunk(orders.map((o) => o.issue_id), IN - 4)) {
     const { results } = await env.DB.prepare(
@@ -56,11 +58,12 @@ async function datedByOrder(env, region, from, to) {
 // Each order's invoices that were raised but not paid by a day: what was owed then, and since when.
 async function unpaidBy(env, region, day) {
   const out = new Map();
-  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
+  const { results: orders } = await env.DB.prepare('SELECT issue_id, issue_key, upfront, token_only, quote_no FROM wip_orders WHERE region = ? AND customer_item = 0').bind(region).all();
   if (!orders.length) return out;
   const { over, seed } = await overridesAndSeeds(env, orders.map((o) => o.issue_key));
   const byId = new Map(orders.map((o) => [o.issue_id, o]));
-  const value = (o) => (o.token_only ? 0 : (over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0));
+  const fx = await fxContext(env);
+  const value = (o) => (o.token_only ? 0 : (inPounds(over.get(o.issue_key)?.upfront ?? seed.get(o.issue_key)?.upfront ?? o.upfront ?? 0, over.get(o.issue_key), o.quote_no || seed.get(o.issue_key)?.quote_no, fx) ?? 0));
   for (const part of chunk(orders.map((o) => o.issue_id), IN - 2)) {
     const { results } = await env.DB.prepare(
       `SELECT order_id, issue_key, share, summary, issuetype, status, status_cat, inv_date, paid_at FROM wip_items

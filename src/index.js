@@ -784,6 +784,12 @@ async function route(request, env, url, user) {
     }
   }
 
+  // The hub's euro rate (€1 = £…), for counting euro amounts in pounds.
+  if (pathname === '/api/money/eur') {
+    const M = await import('./money.js');
+    if (method === 'GET') return json(await M.rateInfo(env, user));
+    if (method === 'POST') return json(await M.saveRate(env, user, await request.json().catch(() => ({}))));
+  }
   if (pathname.startsWith('/api/wip')) {
     const Wip = await import('./wip.js');
     const q = (k) => url.searchParams.get(k);
@@ -802,6 +808,11 @@ async function route(request, env, url, user) {
       const r = await Wip.saveSettings(env, user, body);
       if (r.changes.length) await Audit.record(env, user, { area: 'WIP', action: 'Settings changed', changes: r.changes });
       return json({ ok: true });
+    }
+    if (method === 'POST' && pathname === '/api/wip/currency') {
+      const r = await Wip.saveCurrency(env, user, body);
+      await Audit.record(env, user, { area: 'WIP', action: 'Set the currency', subjectType: 'wip', subjectId: r.key, label: r.key, changes: [{ label: 'Currency', before: r.before?.currency || 'As read', after: r.after.currency || 'As read' }] }).catch(() => {});
+      return json(r);
     }
     if (method === 'POST' && pathname === '/api/wip/override') {
       const r = await Wip.saveOverride(env, user, body);
@@ -1159,6 +1170,7 @@ async function route(request, env, url, user) {
       return json(await involveRoute(env, user, C, pathname.endsWith('uninvolve') ? 'uninvolve' : method === 'POST' ? 'involve' : 'involvement', { ...input, kind: 'job' }));
     }
     if (method === 'GET' && pathname === '/api/jobs') return json(await Disputes.listActive(env, user, { scope: url.searchParams.get('scope') || 'mine' }));
+    if (method === 'GET' && pathname === '/api/jobs/history') return json(await (await import('./jobs-history.js')).history(env, user, { from: url.searchParams.get('from'), to: url.searchParams.get('to') }));
     if (method === 'GET' && pathname === '/api/jobs/category') return json(await Disputes.categoryDetail(env, url.searchParams.get('id')));
     if (method === 'POST' && pathname === '/api/jobs/order-date') return json(await Disputes.setOrderDate(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/dispute') return json(await Disputes.raiseDispute(env, user, body));

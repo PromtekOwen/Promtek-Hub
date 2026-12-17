@@ -252,6 +252,11 @@ async function addLog(env, rowId, changes, by, comment = null) {
 
 const mustSee = (viewer) => { if (!viewer.can?.quotes && !viewer.isAdmin) throw Object.assign(new Error('Quote status is for the sales team, team leads and management.'), { status: 403 }); };
 const countryOf = (r) => (r.currency === 'ZAR' ? 'sa' : 'uk');
+// A quote as the Sales tile shows it: a quote in euros counted in pounds, keeping its euro amounts.
+async function poundsRow(env, r) {
+  const M = await import('./money.js');
+  return { ...M.quoteInPounds(r, await M.eurRate(env)), country: countryOf(r) };
+}
 
 // Who can correct a quote's own details and remove quotes: admins, and admins of the Sales tile.
 export const canManage = (viewer) => Boolean(viewer?.isAdmin || viewer?.tileAdmin?.includes('sales'));
@@ -307,7 +312,10 @@ export async function list(env, viewer) {
   const { results: hub } = await env.DB.prepare('SELECT id, quote_key, quoter_id FROM quotes WHERE quote_key IS NOT NULL OR quoter_id IS NOT NULL').all().catch(() => ({ results: [] }));
   const byQuoter = new Map(hub.filter((h) => h.quoter_id).map((h) => [String(h.quoter_id), h.id]));
   const byKey = new Map(hub.filter((h) => h.quote_key).map((h) => [h.quote_key.toUpperCase(), h.id]));
-  const rows = results.map((r) => ({
+  // Quotes in euros are counted in pounds (at the hub's euro rate), keeping their euro amounts to show.
+  const M = await import('./money.js');
+  const rate = await M.eurRate(env);
+  const rows = results.map((x) => M.quoteInPounds(x, rate)).map((r) => ({
     ...r, country: countryOf(r),
     hubQuote: byQuoter.get(String(r.quoter_id)) || byKey.get(String(r.number || '').toUpperCase().replace(/\s*V\d+$/i, '')) || null,
   }));
@@ -361,7 +369,7 @@ export async function edit(env, viewer, input) {
     if (field === 'team' && !TEAMS[value]) throw new Error('Choose Projecting or Service.');
   }
   const before = row[field];
-  if (String(before ?? '') === String(value ?? '')) return { ok: true, row: { ...row, country: countryOf(row) } };
+  if (String(before ?? '') === String(value ?? '')) return { ok: true, row: await poundsRow(env, row) };
   // Moving (or clearing) an expected month once it's been set needs a reason, kept with the change.
   const reason = String(input.comment || input.reason || '').trim();
   if (field === 'expected_month' && before && !reason) throw Object.assign(new Error('Give a reason for changing the expected month.'), { status: 400, needsReason: true });
@@ -370,7 +378,7 @@ export async function edit(env, viewer, input) {
   await addLog(env, row.id, [{ field: EDITABLE[field], before: show(before), after: show(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email }, reason ? reason.slice(0, 1000) : null);
   if (field === 'expected_month' || field === 'team' || field === 'milestones') await setState(env, 'cashflow_dirty', '1').catch(() => {});
   const now = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(row.id).first();
-  return { ok: true, row: { ...now, country: countryOf(now) } };
+  return { ok: true, row: await poundsRow(env, now) };
 }
 
 async function editCore(env, viewer, row, field, input) {
@@ -384,12 +392,12 @@ async function editCore(env, viewer, row, field, input) {
   }
   if (['status', 'published_at', 'customer'].includes(field) && value == null) throw new Error(`${CORE[field]} can't be blank.`);
   const before = row[field];
-  if (String(before ?? '') === String(value ?? '')) return { ok: true, row: { ...row, country: countryOf(row) } };
+  if (String(before ?? '') === String(value ?? '')) return { ok: true, row: await poundsRow(env, row) };
   const extra = field === 'published_at' ? ', created_at = ?' : '';
   await env.DB.prepare(`UPDATE quoter_quotes SET ${field} = ?${extra} WHERE id = ?`).bind(...(extra ? [value, value] : [value]), row.id).run();
   await addLog(env, row.id, [{ field: CORE[field], before: before == null ? null : String(before), after: value == null ? null : String(value) }], { name: viewer.employee?.name || viewer.email, email: viewer.email });
   const now = await env.DB.prepare('SELECT * FROM quoter_quotes WHERE id = ?').bind(row.id).first();
-  return { ok: true, row: { ...now, country: countryOf(now) } };
+  return { ok: true, row: await poundsRow(env, now) };
 }
 
 // Removed quotes (tests, carry-overs from the spreadsheet) leave the lists and figures; they can be brought back.
@@ -611,13 +619,16 @@ export async function needingMonth(env, viewer) {
   const all = (viewer.groups || []).some((g) => g === 'sales' || g === 'developer');
   const mine = Object.entries(TEAMS).filter(([, name]) => (viewer.leads || []).some((t) => t === name || (name === 'Projecting' && t === 'Condor'))).map(([k]) => k);
   if (!all && !mine.length) return { quotes: [], teams: [] };
-  const { results } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status = 'pending' AND (expected_month IS NULL OR expected_month = '')").all();
+  const { results: raw } = await env.DB.prepare("SELECT * FROM quoter_quotes WHERE hidden = 0 AND status = 'pending' AND (expected_month IS NULL OR expected_month = '')").all();
+  const M = await import('./money.js');
+  const rate = await M.eurRate(env);
+  const results = raw.map((r) => M.quoteInPounds(r, rate));
   await annotate(env, results);
   await markNotInQuoter(env, results);
   const only = P.onlyCountry ? P.onlyCountry(viewer, 'quotes') : null;
   const quotes = results.filter((r) => !r.dup_of && !r.stale && !r.not_sent && !r.not_in_quoter && (all || mine.includes(r.team_now)) && (!only || countryOf(r) === only))
     .sort((a, b) => (b.one_time || 0) - (a.one_time || 0))
-    .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, currency: r.currency, region: countryOf(r), team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
+    .map((r) => ({ id: r.id, number: r.number, customer: r.customer, name: r.name, owner: r.owner_name, value: r.one_time, eurValue: r.eur ? r.eur_one_time : null, currency: r.eur ? 'EUR' : r.currency, region: countryOf(r), team: r.team_now, teamSet: Boolean(TEAMS[r.team]), created: String(r.published_at || r.created_at || '').slice(0, 10) }));
   return { quotes, teams: all ? Object.keys(TEAMS) : mine };
 }
 

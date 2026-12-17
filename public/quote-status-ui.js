@@ -26,6 +26,7 @@ const post = (path, body) => H.api(`/api/quote-status/${path}`, { method: 'POST'
 // ---------- formatting ----------
 const sym = () => (S.country === 'sa' ? 'R' : '£');
 const money = (v) => (v == null ? '—' : `${sym()}${Math.round(v).toLocaleString('en-GB')}`);
+const eur2 = (v) => (v == null ? '—' : `€${Number(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const money2 = (v) => (v == null ? '—' : `${sym()}${Number(v).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const pct = (v) => (v == null || !Number.isFinite(v) ? '—' : `${Math.round(v * 100)}%`);
 const dayText = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
@@ -155,7 +156,7 @@ function quotesHtml() {
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn secondary" data-qs-export${S.exporting ? ' disabled' : ''}>${S.exporting ? 'Preparing report…' : 'Export Report'}</button>
       ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
-    </div>${checkNote()}${staleNote()}${missingNote()}`;
+    </div>${checkNote()}${staleNote()}${missingNote()}${eurNote()}`;
   const missing = S.showMissing ? missingTableHtml() : '';
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>${missing}`;
   return `${filters}<div class="card qs-table-card">${tableHtml(rows)}
@@ -168,7 +169,7 @@ function tableHtml(rows) {
         <td><strong>${esc(number(r))}</strong><small class="muted">${esc(r.name || '')}</small></td>
         <td>${esc(r.customer || '—')}<small class="muted">${esc(r.owner_name || '')}</small></td>
         <td>${dayText(created(r))}</td><td>${statusChip(r.status, r.stage)}${r.won_date ? `<small class="muted">Won ${dayText(r.won_date)}</small>` : ''}</td>
-        <td class="num">${money2(r.one_time)}${r.monthly ? `<small class="muted">+ ${money2(r.monthly)} a month</small>` : ''}${r.oa_pct != null ? `<small class="muted">${num1(r.oa_pct)}% on order: ${money2(r.oa_value)}</small>` : ''}</td>
+        <td class="num">${r.eur ? `${eur2(r.eur_one_time)}<small class="muted">${r.one_time != null ? money2(r.one_time) : 'No euro rate set'}</small>` : money2(r.one_time)}${r.monthly || r.eur_monthly ? `<small class="muted">+ ${r.eur ? eur2(r.eur_monthly) : money2(r.monthly)} a month</small>` : ''}${r.oa_pct != null ? `<small class="muted">${num1(r.oa_pct)}% on order: ${money2(r.oa_value)}</small>` : ''}</td>
         <td class="num">${r.status === 'pending' ? `${pct(chance(r))}${r.confidence != null ? '<small class="muted">set by sales</small>' : ''}` : isWon(r) ? '<span class="muted">Won</span>' : '—'}</td><td>${monthText(r.expected_month)}</td></tr>
       ${open ? `<tr class="qs-detail"><td colspan="7">${detailHtml(r)}</td></tr>` : ''}`;
   }).join('');
@@ -203,6 +204,13 @@ function checkNote() {
 }
 
 // Quotes in the hub that the last full check didn't find in Quoter: from the spreadsheet or added by hand.
+// Quotes in euros count in pounds at the hub's euro rate; with no rate yet, they're left out of the totals.
+function eurNote() {
+  const eur = (S.data?.rows || []).filter((r) => r.eur && r.country === S.country && !r.hidden);
+  if (!eur.length) return '';
+  const missing = eur.filter((r) => r.no_rate);
+  return `<p class="qs-stale muted small">${eur.length} ${eur.length === 1 ? 'quote is' : 'quotes are'} in euros: ${missing.length ? `${missing.length === eur.length ? 'they\'re' : `${missing.length} of them are`} left out of the totals until the euro rate is set (WIP settings).` : 'shown in euros, and counted in pounds at the hub\'s euro rate.'}</p>`;
+}
 function missingNote() {
   const rows = missingRows();
   if (!rows.length) return '';
@@ -289,8 +297,8 @@ function coreHtml(r) {
       ${f('name', 'Quote name', `<input data-qs-edit="name" data-id="${r.id}" value="${v('name')}">`)}
       ${f('owner_name', 'Quoted by', `<input data-qs-edit="owner_name" data-id="${r.id}" value="${v('owner_name')}">`)}
       ${f('status', 'Status', `<select data-qs-edit="status" data-id="${r.id}">${['pending', 'accepted', 'ordered', 'fulfilled', 'lost', 'expired', 'declined', 'draft'].map((x) => `<option value="${x}"${r.status === x ? ' selected' : ''}>${x[0].toUpperCase()}${x.slice(1)}</option>`).join('')}</select>`)}
-      ${f('one_time', 'One-time total', `<input type="number" step="0.01" min="0" data-qs-edit="one_time" data-id="${r.id}" value="${r.one_time ?? ''}">`)}
-      ${f('monthly', 'Monthly total', `<input type="number" step="0.01" min="0" data-qs-edit="monthly" data-id="${r.id}" value="${r.monthly ?? ''}">`)}
+      ${f('one_time', r.eur ? 'One-time total (€)' : 'One-time total', `<input type="number" step="0.01" min="0" data-qs-edit="one_time" data-id="${r.id}" value="${(r.eur ? r.eur_one_time : r.one_time) ?? ''}">${r.eur ? `<small class="muted">${r.one_time != null ? `${money2(r.one_time)} at the euro rate` : 'Counted in pounds once the euro rate is set'}</small>` : ''}`)}
+      ${f('monthly', r.eur ? 'Monthly total (€)' : 'Monthly total', `<input type="number" step="0.01" min="0" data-qs-edit="monthly" data-id="${r.id}" value="${(r.eur ? r.eur_monthly : r.monthly) ?? ''}">`)}
       ${f('published_at', 'Created', `<input type="date" data-qs-edit="published_at" data-id="${r.id}" value="${esc(String(r.published_at || r.created_at || '').slice(0, 10))}">`)}
       ${f('won_date', 'Won date', `<input type="date" data-qs-edit="won_date" data-id="${r.id}" value="${esc(String(r.won_date || '').slice(0, 10))}">`)}
     </div>

@@ -193,9 +193,11 @@ export async function invoiceRecords(env, region, today, terms) {
   const contracts = await contractsIn(env, region);
   const { over, seed } = await overridesAndSeeds(env, [...orders.map((o) => o.issue_key), ...contracts.map((c) => c.issue_key)]);
   const rows = new Map();
+  const M = await import('./money.js');
+  const fx = await M.fxContext(env);
   for (const o of orders) {
     if (over.get(o.issue_key)?.excluded) continue;
-    const r = rowFor(o, over.get(o.issue_key), seed.get(o.issue_key), null, today.slice(0, 7));
+    const r = rowFor(o, over.get(o.issue_key), seed.get(o.issue_key), null, today.slice(0, 7), fx);
     rows.set(o.issue_id, { kind: 'order', key: o.issue_key, account: String(o.project_key || o.issue_key.split('-')[0]).toUpperCase(), org: o.org, value: r.value,
       division: /service/i.test(r.division || '') ? 'Service' : /condor/i.test(r.division || '') ? 'Condor' : 'Projects', open: o.status_cat !== 'done' && !o.gone, gone: Boolean(o.gone) });
   }
@@ -203,7 +205,8 @@ export async function invoiceRecords(env, region, today, terms) {
     if (over.get(c.issue_key)?.excluded) continue;
     const s = seed.get(c.issue_key), o = over.get(c.issue_key);
     rows.set(c.issue_id, { kind: 'contract', key: c.issue_key, account: String(c.project_key || c.issue_key.split('-')[0]).toUpperCase(), org: c.tile_customer || c.org,
-      value: o?.upfront ?? s?.upfront ?? c.total ?? null, division: /condor/i.test(c.summary || '') ? 'Condor' : 'Service', start: c.tile_start || c.start_date || s?.start_date || null,
+      value: M.currencyOf({ over: o, fx }) === 'EUR' ? M.toPounds(o?.upfront ?? s?.upfront ?? c.total ?? null, fx.rate) : o?.upfront ?? s?.upfront ?? c.total ?? null,
+      division: /condor/i.test(c.summary || '') ? 'Condor' : 'Service', start: c.tile_start || c.start_date || s?.start_date || null,
       active: isActiveContract(c) });
   }
   const { items, hist } = await itemsAndHistory(env, [...rows.keys()]);
