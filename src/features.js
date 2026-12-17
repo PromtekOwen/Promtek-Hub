@@ -10,7 +10,7 @@
 // "Edit features"; those changes are kept in the database and win over what's written here.
 
 export const FEATURE_TILES = {
-  general: 'General', xp: 'XP & rank', time: 'My time', condor: 'Condor Dev', quotes: 'Sales', jobs: 'Jobs', obsolescence: 'Obsolescence',
+  general: 'General', xp: 'XP & rank', time: 'My time', condor: 'Condor', quotes: 'Sales', jobs: 'Jobs', obsolescence: 'Obsolescence',
   pow: 'Point of work', customers: 'Customers', custfeedback: 'Customer Feedback', stock: 'Stock', assets: 'Assets', content: 'Content Library', trainingdocs: 'Training Docs', coshh: 'COSHH', nearmiss: 'Near misses',
   psc: 'PSC', contracts: 'Service contracts', capacity: 'Capacity', ims: 'IMS', training: 'Training & Policy', wip: 'WIP', invoicing: 'Invoicing',
   calls: '8x8 calls', it: 'IT support', requests: 'Requests', feedback: 'Feedback', vehicles: 'Vehicles', eotq: 'Employee of the Quarter',
@@ -234,6 +234,10 @@ export const FEATURES = [
   f('quotes', 'monthreasons', 'Changing a quote\'s expected order month asks for the reason, and each quote shows its changes and reasons', '2026-11-28'),
   f('quotes', 'cashflowsheet', 'UK quotes are kept up to date on the Quoted Orders tab of the cash flow spreadsheet', '2026-11-28'),
   f('quotes', 'sheetimport', 'Loading the old quote status spreadsheet (Excel or CSV) fills in expected months and brings in its notes', '2026-11-28'),
+  f('condor', 'everyone', 'Condor is open to everyone: the Condor team get their own view, and everyone else Condor customers\' versions and products', '2026-11-28'),
+  f('condor', 'customers', 'A Customers tab: which version each customer is on and has been on, how it\'s hosted, and the Condor products they have', '2026-11-28'),
+  f('condor', 'productsdoc', 'Download any customer\'s Condor Products document, with their column filled in', '2026-11-28'),
+  f('condor', 'versionsheet', 'Load the Condor versions spreadsheet, and download the customers as Excel', '2026-11-28'),
   f('quotes', 'notinquoter', 'Quotes not found in Quoter are kept apart from the list and figures, in their own list that can be shown and hidden', '2026-11-28'),
   f('quotes', 'settingslists', 'The checklists, item options and supplier websites in quote settings are lists with Edit and Delete on each entry', '2026-11-28'),
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),

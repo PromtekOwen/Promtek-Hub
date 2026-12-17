@@ -1223,6 +1223,18 @@ async function route(request, env, url, user) {
     }
   }
 
+  // Condor customers: open to everyone signed in; the Condor team keeps them.
+  if (pathname === '/api/condor-sites' || pathname.startsWith('/api/condor-sites/')) {
+    const CS = await import('./condor-sites.js');
+    const what = pathname.slice('/api/condor-sites'.length).replace(/^\//, '');
+    if (method === 'GET' && what === '') return json(await CS.list(env, user));
+    const body = method === 'POST' ? await request.json().catch(() => ({})) : null;
+    if (method === 'POST' && what === 'save') return json(await CS.save(env, user, body));
+    if (method === 'POST' && what === 'remove') return json(await CS.remove(env, user, body));
+    if (method === 'POST' && what === 'versions') return json(await CS.saveVersions(env, user, body));
+    if (method === 'POST' && what === 'import') return json(await CS.importSheet(env, user, body));
+    return json({ error: 'Not found' }, 404);
+  }
   if (pathname.startsWith('/api/trainingdocs/')) {
     const D = await import('./training-docs.js');
     const what = pathname.slice('/api/trainingdocs/'.length);

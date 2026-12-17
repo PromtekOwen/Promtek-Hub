@@ -845,7 +845,8 @@ const pages = {
   },
 
   '#/condor': {
-    band: () => '<h1>Condor Dev</h1><p>Logging, estimating and planning work on Condor.</p>',
+    band: () => (condorTeam() ? '<h1>Condor</h1><p>Logging, estimating and planning work on Condor, and the customers who have it.</p>'
+      : '<h1>Condor</h1><p>Condor customers: the version each is on and the Condor products they have.</p>'),
     render: () => condorHtml(),
   },
 
@@ -1592,6 +1593,7 @@ function tileAccess(m) {
   // Who can open each tile is set in Admin; the server works it out for each person.
   // Training & Policy is the IMS tile as everyone else sees it: whoever has the IMS tile doesn't get both.
   if (m.id === 'training' && imsIsMine()) return false;
+  if (m.everyone) return 'open';
   if (u.tiles && m.id in u.tiles) return u.isAdmin || u.tiles[m.id] ? 'open' : m.whenLocked === 'construction' ? 'locked' : false;
   const needs = m.needs || (m.adminOnly ? 'admin' : m.leadOnly ? 'oversight' : null);
   const hasNeed = !needs || u.isAdmin || [].concat(needs).some((n) => Boolean(u.can?.[n]));
@@ -9402,7 +9404,7 @@ const freshTriage = (versionId, mode = null) => ({ versionId, mode, skipped: [],
 let mesRatingFor = null;
 
 function condorTabs() {
-  const tabs = [['day', 'My day'], ['estimate', 'Estimate'], ...(me.user.can?.condorPlan ? [['triage', 'Triage']] : []), ['plan', 'Plan'], ['psc', 'PSC'], ['notes', 'Release notes'], ['ratings', 'Ratings']];
+  const tabs = [['day', 'My day'], ['estimate', 'Estimate'], ...(me.user.can?.condorPlan ? [['triage', 'Triage']] : []), ['plan', 'Plan'], ['psc', 'PSC'], ['notes', 'Release notes'], ['ratings', 'Ratings'], ['customers', 'Customers']];
   return `<div class="tabs condor-tabs">${tabs.map(([k, l]) => `<button class="tab${condorTab === k ? ' on' : ''}" data-condor-tab="${k}">${l}</button>`).join('')}</div>`;
 }
 
@@ -9688,7 +9690,14 @@ async function mesPscHtml() {
       || `<li class="muted">${mesPscDone ? 'None done yet.' : 'Nothing sent over from PSC.'}</li>`}</ul>`;
 }
 
+// The Condor team (whoever Admin's rule for the Condor tile lets in) get their own view, with the customers
+// as its last tab; everyone else gets the customers.
+const condorTeam = () => Boolean(me?.user?.isAdmin || me?.user?.tiles?.condor);
+
 async function condorHtml() {
+  if (!condorTeam()) return (await condorCustomersUi()).html();
+  if (location.hash.split('?')[1] === 'customers') { condorTab = 'customers'; history.replaceState(history.state, '', '#/condor'); }
+  if (condorTab === 'customers') return `${condorTabs()}${await (await condorCustomersUi()).html({ team: true })}`;
   if (!me.linked) return notLinkedCard();
   const asked = location.hash.split('?')[1];
   // A link from a Jira ticket opens its estimate, as #/condor?estimate=MES-123.
@@ -9717,6 +9726,8 @@ async function condorHtml() {
 
 async function condorClick(event) {
   const t = (sel) => event.target.closest(sel);
+  if (!condorTeam()) return false;
+  if (condorTab === 'customers' && !t('[data-condor-tab]')) return false;
   if (condorTab === 'plan' && !mesEst && await planClick(event) !== false) return true;
   if (condorTab === 'notes' && !mesEst && await rnClick(event) !== false) return true;
   if (t('[data-condor-tab]')) {
@@ -9821,6 +9832,7 @@ async function condorClick(event) {
 
 function condorInput(event) {
   const el = event.target;
+  if (!condorTeam() || condorTab === 'customers') return false;
   if (condorTab === 'notes' && rnInput(event)) return true;
   if (el.dataset.mesField && mesEst) { mesEst[el.dataset.mesField] = el.value; return true; }
   if (el.matches('[data-mes-version]')) {
@@ -19149,7 +19161,7 @@ const TILE_SETTINGS = {
   '#/it': { label: 'IT support settings', render: () => settingsItHtml() },
   '#/reports': { label: 'Reporting settings', render: () => settingsReportsHtml() },
   '#/quotes': { label: 'Quote settings', render: () => settingsQuotesHtml() },
-  '#/condor': { label: 'Condor Dev settings', render: () => bitbucketAdminHtml(settingsData.bitbucket), who: 'Developers and admins.', can: 'developer' },
+  '#/condor': { label: 'Condor settings', render: () => bitbucketAdminHtml(settingsData.bitbucket), who: 'Developers and admins.', can: 'developer' },
   '#/contracts': { label: 'Service contract settings', render: () => settingsContractsHtml() },
   '#/psc': { label: 'PSC settings', render: () => settingsPscHtml() },
   '#/org': { label: 'Company chart versions', render: () => settingsOrgHtml() },
@@ -21902,6 +21914,14 @@ async function contentUi() {
   contentMod ||= await import('./content-ui.js');
   contentMod.init({ api, esc, toast });
   return contentMod;
+}
+
+// Condor customers, in their own module: everyone's view of Condor, and the Condor team's Customers tab.
+let condorCustomersMod = null;
+async function condorCustomersUi() {
+  condorCustomersMod ||= await import('./condor-customers-ui.js');
+  condorCustomersMod.init({ api, esc, toast, saveFile, render, openCustomer: (key) => { custOpen = key; custTab = 'overview'; location.hash = '#/customers'; window.scrollTo(0, 0); } });
+  return condorCustomersMod;
 }
 
 let trainingDocsMod = null;

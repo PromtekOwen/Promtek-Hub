@@ -71,7 +71,9 @@ export const PERMISSIONS = {
 export const TILES = {
   xp: { name: 'XP & rank' },
   time: { name: 'My time' },
-  condor: { name: 'Condor Dev', groups: ['management', 'lead'], teams: ['Condor', 'Condor Dev'] },
+  // Everyone can open Condor and see Condor customers' versions and products; whoever this lets in gets the
+  // Condor team's view (their day, estimates, planning, release notes) and keeps the customers.
+  condor: { name: 'Condor (the Condor team\'s view)', groups: ['developer'], teams: ['Condor', 'Condor Dev'] },
   quotes: { name: 'Sales' },
   jobs: { name: 'Jobs' },
   obsolescence: { name: 'Obsolescence' },

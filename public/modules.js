@@ -6,6 +6,7 @@
 //   needs:        a permission from src/permissions.js, e.g. 'oversight', 'shop', 'admin'
 //   whenLocked:   'construction' shows it greyed out to people without it, rather than hiding it
 //   teams:        e.g. ['Condor'] shows the tile to those teams, team leads, management and admins
+//   everyone:     true opens the tile to everyone, whatever Admin's rule for it says; the tile decides what each person sees
 //   detail(me):   optional live line of text under the name (may return HTML)
 
 const icon = (paths) => `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
@@ -34,11 +35,12 @@ export const MODULES = [
   },
   {
     id: 'condor',
-    name: 'Condor Dev',
+    name: 'Condor',
     route: '#/condor',
-    teams: ['Condor', 'Condor Dev'],
+    // Open to everyone: the Condor team get their own view, everyone else Condor customers' versions and products.
+    everyone: true,
     icon: icon('<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
-    detail: () => 'Your development day, ready to log',
+    detail: (me) => (me.user.isAdmin || me.user.tiles?.condor ? 'Your development day, ready to log' : 'Which version and products each customer has'),
   },
   {
     id: 'quotes',

@@ -172,7 +172,7 @@ Access is set with **groups** (roles) and **teams**. A person can be in any numb
 - **Sales:** starts and edits quotes.
 - **Developer:** the hub's technical side of Admin, meaning sync status, Bitbucket and connection tests, and nothing else there.
 
-Teams are Projecting, Service, Condor, Sales and Marketing. They decide which tiles someone sees by default (for example Condor Dev for the Condor team) and whose alerts reach them. A Team lead also has the teams they lead ticked under **Leads**; they can only lead teams they're in. Modifiers can be seen and decided only by the person, their supervisor, a lead of one of their teams, Management and admins.
+Teams are Projecting, Service, Condor, Sales and Marketing. They decide which tiles someone sees by default (for example the Condor team's view of Condor) and whose alerts reach them. A Team lead also has the teams they lead ticked under **Leads**; they can only lead teams they're in. Modifiers can be seen and decided only by the person, their supervisor, a lead of one of their teams, Management and admins.
 
 Set all of this on each person under **Admin → Employees**. Changes to anyone's groups or teams are recorded in the audit log.  Your own email stays in `ADMIN_EMAILS` in `wrangler.jsonc` as a fallback, so you can't lock yourself out.
 
@@ -180,7 +180,7 @@ Set all of this on each person under **Admin → Employees**. Changes to anyone'
 
 **Admin → Who can use what** lists every tile, then the parts inside tiles that are only for some people. For each one, choose **Everyone** (tiles only) or any mix of roles, teams and **Leads of** a team; the count and names of who that comes to update as you tick, before saving. Each change is in the audit log, takes effect within about half a minute, and **Back to how it started** returns it to the default. A tile's own settings cog shows the same for that tile.
 
-- A tile someone can't open is hidden from their home screen, and the hub refuses its requests: Condor Dev, Jobs, Obsolescence, Point of work, PSC, Service contracts, Capacity, WIP, Invoicing, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, the XP shop and Reports. XP & rank, My time, Sales, 8x8 calls and the Company chart are only hidden, because other parts of the hub (logging time, the home screen) use them.
+- A tile someone can't open is hidden from their home screen, and the hub refuses its requests: Condor (the team's view: everyone else only gets the customers), Jobs, Obsolescence, Point of work, PSC, Service contracts, Capacity, WIP, Invoicing, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, the XP shop and Reports. XP & rank, My time, Sales, 8x8 calls and the Company chart are only hidden, because other parts of the hub (logging time, the home screen) use them.
 - Inside the tiles: Team oversight, Build quotes, Condor planning, Employee of the Quarter results, Change the WIP (including payment terms), Contract insights, Feedback moderation and Developer tools.
 - Admins always have everything, and the Admin tile and Admin permission can't be changed, so nobody can lock themselves out.
 - **Tile admins**, at the bottom, name people for one tile at a time, whatever their role. A tile admin can open that tile, has everything inside it (every permission that belongs to the tile), and sees both the UK and South Africa there. It's also under each tile's settings cog. Use it for someone who needs, say, both countries' service contracts without being a manager.
@@ -1420,11 +1420,13 @@ It's checked with each sync: within a couple of minutes of an expected month, te
 
 **Insights** shows month-by-month quoting and winning, average and median quote values, how long quotes take to win, recurring monthly value won, win rates by value, by kind of quote and for new against existing customers, the customers most won from, pending quotes by age with the largest that have sat for over 90 days, and how reliable the likelihood has been: every decided quote is scored as if it were still pending, without its own result, and the figures given are set against what happened.
 
-## Part 22: Condor Dev
+## Part 22: Condor
+
+The tile is called **Condor** and everyone can open it. The Condor team get the view described in this part, with **Customers** as the last tab (Part 29). Everyone else gets only the Condor customers. Who counts as the Condor team is Admin's rule for the Condor tile, under Who can use what: to begin with, the Condor and Condor Dev teams and developers (admins always). If that rule was changed in Admin before, the change is kept, so check it lists who you want.
 
 **PSC tab.** Service items the service team sent over with the Condor button in PSC: each one's Bug or Service Request in MES, the customer, the PSC it came from, who sent it and the Bug's status. Open lists the ones not yet done, with Estimate to estimate them.
 
-The Condor Dev tile is shown to the Condor team and to admins.
+The Condor team's view is shown to the Condor team, developers and admins.
 
 **Your day, from Bitbucket.** Every 15 minutes the hub reads Bitbucket with an API token. It checks only repositories with new work, and for everyone in Condor Dev records:
 - commits on every branch;
@@ -1741,6 +1743,40 @@ The folders are read again every 15 minutes, or straight away with **Refresh**. 
   - setting category pictures.
   Change it under Admin, Who can use what.
 - A kind of training's own folder can't be renamed or moved from the tile; change it in the settings.
+
+## Part 29: Condor customers
+
+Which version of Condor each customer is on, how it's hosted and the Condor products they have. Everyone outside the Condor team sees this when they open **Condor**; the Condor team have it as the **Customers** tab.
+
+**Turning it on**
+1. Run `schema-109.sql` in the D1 console.
+2. In **Customers**, open **Versions and the versions spreadsheet** at the bottom and choose the versions spreadsheet (the Customer_Condor_Versions Excel file). Each row becomes a customer, with its host and whether it's Cloud or On Premise. A coloured cell under a version means they've had it, and the right-most one is the version they're on now. Loading it again changes nothing; a version already set in the hub is kept.
+3. For each customer, click **Change** and set their tier (SENSE, Essentials, Production or Enterprise), the add-ons they have and their number of users, and link them to the customer in the hub if there is one.
+
+**What everyone sees**
+- How many customers are on each version (click one to show only those), and how many are in the cloud or on premises.
+- **Customers**: each customer's hosting, version and Condor products. Click one for the products table (as in the Condor Products document) and the versions they've been on.
+- **Version history**: the spreadsheet's layout, a column per version, filled where a customer has had it, with ● on the version they're on now. Cloud customers are blue.
+- **Download as Excel**: both, as an Excel file.
+- **Products document** on a customer's row, or **Download Condor Products document** when it's open, gives the Condor Products document with that customer's column filled in at the right of the Condor Ecosystem table.
+
+**The customer's column** follows their tier:
+- included in the tier: ✔️;
+- an add-on their tier can have: ✔️ if they have it, ➕ if not;
+- read-only in the tier: ➿; not in the tier: ❌;
+- hosting: ✔️ for how they're hosted, ❌ for the other;
+- users: their number, or the tier's (1 or 5);
+- no tier: ❌ throughout and N/A for users.
+
+When changing a customer, any row can be set by hand instead ("Set by hand"), and the column heading uses **Name in the document's table** (a short name, like AkzoNobel IP) if one is given. The file is named Condor_Products_ followed by the customer's name.
+
+**The document itself** is the hub's copy at `public/condor/condor-products.docx` (Version 1.3, October 2026), with its last column headed "Customer". To use a newer version, save it over that file, keeping the Condor Ecosystem table's rows. The hub fills in the last column of whichever table has "SENSE dashboards" in it, matching rows by how they start. If a row is renamed, the document can't be made and says so; tell whoever looks after the hub so the row names in `public/condor-products.js` can be changed to match.
+
+**The Condor team**
+- **Add a customer**, **Change** and **Remove this customer**.
+- Setting a new current version adds it to the versions they've been on. **A new version…** adds a version the hub doesn't know yet.
+- **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
+- Changes are recorded in the audit log, under Condor.
 
 ## Adding more apps later
 

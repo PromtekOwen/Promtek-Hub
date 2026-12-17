@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS condor_sites (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, short_name TEXT, project_key TEXT, host TEXT, hosting TEXT, version TEXT, history TEXT, tier TEXT, addons TEXT, users INTEGER, overrides TEXT, notes TEXT, removed INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT, updated_by TEXT);
+CREATE INDEX IF NOT EXISTS condor_sites_name ON condor_sites (name);
