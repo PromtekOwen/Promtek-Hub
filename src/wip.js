@@ -12,7 +12,7 @@
 // The hub can also take over the Jira rule that moved orders between Work in
 // progress, Awaiting Payment, Documentation Check and Done. It only starts once
 // switched on in the tile's settings.
-import { jira, searchPage, customerProjects } from './jira.js';
+import { jira, searchPage, customerProjects, CUSTOMER_CATEGORIES } from './jira.js';
 import { raiseAlert, getState, setState, londonDate } from './sync.js';
 import { fxContext, currencyOf, toPounds } from './money.js';
 import { canonStatus } from './contracts.js';
@@ -362,7 +362,7 @@ async function recompute(env, ids) {
     // has changed since it was last looked at, so moving one back by hand is left alone.
     // Orders last looked at under the old rule start from where they are, so nothing moves just for the change of rule.
     const changed = typeof o.move_sig === 'string' && o.move_sig.startsWith('v2|') && o.move_sig !== r.move_sig;
-    if (movesOn && changed && !o.customer_item && o.entity) {
+    if (movesOn && changed && !o.customer_item && o.region) {
       const queue = (key, id, target, from, reason, fields = null) => stmts.push(env.DB.prepare(
         `INSERT INTO wip_moves (issue_key, issue_id, target, from_status, reason, status, tries, next_at, last_error, queued_at, done_at, fields)
          VALUES (?, ?, ?, ?, ?, 'pending', 0, 0, NULL, ?, NULL, ?)
@@ -414,7 +414,8 @@ function moveReason(r) {
 
 // ---------- reading Jira ----------
 
-const ORDER_JQL = `issuetype = Epic AND cf[${F.entity.split('_')[1]}] is not EMPTY AND (statusCategory != Done OR updated >= -${KEEP_DONE_DAYS}d) ORDER BY key`;
+// An order is an Epic with an Invoicing Entity, or any Epic in a customer project (most older jobs have no entity).
+const ORDER_JQL = `issuetype = Epic AND (cf[${F.entity.split('_')[1]}] is not EMPTY OR category in (${CUSTOMER_CATEGORIES.map((c) => `"${c}"`).join(', ')})) AND (statusCategory != Done OR updated >= -${KEEP_DONE_DAYS}d) ORDER BY key`;
 const CONTRACT_JQL = `issuetype = "${CONTRACT_TYPE}" AND status not in ("Archived", "Contract Lost") ORDER BY key`;
 
 // Places each changed issue: an order or contract itself, an item under one, or an item under one of those.
@@ -826,7 +827,7 @@ async function lastMonthRows(env, region, month) {
 async function liveRows(env, region, month) {
   const keep = `${shiftMonth(month, -1)}-01`;
   const { results } = await env.DB.prepare(
-    `SELECT * FROM wip_orders WHERE region = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL
+    `SELECT * FROM wip_orders WHERE region = ? AND gone = 0 AND customer_item = 0
        AND (status_cat IS NOT 'done' OR done_at >= ?)`
   ).bind(region, keep).all();
   const orders = results.filter((o) => inMonth(o, month));

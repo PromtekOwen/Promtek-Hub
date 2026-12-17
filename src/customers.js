@@ -197,7 +197,7 @@ export async function list(env, viewer) {
   const quotes = await countsBy(env, 'SELECT project_key, COUNT(*) AS n, MAX(updated_at) AS last FROM jira_quotes WHERE done = 0 GROUP BY project_key');
   const pscs = await countsBy(env, `SELECT project_key, SUM(CASE WHEN done = 0 THEN 1 ELSE 0 END) AS n, MAX(updated_at) AS last FROM psc_items WHERE issuetype IN (${marks(PSC_TYPES.length)}) GROUP BY project_key`, PSC_TYPES);
   const jobs = await countsBy(env, `SELECT project_key, SUM(CASE WHEN status_cat IS NOT 'done' THEN 1 ELSE 0 END) AS n, MAX(updated) AS last FROM wip_orders
-    WHERE gone = 0 AND customer_item = 0 AND entity IS NOT NULL GROUP BY project_key`);
+    WHERE gone = 0 AND customer_item = 0 AND region IS NOT NULL GROUP BY project_key`);
   const { results: contracts } = await env.DB.prepare('SELECT project_key, issue_key, status, tier, end_date FROM contracts').all();
   const { results: lastItems } = await env.DB.prepare('SELECT project_key, MAX(updated) AS last FROM customer_items GROUP BY project_key').all();
   const lastItem = new Map(lastItems.map((r) => [r.project_key, r.last]));
@@ -250,7 +250,7 @@ export async function detail(env, viewer, raw) {
   const { results: pscs } = await env.DB.prepare(`SELECT issue_key, summary, issuetype, status, assignee_name, created_at, updated_at FROM psc_items WHERE project_key = ? AND done = 0
     AND issuetype IN (${marks(PSC_TYPES.length)}) ORDER BY updated_at DESC`).bind(k, ...PSC_TYPES).all();
   const { results: jobs } = await env.DB.prepare(`SELECT issue_key, summary, status, progress, updated, division_jira FROM wip_orders
-    WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL AND status_cat IS NOT 'done' ORDER BY updated DESC`).bind(k).all();
+    WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND region IS NOT NULL AND status_cat IS NOT 'done' ORDER BY updated DESC`).bind(k).all();
   const { results: contracts } = await env.DB.prepare('SELECT issue_key, summary, status, tier, start_date, renewal_date, end_date FROM contracts WHERE project_key = ? ORDER BY start_date DESC').bind(k).all();
   const { results: siteRows } = await env.DB.prepare('SELECT * FROM customer_sites WHERE project_key = ? ORDER BY hidden, id').bind(k).all();
   const { results: people } = await env.DB.prepare('SELECT * FROM customer_contacts WHERE project_key = ? ORDER BY name COLLATE NOCASE').bind(k).all();

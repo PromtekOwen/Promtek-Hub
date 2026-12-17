@@ -191,7 +191,7 @@ async function fromHub(env, k, show) {
   const raw = { orders: [], items: [], pscs: [], condor: [], quotes: [], contracts: [], live: false };
   if (show.jobs || show.invoicing) {
     raw.orders = (await env.DB.prepare(`SELECT issue_id, issue_key, summary, status, status_cat, created, done_at, updated FROM wip_orders
-      WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND entity IS NOT NULL AND (status_cat IS NOT 'done' OR done_at >= ?)
+      WHERE project_key = ? AND gone = 0 AND customer_item = 0 AND region IS NOT NULL AND (status_cat IS NOT 'done' OR done_at >= ?)
       ORDER BY CASE WHEN status_cat = 'done' THEN 1 ELSE 0 END, created DESC`).bind(k, daysAgo(120).slice(0, 10)).all()).results;
     for (const part of chunk(raw.orders.map((o) => String(o.issue_id)), 90)) {
       raw.items.push(...(await env.DB.prepare(`SELECT issue_id, issue_key, order_id, parent_id, level, issuetype, subtask, status, status_cat, summary, share, inv_date, created FROM wip_items WHERE order_id IN (${marks(part.length)})`).bind(...part).all()).results);

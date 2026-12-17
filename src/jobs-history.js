@@ -4,7 +4,7 @@
 // the shared drive (found by the hub, or set by hand).
 // Progress changes are kept day by day from when the hub started logging them; before that, the WIP's
 // month-end figures show which months an order's progress moved in.
-import { searchJql } from './jira.js';
+import { searchJql, customerProjects } from './jira.js';
 import { onlyCountry } from './permissions.js';
 import { teamOf } from './jobs.js';
 
@@ -30,22 +30,46 @@ const textOf = (v) => (v == null ? '' : typeof v === 'string' ? v : v.value || v
 // finished or changed since it started. Their children (and when each was done) are kept in the hub, read
 // again while the order is open, so an order's progress on any day comes from Jira, not only from what the
 // hub saw at the time.
+// A job's team: Promtek Team on the Epic, or its ProjectsTeam / ServiceTeam label.
+export function teamFrom(issue) {
+  const t = teamOf(issue);
+  if (t) return t;
+  const labels = (issue.fields?.labels || []).map((l) => String(l).toLowerCase());
+  return labels.includes('projectsteam') ? 'Projecting' : labels.includes('serviceteam') ? 'Service' : null;
+}
+
+const EPIC_LIST_MINUTES = 30;   // the Epics for a period are searched for again after this long
 async function ordersFromJira(env, from, to) {
-  const jql = `issuetype = Epic AND cf[${ENTITY.split('_')[1]}] is not EMPTY AND created <= "${jqlDay(to)} 23:59" AND (statusCategory != Done OR updated >= "${jqlDay(from)}") ORDER BY key`;
-  const epics = await searchJql(env, jql, ['summary', 'status', 'project', 'customfield_14562', ENTITY, 'statuscategorychangedate'], { limit: 2500 });
+  const cacheKey = `jobs_history_epics:${from}|${to}`;
+  const saved = await env.DB.prepare('SELECT value FROM sync_state WHERE key = ?').bind(cacheKey).first().catch(() => null);
+  if (saved) {
+    try { const v = JSON.parse(saved.value); if (Date.now() - v.at < EPIC_LIST_MINUTES * 60_000) return v.list; } catch { /* read again */ }
+  }
+  const list = await searchEpics(env, from, to);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sync_state WHERE key LIKE 'jobs_history_epics:%' AND key != ?").bind(cacheKey),
+    env.DB.prepare('INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)').bind(cacheKey, JSON.stringify({ at: Date.now(), list })),
+  ]).catch((err) => console.warn('Epic list not kept:', err.message));
+  return list;
+}
+async function searchEpics(env, from, to) {
+  const jql = `issuetype = Epic AND created <= "${jqlDay(to)} 23:59" AND (statusCategory != Done OR statusCategoryChangedDate >= "${jqlDay(from)}" OR updated >= "${jqlDay(from)}") ORDER BY key`;
+  const epics = await searchJql(env, jql, ['summary', 'status', 'project', 'labels', 'customfield_14562', ENTITY, 'statuscategorychangedate'], { limit: 4000 });
+  const projects = new Map((await customerProjects(env).catch(() => [])).map((p) => [p.key.toUpperCase(), p.region]));
   return epics.map((i) => ({
-    id: String(i.id), key: i.key, summary: i.fields?.summary || '', customer: i.fields?.project?.name || '', team: teamOf(i),
+    id: String(i.id), key: i.key, summary: i.fields?.summary || '', customer: i.fields?.project?.name || '', team: teamFrom(i),
     status: i.fields?.status?.name || null, statusCat: i.fields?.status?.statusCategory?.key || null,
     doneAt: i.fields?.status?.statusCategory?.key === 'done' ? i.fields?.statuscategorychangedate || null : null,
-    region: ENTITIES[textOf(i.fields?.[ENTITY]).trim().toLowerCase()] || 'uk',
+    region: ENTITIES[textOf(i.fields?.[ENTITY]).trim().toLowerCase()] || projects.get(String(i.key.split('-')[0]).toUpperCase()) || 'uk',
   }));
 }
 
 async function readChildren(env, orders, budget = CHILD_PAGES) {
   const known = new Map();
+  if (!(await env.DB.prepare('SELECT 1 FROM job_children LIMIT 1').all().then(() => true, () => false))) return { ready: false, pending: 0, setup: true };
   for (const part of chunk(orders.map((o) => o.key), IN)) {
     const { results } = await env.DB.prepare(`SELECT epic_key, children_read_at FROM job_meta WHERE epic_key IN (${marks(part.length)})`).bind(...part).all().catch(() => ({ results: null }));
-    if (!results) return { ready: false, pending: 0 };
+    if (!results) return { ready: false, pending: 0, setup: true };
     for (const r of results) known.set(r.epic_key, r.children_read_at);
   }
   const due = orders.filter((o) => {
@@ -89,7 +113,7 @@ async function progressFromChildren(env, keys, from, to) {
     const doneBy = (end) => kids.filter((c) => c.done_at && d(c.done_at) <= end).length;
     const before = new Date(Date.parse(`${from}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const start = floorPct(doneBy(before), had(before).length) ?? 0;
-    const end = floorPct(doneBy(to), had(to).length);
+    const end = floorPct(doneBy(to), had(to).length) ?? 0;
     const doneIn = kids.filter((c) => c.done_at && d(c.done_at) >= from && d(c.done_at) <= to).length;
     at.set(key, { start, end, doneIn, ids: kids.map((c) => String(c.issue_id)) });
   }
@@ -101,11 +125,11 @@ export async function history(env, viewer, input = {}) {
   if (!from || !to) throw refuse('Choose the start and end of the period.');
   if (from > to) throw refuse('The period starts after it ends.');
   // The orders in Jira that could have moved, and their children (kept in the hub, read again as needed).
-  let orders = [], kept = false, pending = 0, jiraError = null;
+  let orders = [], kept = false, pending = 0, jiraError = null, setup = false;
   try {
     orders = await ordersFromJira(env, from, to);
     const r = await readChildren(env, orders, Math.max(4, CHILD_PAGES - Math.ceil(orders.length / 100)));
-    kept = r.ready; pending = r.pending;
+    kept = r.ready; pending = r.pending; setup = Boolean(r.setup);
   } catch (err) { jiraError = err.message; console.warn('Orders not read from Jira for the history:', err.message); }
   // Time logged in the period, by the order each item is under.
   const { results: logged } = await env.DB.prepare(
@@ -224,9 +248,9 @@ export async function history(env, viewer, input = {}) {
   const writes = [];
   try {
     for (const part of chunk(stale, 50).slice(0, pending ? 3 : 10)) {
-      const issues = await searchJql(env, `key in (${part.join(',')})`, ['summary', 'status', 'project', 'customfield_14562'], { limit: 50 });
+      const issues = await searchJql(env, `key in (${part.join(',')})`, ['summary', 'status', 'project', 'labels', 'customfield_14562'], { limit: 50 });
       for (const i of issues) {
-        const m = { epic_key: i.key, team: teamOf(i), summary: i.fields?.summary || null, customer: i.fields?.project?.name || null, status: i.fields?.status?.name || null,
+        const m = { epic_key: i.key, team: teamFrom(i), summary: i.fields?.summary || null, customer: i.fields?.project?.name || null, status: i.fields?.status?.name || null,
           status_cat: i.fields?.status?.statusCategory?.key || null, read_at: now, drive_checked_at: meta.get(i.key)?.drive_checked_at || null };
         meta.set(i.key, m);
         writes.push(env.DB.prepare(`INSERT INTO job_meta (epic_key, team, summary, customer, status, status_cat, read_at, drive_checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -274,7 +298,7 @@ export async function history(env, viewer, input = {}) {
       drive: link, driveSet: Boolean(m.drive_link), driveBy: m.drive_by || null,
     };
   }).filter((x) => !only || x.region === only);
-  return { from, to, jobs, pending, jiraError, searchDrive: 'https://drive.google.com/drive/search?q=', canSetDrive: canSetDrive(viewer) };
+  return { from, to, jobs, pending, jiraError, setup, searchDrive: 'https://drive.google.com/drive/search?q=', canSetDrive: canSetDrive(viewer) };
 }
 
 // ---------- a job's Google Drive link, set by hand ----------
