@@ -191,12 +191,14 @@ export async function html({ team = false } = {}) {
 }
 
 // ---------- doing things ----------
-// Redrawn in place: the page stays where it was scrolled to, and a box being used keeps focus.
+// Redrawn in place: the page and the customer list stay where they were scrolled to, and a box being used keeps focus.
 async function redraw() {
   const y = window.scrollY;
+  const boxes = [...view.querySelectorAll('[data-cc-root] .table-wrap')].map((w) => [w.scrollTop, w.scrollLeft]);
   const el = document.activeElement;
   const key = el && view.contains(el) ? ['data-cc-had', 'data-cc-cloud', 'data-cc-addon', 'data-cc-override', 'data-cc-field', 'data-cc-filter'].map((a) => (el.hasAttribute(a) ? `[${a}="${CSS.escape(el.getAttribute(a))}"]` : '')).find(Boolean) : null;
   await H.render();
+  view.querySelectorAll('[data-cc-root] .table-wrap').forEach((w, i) => { if (boxes[i]) [w.scrollTop, w.scrollLeft] = boxes[i]; });
   window.scrollTo(0, y);
   if (key) view.querySelector(key)?.focus({ preventScroll: true });
 }
