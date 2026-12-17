@@ -117,7 +117,7 @@ export async function html() {
     <div class="card qs-table-card"><div class="table-wrap"><table class="qs-table jh-table">
       <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>Last worked</th><th>Status now</th><th>Google Drive</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="9" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div>
-      <p class="help">Jobs whose progress changed in the period, had time logged on them (or anything under them), or had a category finished. Progress is the job's progress percentage at the start of the period and the end, from its child issues in Jira and when each was done. Click a job to open it in Jira. Google Drive opens the job's folder in the shared drive; where the hub hasn't found it yet, Find in Drive searches for it${S.data.canSetDrive ? ', and Add link or Change sets it (a folder link is where the job\'s attachments are filed from then on)' : ''}.</p></div>`}
+      <p class="help">Jobs whose progress changed in the period, had time logged on them (or anything under them), or had a category finished. Progress is the job's progress percentage at the start of the period and the end, from its child issues in Jira and when each was done. Click a job to open it in Jira. Google Drive opens the job's folder: the Documentation Drive link in its Epic's Description; where there isn't one, Find in Drive searches for it${S.data.canSetDrive ? ', and Add link or Change sets it (a folder link is where the job\'s attachments are filed from then on)' : ''}.</p></div>`}
   </div>`;
 }
 
@@ -156,7 +156,7 @@ async function onClick(e) {
     try {
       const r = await H.api('/api/jobs/history/drive', { method: 'POST', body: JSON.stringify({ key, link }) });
       const j = S.data.jobs.find((x) => x.key === key);
-      if (j) { j.drive = r.drive; j.driveSet = Boolean(r.drive); j.driveBy = r.drive ? 'you' : null; }
+      if (j) { j.drive = r.drive; j.driveSet = Boolean(r.set); j.driveBy = r.set ? 'you' : null; }
       S.editing = null; S.saving = false; H.toast('Saved');
       return redraw();
     } catch (err) { S.saving = false; t('[data-jh-link-save]')?.removeAttribute('disabled'); H.toast(err.message); }

@@ -1,7 +1,7 @@
 // The Jobs tile's History: every job (order) that made progress in a period: its progress percentage
 // changed, time was logged on it or anything under it, or one of its categories was finished. Each with
 // its customer, team, its progress then and now, the hours and who did them, and the job's folder in
-// the shared drive (found by the hub, or set by hand).
+// the shared drive: set by hand, or the Documentation Drive link in the Epic's Description, or found by the hub.
 // Progress changes are kept day by day from when the hub started logging them; before that, the WIP's
 // month-end figures show which months an order's progress moved in.
 import { searchJql, customerProjects } from './jira.js';
@@ -30,6 +30,28 @@ const textOf = (v) => (v == null ? '' : typeof v === 'string' ? v : v.value || v
 // finished or changed since it started. Their children (and when each was done) are kept in the hub, read
 // again while the order is open, so an order's progress on any day comes from Jira, not only from what the
 // hub saw at the time.
+// Every Epic is created with its folder in its Description: "Documentation Drive: https://drive.google.com/…".
+// That link first; failing it, the first Drive folder link in the Description.
+export function driveFromDescription(desc) {
+  if (!desc) return null;
+  const parts = [];
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    if (typeof n.text === 'string') parts.push(n.text);
+    for (const m of n.marks || []) if (m?.type === 'link' && m.attrs?.href) parts.push(` ${m.attrs.href} `);
+    if (n.attrs?.url) parts.push(` ${n.attrs.url} `);
+    if (n.type === 'hardBreak' || n.type === 'paragraph') parts.push('\n');
+    walk(n.content);
+  };
+  const text = typeof desc === 'string' ? desc : (walk(desc), parts.join(''));
+  const url = /Documentation\s+Drive\s*:?\s*(https:\/\/drive\.google\.com\/[^\s"'<>|\]\)]+)/i.exec(text)?.[1]
+    || /(https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/[^\s"'<>|\]\)]+)/i.exec(text)?.[1];
+  if (!url) return null;
+  const folder = /\/folders\/([A-Za-z0-9_-]{10,})/.exec(url)?.[1];
+  return folder ? `https://drive.google.com/drive/folders/${folder}` : url;
+}
+
 // A job's team: Promtek Team on the Epic, or its ProjectsTeam / ServiceTeam label.
 export function teamFrom(issue) {
   const t = teamOf(issue);
@@ -54,10 +76,10 @@ async function ordersFromJira(env, from, to) {
 }
 async function searchEpics(env, from, to) {
   const jql = `issuetype = Epic AND created <= "${jqlDay(to)} 23:59" AND (statusCategory != Done OR statusCategoryChangedDate >= "${jqlDay(from)}" OR updated >= "${jqlDay(from)}") ORDER BY key`;
-  const epics = await searchJql(env, jql, ['summary', 'status', 'project', 'labels', 'customfield_14562', ENTITY, 'statuscategorychangedate'], { limit: 4000 });
+  const epics = await searchJql(env, jql, ['summary', 'status', 'project', 'labels', 'description', 'customfield_14562', ENTITY, 'statuscategorychangedate'], { limit: 4000 });
   const projects = new Map((await customerProjects(env).catch(() => [])).map((p) => [p.key.toUpperCase(), p.region]));
   return epics.map((i) => ({
-    id: String(i.id), key: i.key, summary: i.fields?.summary || '', customer: i.fields?.project?.name || '', team: teamFrom(i),
+    id: String(i.id), key: i.key, summary: i.fields?.summary || '', customer: i.fields?.project?.name || '', team: teamFrom(i), descDrive: driveFromDescription(i.fields?.description),
     status: i.fields?.status?.name || null, statusCat: i.fields?.status?.statusCategory?.key || null,
     doneAt: i.fields?.status?.statusCategory?.key === 'done' ? i.fields?.statuscategorychangedate || null : null,
     region: ENTITIES[textOf(i.fields?.[ENTITY]).trim().toLowerCase()] || projects.get(String(i.key.split('-')[0]).toUpperCase()) || 'uk',
@@ -241,17 +263,18 @@ export async function history(env, viewer, input = {}) {
   const now0 = new Date().toISOString();
   for (const k of keys) {
     const o = fromJira.get(k);
-    if (o) meta.set(k, { ...(meta.get(k) || {}), epic_key: k, team: o.team, summary: o.summary, customer: o.customer, status: o.status, status_cat: o.statusCat, read_at: now0 });
+    if (o) meta.set(k, { ...(meta.get(k) || {}), epic_key: k, team: o.team, summary: o.summary, customer: o.customer, status: o.status, status_cat: o.statusCat, read_at: now0, desc_drive: o.descDrive || null, descRead: true });
   }
   const stale = keys.filter((k) => !fromJira.has(k)).filter((k) => !meta.get(k)?.read_at || Date.now() - Date.parse(meta.get(k).read_at) > META_DAYS * 86_400_000);
   const now = new Date().toISOString();
   const writes = [];
   try {
     for (const part of chunk(stale, 50).slice(0, pending ? 3 : 10)) {
-      const issues = await searchJql(env, `key in (${part.join(',')})`, ['summary', 'status', 'project', 'labels', 'customfield_14562'], { limit: 50 });
+      const issues = await searchJql(env, `key in (${part.join(',')})`, ['summary', 'status', 'project', 'labels', 'description', 'customfield_14562'], { limit: 50 });
       for (const i of issues) {
         const m = { epic_key: i.key, team: teamFrom(i), summary: i.fields?.summary || null, customer: i.fields?.project?.name || null, status: i.fields?.status?.name || null,
-          status_cat: i.fields?.status?.statusCategory?.key || null, read_at: now, drive_checked_at: meta.get(i.key)?.drive_checked_at || null };
+          status_cat: i.fields?.status?.statusCategory?.key || null, read_at: now, drive_checked_at: meta.get(i.key)?.drive_checked_at || null,
+          drive_link: meta.get(i.key)?.drive_link || null, drive_by: meta.get(i.key)?.drive_by || null, desc_drive: driveFromDescription(i.fields?.description), descRead: true };
         meta.set(i.key, m);
         writes.push(env.DB.prepare(`INSERT INTO job_meta (epic_key, team, summary, customer, status, status_cat, read_at, drive_checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(epic_key) DO UPDATE SET team = excluded.team, summary = excluded.summary, customer = excluded.customer, status = excluded.status, status_cat = excluded.status_cat, read_at = excluded.read_at`)
@@ -259,7 +282,11 @@ export async function history(env, viewer, input = {}) {
       }
     }
   } catch (err) { console.warn('Job details not read from Jira for the history:', err.message); }
-  // Folders: those already found, then a few more looked for each time.
+  // Each job's Drive link from its Description, kept (in its own writes, so a hub without the column still works).
+  const descWrites = keys.map((k) => meta.get(k)).filter((m) => m?.descRead).map((m) => env.DB.prepare(
+    'INSERT INTO job_meta (epic_key, desc_drive) VALUES (?, ?) ON CONFLICT(epic_key) DO UPDATE SET desc_drive = excluded.desc_drive WHERE job_meta.desc_drive IS NOT excluded.desc_drive').bind(m.epic_key, m.desc_drive || null));
+  for (let i = 0; i < descWrites.length; i += 90) await env.DB.batch(descWrites.slice(i, i + 90)).catch((err) => console.warn('Drive links from Descriptions not kept:', err.message));
+  // Folders: those already found, then a few more looked for each time, for jobs with no link in their Description.
   const folders = new Map();
   for (const part of chunk(keys, IN)) {
     const { results } = await env.DB.prepare(`SELECT path, folder_id FROM drive_folders WHERE path IN (${marks(part.length)})`).bind(...part).all().catch(() => ({ results: [] }));
@@ -267,7 +294,7 @@ export async function history(env, viewer, input = {}) {
   }
   if (env.GOOGLE_SERVICE_ACCOUNT && !pending) {
     const D = await import('./drive-filing.js');
-    const look = keys.filter((k) => !folders.has(k) && (!meta.get(k)?.drive_checked_at || Date.now() - Date.parse(meta.get(k).drive_checked_at) > DRIVE_DAYS * 86_400_000)).slice(0, DRIVE_PER_LOAD);
+    const look = keys.filter((k) => !folders.has(k) && !meta.get(k)?.desc_drive && !meta.get(k)?.drive_link && (!meta.get(k)?.drive_checked_at || Date.now() - Date.parse(meta.get(k).drive_checked_at) > DRIVE_DAYS * 86_400_000)).slice(0, DRIVE_PER_LOAD);
     for (const k of look) {
       try {
         const id = await D.jobFolder(env, k);
@@ -288,7 +315,7 @@ export async function history(env, viewer, input = {}) {
   jobs = jobs.map((x) => {
     const m = meta.get(x.key) || {};
     const folder = folders.get(x.key) || null;
-    const link = m.drive_link || (folder ? `https://drive.google.com/drive/folders/${folder}` : null);
+    const link = m.drive_link || m.desc_drive || (folder ? `https://drive.google.com/drive/folders/${folder}` : null);
     return {
       key: x.key, summary: m.summary || x.summary || '', customer: m.customer || x.customer || '', team: m.team || x.teamGuess || null, region: x.region || 'uk',
       status: m.status || x.status || null, statusCat: m.status_cat || x.statusCat || null,
@@ -313,7 +340,8 @@ export async function setDrive(env, viewer, input) {
   const who = viewer?.employee?.name || viewer?.email || null;
   if (!raw) {
     await env.DB.prepare('UPDATE job_meta SET drive_link = NULL, drive_by = NULL WHERE epic_key = ?').bind(key).run().catch(() => {});
-    return { key, drive: null };
+    const row = await env.DB.prepare('SELECT desc_drive FROM job_meta WHERE epic_key = ?').bind(key).first().catch(() => null);
+    return { key, drive: row?.desc_drive || null, set: false };
   }
   let url;
   try { url = new URL(raw); } catch { throw refuse('Paste the whole link, starting https://'); }
@@ -325,5 +353,5 @@ export async function setDrive(env, viewer, input) {
     .catch((err) => { throw /no such column/i.test(String(err?.message)) ? refuse('Drive links need schema-113.sql run in the D1 console first.') : err; });
   // A folder: attachments are filed there too.
   if (folder) await env.DB.prepare('INSERT OR REPLACE INTO drive_folders (path, folder_id, found_at) VALUES (?, ?, ?)').bind(key, folder, new Date().toISOString()).run();
-  return { key, drive: link };
+  return { key, drive: link, set: true };
 }

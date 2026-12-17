@@ -1173,7 +1173,7 @@ async function route(request, env, url, user) {
     if (method === 'POST' && pathname === '/api/jobs/history/drive') {
       const JH = await import('./jobs-history.js');
       const r = await JH.setDrive(env, user, body);
-      await Audit.record(env, user, { area: 'Jobs', action: r.drive ? 'Set a job\'s Google Drive link' : 'Took off a job\'s Google Drive link', subjectType: 'job', subjectId: r.key, label: r.key, note: r.drive }).catch(() => {});
+      await Audit.record(env, user, { area: 'Jobs', action: r.set ? 'Set a job\'s Google Drive link' : 'Took off a job\'s Google Drive link', subjectType: 'job', subjectId: r.key, label: r.key, note: r.drive }).catch(() => {});
       return json(r);
     }
     if (method === 'GET' && pathname === '/api/jobs/history') return json(await (await import('./jobs-history.js')).history(env, user, { from: url.searchParams.get('from'), to: url.searchParams.get('to') }));
