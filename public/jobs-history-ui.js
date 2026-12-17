@@ -26,6 +26,7 @@ function preset(id) {
 const PRESETS = [['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month'], ['3months', 'Last 3 months'], ['fy', 'This financial year'], ['year', 'This year']];
 const [f0, t0] = preset('month');
 const S = { from: f0, to: t0, preset: 'month', team: '', country: '', customer: '', search: '', sort: 'progress', data: null, loading: false, error: null, editing: null, saving: false };
+const localDay = (iso) => (iso ? new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Europe/London' }) : null);
 const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 const moved = (j) => (j.progressTo == null ? 0 : (j.progressTo || 0) - (j.progressFrom || 0));
 
@@ -68,7 +69,7 @@ function shown() {
   const list = (S.data?.jobs || []).filter((j) => (!S.team || (j.team || 'No team') === S.team) && (!S.country || j.region === S.country)
     && (!S.customer || j.customer === S.customer)
     && (!q || [j.key, j.summary, j.customer, ...j.people].some((x) => String(x || '').toLowerCase().includes(q))));
-  const by = { progress: (a, b) => moved(b) - moved(a) || b.hours - a.hours, hours: (a, b) => b.hours - a.hours, last: (a, b) => String(b.last || '').localeCompare(String(a.last || '')), customer: (a, b) => String(a.customer).localeCompare(String(b.customer)), key: (a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }) }[S.sort];
+  const by = { progress: (a, b) => moved(b) - moved(a) || b.hours - a.hours, hours: (a, b) => b.hours - a.hours, last: (a, b) => String(b.statusAt || '').localeCompare(String(a.statusAt || '')), customer: (a, b) => String(a.customer).localeCompare(String(b.customer)), key: (a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }) }[S.sort];
   return list.sort(by);
 }
 
@@ -91,7 +92,7 @@ export async function html() {
       <td class="num">${j.hours ? `${j.hours.toLocaleString('en-GB')} h` : '—'}</td>
       <td>${j.people.length ? `${esc(j.people.slice(0, 3).join(', '))}${j.people.length > 3 ? ` <span class="muted">+${j.people.length - 3}</span>` : ''}` : '—'}</td>
       <td class="num">${j.progressTo != null ? `${pct(j.progressFrom)} → <b>${pct(j.progressTo)}</b>` : '<span class="muted">—</span>'}</td>
-      <td>${j.last ? dayText(j.last) : '—'}${j.done ? `<small class="muted">${j.done} finished</small>` : ''}</td>
+      <td>${j.statusAt ? dayText(localDay(j.statusAt)) : '—'}${j.done ? `<small class="muted">${j.done} finished</small>` : ''}</td>
       <td>${j.status ? `<span class="cat-status">${esc(j.status)}</span>` : '—'}</td>
       <td class="jh-drive-cell">${S.editing === j.key ? `<span class="jh-drive-edit"><input type="url" data-jh-link value="${esc(j.drive || '')}" placeholder="https://drive.google.com/drive/folders/…" aria-label="Google Drive link for ${esc(j.key)}">
           <button class="btn small" data-jh-link-save="${esc(j.key)}"${S.saving ? ' disabled' : ''}>Save</button><button class="linklike" data-jh-link-cancel>Cancel</button>${j.driveSet ? `<button class="linklike bad" data-jh-link-clear="${esc(j.key)}">Take it off</button>` : ''}</span>`
@@ -108,16 +109,15 @@ export async function html() {
       ${regions.length > 1 ? sel('country', 'Country', 'UK and South Africa', [['uk', 'UK'], ['sa', 'South Africa']].filter(([k]) => regions.includes(k))) : ''}
       ${sel('team', 'Team', 'Every team', teams.map((x) => [x, x]))}
       ${sel('customer', 'Customer', 'All customers', customers.map((c) => [c, c]))}
-      <label class="con-tier">Sort <select data-jh-sort>${[['progress', 'Most progress'], ['hours', 'Most hours'], ['last', 'Most recent'], ['customer', 'Customer'], ['key', 'Job']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="con-tier">Sort <select data-jh-sort>${[['progress', 'Most progress'], ['hours', 'Most hours'], ['last', 'Latest status change'], ['customer', 'Customer'], ['key', 'Job']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <input type="search" data-jh-search placeholder="Search jobs, customers or people" value="${esc(S.search)}" aria-label="Search">
       <button class="btn secondary" data-jh-excel${list.length ? '' : ' disabled'}>Download as Excel</button>
     </div>
     ${S.error ? `<div class="card"><p class="bad" style="margin:0">${esc(S.error)}</p></div>` : `
     <p class="muted jh-sum">${list.length.toLocaleString('en-GB')} job${list.length === 1 ? '' : 's'} made progress from ${dayText(S.from)} to ${dayText(S.to)}: ${Math.round(hours).toLocaleString('en-GB')} hours logged.${S.data.pending > 0 ? ` <span class="jh-reading">Reading ${S.data.pending.toLocaleString('en-GB')} more order${S.data.pending === 1 ? '' : 's'} from Jira…</span>` : ''}${S.data.setup ? ' <span class="bad">Progress from Jira needs schema-114.sql run in the D1 console; until then only jobs the WIP holds now are shown.</span>' : ''}${S.data.jiraError ? ' <span class="bad">Jira couldn\'t be read just now, so jobs from earlier in the year may be missing.</span>' : ''}</p>
     <div class="card qs-table-card"><div class="table-wrap"><table class="qs-table jh-table">
-      <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>Last worked</th><th>Status now</th><th>Google Drive</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="9" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div>
-      <p class="help">Jobs whose progress changed in the period, had time logged on them (or anything under them), or had a category finished. Progress is the job's progress percentage at the start of the period and the end, from its child issues in Jira and when each was done. Click a job to open it in Jira. Google Drive opens the job's folder: the Documentation Drive link in its Epic's Description; where there isn't one, Find in Drive searches for it${S.data.canSetDrive ? ', and Add link or Change sets it (a folder link is where the job\'s attachments are filed from then on)' : ''}.</p></div>`}
+      <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>Last status change</th><th>Status now</th><th>Google Drive</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="9" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div></div>`}
   </div>`;
 }
 
@@ -131,13 +131,13 @@ async function excel() {
   const { writeBook } = await import('./xlsx-write.js');
   const head = { bold: true, fill: '1D3557', color: 'FFFFFF' };
   const base = H.jiraBase();
-  const rows = [['Job', 'Title', 'Customer', 'Team', 'Hours', 'Who', 'Progress at the start', 'Progress at the end', 'First worked', 'Last worked', 'Finished in the period', 'Status now', 'Google Drive'].map((v) => ({ v, s: head })),
+  const rows = [['Job', 'Title', 'Customer', 'Team', 'Hours', 'Who', 'Progress at the start', 'Progress at the end', 'First time logged', 'Last time logged', 'Last status change', 'Finished in the period', 'Status now', 'Google Drive'].map((v) => ({ v, s: head })),
     ...shown().map((j) => [{ v: j.key, link: `${base}/browse/${j.key}` }, j.summary, j.customer, j.team || '', j.hours, j.people.join(', '),
       j.progressTo != null ? { v: j.progressFrom ?? 0, s: { fmt: 'pct0' } } : '', j.progressTo != null ? { v: j.progressTo, s: { fmt: 'pct0' } } : '',
-      j.first ? { v: j.first, s: { fmt: 'date' } } : '', j.last ? { v: j.last, s: { fmt: 'date' } } : '',
+      j.first ? { v: j.first, s: { fmt: 'date' } } : '', j.last ? { v: j.last, s: { fmt: 'date' } } : '', j.statusAt ? { v: localDay(j.statusAt), s: { fmt: 'date' } } : '',
       j.done || '', j.status || '', j.drive ? { v: 'Open folder', link: j.drive } : '']),
   ];
-  const blob = writeBook([{ name: 'Job history', rows, widths: [14, 46, 28, 12, 8, 36, 11, 11, 12, 12, 10, 16, 14], freeze: { rows: 1, cols: 1 }, filter: `A1:M${rows.length}` }]);
+  const blob = writeBook([{ name: 'Job history', rows, widths: [14, 46, 28, 12, 8, 36, 11, 11, 12, 12, 14, 10, 16, 14], freeze: { rows: 1, cols: 1 }, filter: `A1:N${rows.length}` }]);
   await H.saveFile(blob, `Job_history_${S.from}_to_${S.to}.xlsx`);
 }
 

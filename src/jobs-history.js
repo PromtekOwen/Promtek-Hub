@@ -4,7 +4,7 @@
 // the shared drive: set by hand, or the Documentation Drive link in the Epic's Description, or found by the hub.
 // Progress changes are kept day by day from when the hub started logging them; before that, the WIP's
 // month-end figures show which months an order's progress moved in.
-import { searchJql, customerProjects } from './jira.js';
+import { jira, searchJql, customerProjects } from './jira.js';
 import { onlyCountry } from './permissions.js';
 import { teamOf } from './jobs.js';
 
@@ -60,6 +60,45 @@ export function teamFrom(issue) {
   return labels.includes('projectsteam') ? 'Projecting' : labels.includes('serviceteam') ? 'Service' : null;
 }
 
+const STATUS_HOURS = 6;         // a job's last status change is read from Jira again after this long
+
+// When each job's status last changed, from Jira's history of the Epic (many at a time), kept for a few hours.
+async function lastStatusChanges(env, jobs, meta, allowRead) {
+  const out = new Map();
+  for (const x of jobs) { const m = meta.get(x.key); if (m?.status_at) out.set(x.key, m.status_at); }
+  if (!allowRead) return out;
+  const due = jobs.filter((x) => x.id && (!meta.get(x.key)?.status_read_at || Date.now() - Date.parse(meta.get(x.key).status_read_at) > STATUS_HOURS * 3_600_000));
+  if (!due.length) return out;
+  const keyOf = new Map(due.map((x) => [String(x.id), x.key]));
+  const latest = new Map();
+  try {
+    for (let i = 0; i < due.length; i += 1000) {
+      let token = null, pages = 0;
+      do {
+        const data = await jira(env, '/rest/api/3/changelog/bulkfetch', { method: 'POST',
+          body: JSON.stringify({ issueIdsOrKeys: due.slice(i, i + 1000).map((x) => String(x.id)), fieldIds: ['status'], maxResults: 10000, ...(token ? { nextPageToken: token } : {}) }) });
+        for (const log of data?.issueChangeLogs || []) {
+          const key = keyOf.get(String(log.issueId));
+          for (const h of log.changeHistories || []) {
+            if (!(h.items || []).some((it) => it.fieldId === 'status' || it.field === 'status')) continue;
+            const at = new Date(typeof h.created === 'number' ? h.created : Date.parse(h.created)).toISOString();
+            if (key && (!latest.has(key) || at > latest.get(key))) latest.set(key, at);
+          }
+        }
+        token = data?.nextPageToken || null;
+      } while (token && ++pages < 6);
+    }
+  } catch (err) { console.warn('Status changes not read from Jira:', err.message); return out; }
+  const now = new Date().toISOString();
+  const stmts = due.map((x) => {
+    if (latest.has(x.key)) out.set(x.key, latest.get(x.key));
+    return env.DB.prepare('INSERT INTO job_meta (epic_key, status_at, status_read_at) VALUES (?, ?, ?) ON CONFLICT(epic_key) DO UPDATE SET status_at = excluded.status_at, status_read_at = excluded.status_read_at')
+      .bind(x.key, latest.get(x.key) || null, now);
+  });
+  for (let i = 0; i < stmts.length; i += 90) await env.DB.batch(stmts.slice(i, i + 90)).catch((err) => console.warn('Status changes not kept:', err.message));
+  return out;
+}
+
 const EPIC_LIST_MINUTES = 30;   // the Epics for a period are searched for again after this long
 async function ordersFromJira(env, from, to) {
   const cacheKey = `jobs_history_epics:${from}|${to}`;
@@ -80,6 +119,7 @@ async function searchEpics(env, from, to) {
   const projects = new Map((await customerProjects(env).catch(() => [])).map((p) => [p.key.toUpperCase(), p.region]));
   return epics.map((i) => ({
     id: String(i.id), key: i.key, summary: i.fields?.summary || '', customer: i.fields?.project?.name || '', team: teamFrom(i), descDrive: driveFromDescription(i.fields?.description),
+    changedAt: i.fields?.statuscategorychangedate || null,
     status: i.fields?.status?.name || null, statusCat: i.fields?.status?.statusCategory?.key || null,
     doneAt: i.fields?.status?.statusCategory?.key === 'done' ? i.fields?.statuscategorychangedate || null : null,
     region: ENTITIES[textOf(i.fields?.[ENTITY]).trim().toLowerCase()] || projects.get(String(i.key.split('-')[0]).toUpperCase()) || 'uk',
@@ -304,6 +344,9 @@ export async function history(env, viewer, input = {}) {
     }
   }
   for (let i = 0; i < writes.length; i += 50) await env.DB.batch(writes.slice(i, i + 50)).catch((err) => console.warn('Job details not kept:', err.message));
+  // When each job's status last changed.
+  for (const x of jobs) x.id ||= fromJira.get(x.key)?.id || null;
+  const statusAt = await lastStatusChanges(env, jobs, meta, !pending);
   // Who did the work.
   const people = [...new Set(jobs.flatMap((x) => x.people))];
   const names = new Map();
@@ -320,6 +363,7 @@ export async function history(env, viewer, input = {}) {
       key: x.key, summary: m.summary || x.summary || '', customer: m.customer || x.customer || '', team: m.team || x.teamGuess || null, region: x.region || 'uk',
       status: m.status || x.status || null, statusCat: m.status_cat || x.statusCat || null,
       hours: Math.round((x.seconds / 3600) * 10) / 10, first: x.first, last: x.last, done: x.done,
+      statusAt: statusAt.get(x.key) || fromJira.get(x.key)?.changedAt || null,
       progressFrom: x.progressFrom ?? null, progressTo: x.progressTo ?? null,
       people: x.people.map((id) => names.get(id) || 'Someone').sort(),
       drive: link, driveSet: Boolean(m.drive_link), driveBy: m.drive_by || null,
