@@ -46,6 +46,23 @@ async function load() {
   S.loading = false;
 }
 
+// Jira is read a part at a time; while some orders are still to be read, the rest follow on their own.
+let reading = false;
+async function readMore() {
+  if (reading) return;
+  reading = true;
+  const key = `${S.from}|${S.to}`;
+  try {
+    for (let i = 0; i < 20 && S.data?.pending > 0 && S.data.key === key; i++) {
+      const data = await H.api(`/api/jobs/history?from=${S.from}&to=${S.to}`);
+      if (`${S.from}|${S.to}` !== key) break;
+      data.key = key; S.data = data;
+      if (document.querySelector('.jh-sum') && !S.editing) await redraw();
+    }
+  } catch { /* the next visit carries on */ }
+  reading = false;
+}
+
 function shown() {
   const q = S.search.trim().toLowerCase();
   const list = (S.data?.jobs || []).filter((j) => (!S.team || (j.team || 'No team') === S.team) && (!S.country || j.region === S.country)
@@ -57,6 +74,7 @@ function shown() {
 
 export async function html() {
   if (!S.data || S.data.key !== `${S.from}|${S.to}`) await load();
+  if (S.data?.pending > 0) setTimeout(readMore, 50);
   const jobs = S.data?.jobs || [];
   const teams = [...new Set(jobs.map((j) => j.team || 'No team'))].sort();
   const regions = [...new Set(jobs.map((j) => j.region).filter(Boolean))];
@@ -95,11 +113,11 @@ export async function html() {
       <button class="btn secondary" data-jh-excel${list.length ? '' : ' disabled'}>Download as Excel</button>
     </div>
     ${S.error ? `<div class="card"><p class="bad" style="margin:0">${esc(S.error)}</p></div>` : `
-    <p class="muted jh-sum">${list.length.toLocaleString('en-GB')} job${list.length === 1 ? '' : 's'} made progress from ${dayText(S.from)} to ${dayText(S.to)}: ${Math.round(hours).toLocaleString('en-GB')} hours logged.</p>
+    <p class="muted jh-sum">${list.length.toLocaleString('en-GB')} job${list.length === 1 ? '' : 's'} made progress from ${dayText(S.from)} to ${dayText(S.to)}: ${Math.round(hours).toLocaleString('en-GB')} hours logged.${S.data.pending > 0 ? ` <span class="jh-reading">Reading ${S.data.pending.toLocaleString('en-GB')} more order${S.data.pending === 1 ? '' : 's'} from Jira…</span>` : ''}${S.data.jiraError ? ' <span class="bad">Jira couldn\'t be read just now, so jobs from earlier in the year may be missing.</span>' : ''}</p>
     <div class="card qs-table-card"><div class="table-wrap"><table class="qs-table jh-table">
       <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>Last worked</th><th>Status now</th><th>Google Drive</th></tr></thead>
       <tbody>${rows || '<tr><td colspan="9" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div>
-      <p class="help">Jobs whose progress changed in the period, had time logged on them (or anything under them), or had a category finished. Progress is the job's progress percentage at the start of the period and the end. Changes are kept day by day from now on; for earlier months, the WIP's month-end figures show the months a job moved in. Click a job to open it in Jira. Google Drive opens the job's folder in the shared drive; where the hub hasn't found it yet, Find in Drive searches for it${S.data.canSetDrive ? ', and Add link or Change sets it (a folder link is where the job\'s attachments are filed from then on)' : ''}.</p></div>`}
+      <p class="help">Jobs whose progress changed in the period, had time logged on them (or anything under them), or had a category finished. Progress is the job's progress percentage at the start of the period and the end, from its child issues in Jira and when each was done. Click a job to open it in Jira. Google Drive opens the job's folder in the shared drive; where the hub hasn't found it yet, Find in Drive searches for it${S.data.canSetDrive ? ', and Add link or Change sets it (a folder link is where the job\'s attachments are filed from then on)' : ''}.</p></div>`}
   </div>`;
 }
 
