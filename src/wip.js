@@ -1133,8 +1133,11 @@ export async function recurring(env, viewer, { region } = {}) {
   try {
     const CS = await import('./condor-sites.js');
     for (const c of await CS.subscriptions(env, region)) {
+      // A euro price with no rate set yet can't be counted in pounds.
+      if (c.monthly == null) continue;
+      const own = c.currency === 'EUR' ? `€${c.own.toLocaleString('en-GB', { maximumFractionDigits: 2 })} (${c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 })})` : c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 });
       rows.push({
-        key: null, condorId: c.id, org: c.name, title: `Condor${c.tier ? ` (${c.tier})` : ''}, ${c.monthly.toLocaleString('en-GB', { maximumFractionDigits: 2 })} a month`,
+        key: null, condorId: c.id, org: c.name, title: `Condor${c.tier ? ` (${c.tier})` : ''}, ${own} a month`,
         status: 'Condor subscription', state: 'Active', division: 'Condor', start: c.since ? `${c.since}-01` : null, end: null, ended: null,
         total: Math.round(c.monthly * 12 * 100) / 100, monthly: c.monthly, steps: 0, stepsInvoiced: 0, stepsPaid: 0,
         invoiced: null, paid: null, invoicedValue: null, paidValue: null, valueSource: 'condor',

@@ -45,7 +45,7 @@ const tierName = (id) => R().tiers.find((t) => t.id === id)?.name || '';
 const versionChip = (v, current = true) => (v ? `<span class="cc-ver${current ? ' cc-ver-now' : ''}">${esc(v)}</span>` : '<span class="muted">Not known</span>');
 const hostLink = (h) => (h ? `<a href="https://${esc(h)}" target="_blank" rel="noopener" class="cc-host">${esc(h)}</a>` : '');
 const markHtml = (v, users) => (users ? `<b>${esc(v)}</b>` : `<span class="cc-mark cc-mark-${v}" title="${esc(MARK_NAMES[v] || '')}">${MARKS[v] || ''}</span>`);
-const sym = (s) => (s?.currency === 'ZAR' || (!s?.currency && s?.region === 'sa') ? 'R' : '£');
+const sym = (s) => (s?.currency === 'EUR' ? '€' : s?.currency === 'ZAR' || (!s?.currency && s?.region === 'sa') ? 'R' : '£');
 const money = (s, v) => (v == null ? '—' : `${sym(s)}${Number(v).toLocaleString('en-GB', { minimumFractionDigits: Number(v) % 1 ? 2 : 0, maximumFractionDigits: 2 })}`);
 const monthText = (m) => (m ? new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }) : '');
 const statusChip = (s) => `<span class="cc-status cc-st-${esc(s || 'not_approached')}">${esc(statusName(s))}</span>`;
@@ -74,7 +74,7 @@ function summaryHtml(sites) {
   const byCur = (cur) => paying.filter((s) => sym(s) === cur).reduce((t, s) => t + s.monthly, 0);
   return `<div class="card cc-summary">
     <div class="cc-totals"><div><b>${sites.length}</b><span>customers on Condor</span></div><div><b>${cloud}</b><span>in the cloud</span></div><div><b>${prem}</b><span>on premises</span></div>
-      ${paying.length ? `<div><b>${['£', 'R'].filter((c) => byCur(c)).map((c) => `${c}${Math.round(byCur(c)).toLocaleString('en-GB')}`).join(' + ')}</b><span>a month from ${paying.length} paying</span></div>` : ''}</div>
+      ${paying.length ? `<div><b>${['£', '€', 'R'].filter((c) => byCur(c)).map((c) => `${c}${Math.round(byCur(c)).toLocaleString('en-GB')}`).join(' + ')}</b><span>a month from ${paying.length} paying</span></div>` : ''}</div>
     <div class="cc-bars" role="list" aria-label="Customers on each version">${keys.map((k) => { const n = counts.get(k); return `<button class="cc-bar${S.version === (k || '-') ? ' on' : ''}" role="listitem" data-cc-version-pick="${esc(k || '-')}" title="${n} of ${sites.length} (${Math.round((n / total) * 100)}%). Show only these">
       <span class="cc-bar-name">${k ? esc(k) : 'Not known'}</span><span class="cc-bar-track"><span style="width:${(n / total) * 100}%"></span></span><span class="cc-bar-n">${n}</span></button>`; }).join('')}</div>
   </div>`;
@@ -240,7 +240,7 @@ function formHtml(s) {
     <label class="cc-notes">About their interest<textarea data-cc-field="status_note" rows="2" maxlength="1000" placeholder="Who we spoke to, what they'd want, what's holding them back">${esc(d.status_note || '')}</textarea></label>`}
     <label>${has ? 'Tier' : 'Tier they\'d want'}<select data-cc-field="tier"><option value="">None</option>${rg.tiers.map((t) => `<option value="${t.id}"${d.tier === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
     <label>Users<input type="number" min="1" data-cc-field="users" value="${esc(d.users ?? '')}" placeholder="${tier && usersRow ? `${usersRow.users[tier]}, as the tier` : ''}"></label>
-    ${has && S.data.canSeePrices ? `<label>Monthly price<span class="cc-price"><select data-cc-field="currency" aria-label="Currency"><option value="GBP"${sym(d) === '£' ? ' selected' : ''}>£</option><option value="ZAR"${sym(d) === 'R' ? ' selected' : ''}>R</option></select><input type="number" min="0" step="0.01" data-cc-field="priceMonthly" value="${esc(d.priceMonthly ?? '')}" placeholder="${d.monthly != null ? esc(d.monthly) : 'Not set'}"></span>
+    ${has && S.data.canSeePrices ? `<label>Monthly price<span class="cc-price"><select data-cc-field="currency" aria-label="Currency"><option value="GBP"${sym(d) === '£' ? ' selected' : ''}>£</option><option value="EUR"${sym(d) === '€' ? ' selected' : ''}>€</option><option value="ZAR"${sym(d) === 'R' ? ' selected' : ''}>R</option></select><input type="number" min="0" step="0.01" data-cc-field="priceMonthly" value="${esc(d.priceMonthly ?? '')}" placeholder="${d.monthly != null ? esc(d.monthly) : 'Not set'}"></span>
       <small class="muted">${(d.prices || []).length ? `Now ${money(d, d.monthly)}. A new price starts from the month below; earlier months keep the old one.` : 'What they pay for Condor each month.'}</small></label>
     <label>From<input type="month" data-cc-field="priceFrom" value="${esc(d.priceFrom || thisMonth)}"><small class="muted">0 from a month means they stopped paying.</small></label>` : ''}
     <fieldset class="cc-addons"><legend>${has ? 'Add-ons they have' : 'Add-ons they\'d want'}</legend>${rg.addons.map((a) => {
@@ -270,6 +270,9 @@ function upkeepHtml() {
     <p class="help">The order is the order customers move through them. Add a new release here when it ships.</p>
     <ol class="cc-vlist">${vd.map((x, i) => `<li><span>${esc(x)}</span><button class="icon-btn" data-cc-vmove="${i}:-1" aria-label="Move ${esc(x)} earlier"${i ? '' : ' disabled'}>↑</button><button class="icon-btn" data-cc-vmove="${i}:1" aria-label="Move ${esc(x)} later"${i < vd.length - 1 ? '' : ' disabled'}>↓</button><button class="icon-btn" data-cc-vdrop="${i}" aria-label="Take ${esc(x)} out">×</button></li>`).join('')}</ol>
     <div class="row"><input data-cc-vnew placeholder="New version, e.g. HIMALAYA" maxlength="40"><button class="btn secondary" data-cc-vadd>Add</button>${S.versionsDraft ? '<button class="btn" data-cc-vsave>Save the versions</button><button class="linklike" data-cc-vcancel>Cancel</button>' : ''}</div>
+    ${S.data.canSeePrices ? `<h4>Euros in pounds</h4>
+    <p class="help">Prices in euros are counted in pounds in the WIP, Performance and Reports at this rate. Until it's set, euro prices are left out of those totals.</p>
+    <div class="row"><label class="inline">€1 = £<input type="number" min="0.01" step="0.0001" data-cc-rate value="${esc(S.data.eurRate ?? '')}" placeholder="0.85" style="width:7rem"></label><button class="btn secondary" data-cc-rate-save>Save the rate</button></div>` : ''}
     <h4>Load the versions spreadsheet</h4>
     <p class="help">An Excel file laid out as Customer_Condor_Versions: Organisation, Host and Type, then a column for each version, with a cell coloured where the customer has had that version: green on premises, blue in Condor cloud. Customers are matched by name. New ones are added; for ones already here, the versions they've been on are added to, and a version already set in the hub is kept. Loading it again changes nothing.</p>
     <label class="btn secondary">${S.importing ? 'Loading…' : 'Choose the spreadsheet'}<input type="file" accept=".xlsx" data-cc-import hidden${S.importing ? ' disabled' : ''}></label>
@@ -457,6 +460,10 @@ async function onClick(e) {
     S.versionsDraft = list; S.versionsOpen = true; return redraw();
   }
   if (t('[data-cc-vcancel]')) { S.versionsDraft = null; return redraw(); }
+  if (t('[data-cc-rate-save]')) {
+    try { const r = await post('rate', { rate: view.querySelector('[data-cc-rate]')?.value }); S.data.eurRate = r.rate; S.versionsOpen = true; H.toast('Saved'); } catch (err) { H.toast(err.message); }
+    return redraw();
+  }
   if (t('[data-cc-vsave]')) {
     try { const r = await post('versions', { versions: S.versionsDraft }); S.data.versions = r.versions; S.versionsDraft = null; H.toast('Saved'); } catch (err) { H.toast(err.message); }
     return redraw();

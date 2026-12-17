@@ -1242,6 +1242,7 @@ async function route(request, env, url, user) {
     if (method === 'POST' && what === 'save') return json(await CS.save(env, user, body));
     if (method === 'POST' && what === 'remove') return json(await CS.remove(env, user, body));
     if (method === 'POST' && what === 'versions') return json(await CS.saveVersions(env, user, body));
+    if (method === 'POST' && what === 'rate') return json(await CS.saveRate(env, user, body));
     if (method === 'POST' && what === 'import') return json(await CS.importSheet(env, user, body));
     return json({ error: 'Not found' }, 404);
   }

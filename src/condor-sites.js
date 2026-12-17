@@ -43,7 +43,20 @@ const shape = (r) => ({ ...r, history: parse(r.history, []), cloud: parse(r.clou
 export const pricesOf = (r) => parse(r.prices, []).filter((p) => /^\d{4}-\d{2}$/.test(p.from) && Number.isFinite(Number(p.monthly))).sort((a, b) => (a.from < b.from ? -1 : 1));
 export const priceIn = (r, month) => { let v = null; for (const p of pricesOf(r)) if (p.from <= month) v = Number(p.monthly); return v; };
 const thisMonth = () => londonDate().slice(0, 7);
-export const regionOf = (r, regions = {}) => (r.currency === 'ZAR' ? 'sa' : r.currency === 'GBP' ? 'uk' : regions[r.project_key] || 'uk');
+// Rand is South Africa's; pounds and euros are the UK's (euro customers are run from the UK).
+export const regionOf = (r, regions = {}) => (r.currency === 'ZAR' ? 'sa' : r.currency === 'GBP' || r.currency === 'EUR' ? 'uk' : regions[r.project_key] || 'uk');
+// Euros in pounds, at the rate the Condor team set in the tile (null until they do).
+export async function eurRate(env) { const v = Number(await getState(env, 'condor_eur_gbp')); return v > 0 ? v : null; }
+export async function saveRate(env, viewer, input) {
+  mustEdit(viewer);
+  const v = Number(input?.rate);
+  if (!(v > 0 && v < 10)) throw refuse('Give the rate as how many pounds a euro is, like 0.85.');
+  await setState(env, 'condor_eur_gbp', String(Math.round(v * 10000) / 10000));
+  await Audit.record(env, viewer, { area: 'Condor', action: 'Set the euro rate for Condor prices', label: `€1 = £${v}` });
+  return { rate: Math.round(v * 10000) / 10000 };
+}
+// A price in the region's own money: euros turned into pounds (left out while no rate is set).
+const inRegionMoney = (r, v, rate) => (v == null ? null : r.currency === 'EUR' ? (rate ? Math.round(v * rate * 100) / 100 : null) : v);
 
 // ---------- Condor quotes ----------
 // The Condor quotes for each customer: Quoter quotes with Condor lines (or Condor in their name or
@@ -161,6 +174,7 @@ export async function list(env, viewer, again = false) {
     range: { tiers: rg.tiers, rows: rg.rows },
     canEdit: edit,
     canSeePrices: prices,
+    eurRate: prices ? await eurRate(env) : null,
     customers: edit ? all.map((c) => ({ project_key: c.project_key, name: c.name })) : [],
   };
 }
@@ -193,7 +207,7 @@ function clean(input, order, rg) {
   if ('condor' in input) out.condor = input.condor ? 1 : 0;
   if ('status' in input) out.status = STATUS_IDS.includes(input.status) ? input.status : 'not_approached';
   if ('status_note' in input) out.status_note = String(input.status_note || '').trim().slice(0, 1000) || null;
-  if ('currency' in input) out.currency = ['GBP', 'ZAR'].includes(input.currency) ? input.currency : null;
+  if ('currency' in input) out.currency = ['GBP', 'ZAR', 'EUR'].includes(input.currency) ? input.currency : null;
   return out;
 }
 
@@ -344,10 +358,14 @@ export async function subscriptions(env, region) {
   const regions = Object.fromEntries((await env.DB.prepare('SELECT project_key, region FROM customers').all().catch(() => ({ results: [] }))).results.map((c) => [c.project_key, c.region || 'uk']));
   const month = thisMonth();
   const rg = await range(env);
+  const rate = await eurRate(env);
   return rows.filter((r) => regionOf(r, regions) === region).map((r) => {
     const prices = pricesOf(r);
-    return { id: r.id, name: r.name, project_key: r.project_key, tier: rg.tiers.find((t) => t.id === r.tier)?.name || null, monthly: priceIn(r, month), since: prices[0]?.from || null, prices };
-  }).filter((s) => s.monthly > 0);
+    const own = priceIn(r, month);
+    // monthly is in the region's money (pounds or rand); a euro price is turned into pounds, and kept as it is too.
+    return { id: r.id, name: r.name, project_key: r.project_key, tier: rg.tiers.find((t) => t.id === r.tier)?.name || null, monthly: inRegionMoney(r, own, rate),
+      currency: r.currency || null, own, noRate: r.currency === 'EUR' && !rate, since: prices[0]?.from || null, prices };
+  }).filter((s) => s.own > 0);
 }
 
 // What Condor customers paid each month, from the prices they were on: { 'YYYY-MM': amount }.
@@ -357,9 +375,10 @@ export async function incomeByMonth(env, region, months) {
   catch (err) { if (/no such (column|table)/i.test(err.message)) return {}; throw err; }
   const regions = Object.fromEntries((await env.DB.prepare('SELECT project_key, region FROM customers').all().catch(() => ({ results: [] }))).results.map((c) => [c.project_key, c.region || 'uk']));
   const mine = rows.filter((r) => regionOf(r, regions) === region);
+  const rate = await eurRate(env);
   const out = {};
   for (const m of months) {
-    const v = mine.reduce((t, r) => t + (priceIn(r, m) || 0), 0);
+    const v = mine.reduce((t, r) => t + (inRegionMoney(r, priceIn(r, m), rate) || 0), 0);
     if (v) out[m] = Math.round(v * 100) / 100;
   }
   return out;
@@ -382,8 +401,9 @@ export async function report(env, viewer, { region = 'uk' } = {}) {
   return {
     region,
     months: months.map((m) => ({ month: m, income: income[m] || 0 })),
-    paying: subs.map((s) => ({ name: s.name, tier: s.tier, monthly: s.monthly, since: s.since })).sort((a, b) => b.monthly - a.monthly),
-    monthly: subs.reduce((t, s) => t + s.monthly, 0),
+    paying: subs.map((s) => ({ name: s.name, tier: s.tier, monthly: s.monthly, own: s.own, currency: s.currency, since: s.since })).sort((a, b) => (b.monthly || 0) - (a.monthly || 0)),
+    monthly: subs.reduce((t, s) => t + (s.monthly || 0), 0),
+    noRate: subs.filter((s) => s.noRate).length,
     customers: sites.length,
     tiers: count(sites, (r) => data.range.tiers.find((t) => t.id === r.tier)?.name || 'Not set'),
     versions: data.versions.map((v) => ({ key: v, n: sites.filter((r) => String(r.version || '').toLowerCase() === v.toLowerCase()).length })).filter((x) => x.n),

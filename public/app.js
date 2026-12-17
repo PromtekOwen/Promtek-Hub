@@ -6772,7 +6772,7 @@ function condorReportHtml(d) {
     <dl class="stats">
       <div><dt>Condor customers</dt><dd>${n(d.customers)}</dd></div>
       <div><dt>Paying monthly</dt><dd>${n(d.paying.length)}</dd></div>
-      <div><dt>A month now</dt><dd>${money(d.monthly)}<small>${money(d.monthly * 12)} a year</small></dd></div>
+      <div><dt>A month now</dt><dd>${money(d.monthly)}<small>${money(d.monthly * 12)} a year${d.noRate ? `. ${n(d.noRate)} paying in euros left out: set the euro rate in the Condor tile` : ''}</small></dd></div>
       <div><dt>The last 12 months</dt><dd>${money(d.months.reduce((t, m) => t + m.income, 0))}</dd></div>
     </dl>
     <div class="card"><h3 style="margin-top:0">Condor income by month</h3><div class="crep-months">${bars}</div>
@@ -6783,7 +6783,7 @@ function condorReportHtml(d) {
       <div class="card"><h3 style="margin-top:0">Customers without Condor</h3><ul class="crep-share">${share(d.statuses.map((x) => ({ ...x, label: STATUS[x.key] || x.key })))}</ul></div>
     </div>
     ${d.paying.length ? `<div class="card"><h3 style="margin-top:0">Paying monthly</h3><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Tier</th><th>Since</th><th class="num">A month</th></tr></thead><tbody>
-      ${d.paying.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.tier || '—')}</td><td>${p.since ? esc(new Date(`${p.since}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })) : '—'}</td><td class="num">${money(p.monthly)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+      ${d.paying.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.tier || '—')}</td><td>${p.since ? esc(new Date(`${p.since}-15T12:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })) : '—'}</td><td class="num">${p.currency === 'EUR' ? `€${Math.round(p.own).toLocaleString('en-GB')}${p.monthly != null ? ` <small class="muted">${money(p.monthly)}</small>` : ''}` : money(p.monthly)}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
     ${d.pipeline.length ? `<div class="card"><h3 style="margin-top:0">Interested, quoted and ordered</h3><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Status</th><th>Condor quote</th><th>Since</th></tr></thead><tbody>
       ${d.pipeline.sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).map((p) => `<tr><td>${esc(p.name)}${p.note ? `<small class="muted" style="display:block">${esc(p.note)}</small>` : ''}</td><td>${esc(STATUS[p.status] || p.status)}</td><td>${p.quote ? `${esc(p.quote.ref)} <small class="muted">${esc(p.quote.status)}</small>` : '—'}</td><td>${p.at ? fullDate(String(p.at).slice(0, 10)) : '—'}</td></tr>`).join('')}</tbody></table></div></div>` : ''}`;
 }
