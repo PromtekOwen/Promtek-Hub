@@ -1749,14 +1749,14 @@ The folders are read again every 15 minutes, or straight away with **Refresh**. 
 Which version of Condor each customer is on, how it's hosted and the Condor products they have. Everyone outside the Condor team sees this when they open **Condor**; the Condor team have it as the **Customers** tab.
 
 **Turning it on**
-1. Run `schema-109.sql` in the D1 console.
-2. In **Customers**, open **Versions and the versions spreadsheet** at the bottom and choose the versions spreadsheet (the Customer_Condor_Versions Excel file). Each row becomes a customer, with its host and whether it's Cloud or On Premise. A coloured cell under a version means they've had it, and the right-most one is the version they're on now. Loading it again changes nothing; a version already set in the hub is kept.
+1. Run `schema-109.sql` and then `schema-110.sql` in the D1 console.
+2. In **Customers**, open **Versions and the versions spreadsheet** at the bottom and choose the versions spreadsheet (the Customer_Condor_Versions Excel file). Each row becomes a customer, with its host and whether it's Cloud or On Premise. A coloured cell under a version means they've had it (blue ones in Condor cloud, green ones on premises), and the right-most one is the version they're on now. Loading it again changes nothing; a version already set in the hub is kept.
 3. For each customer, click **Change** and set their tier (SENSE, Essentials, Production or Enterprise), the add-ons they have and their number of users, and link them to the customer in the hub if there is one.
 
 **What everyone sees**
 - How many customers are on each version (click one to show only those), and how many are in the cloud or on premises.
 - **Customers**: each customer's hosting, version and Condor products. Click one for the products table (as in the Condor Products document) and the versions they've been on.
-- **Version history**: the spreadsheet's layout, a column per version, filled where a customer has had it, with ● on the version they're on now. Cloud customers are blue.
+- **Version history**: the spreadsheet's layout, a column per version, filled where a customer has had it, with ● on the version they're on now. Each version is green if they had it on premises and blue if they had it in Condor cloud, so a customer who moved to the cloud changes from green to blue at the version they moved on. When changing a customer, **Versions they've been on** has a **cloud** tick for each version; a new current version is ticked as cloud when the customer's hosting is Cloud.
 - **Download as Excel**: both, as an Excel file.
 - **Products document** on a customer's row, or **Download Condor Products document** when it's open, gives the Condor Products document with that customer's column filled in at the right of the Condor Ecosystem table.
 

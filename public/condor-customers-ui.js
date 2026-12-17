@@ -19,6 +19,8 @@ export function init(helpers) {
 const here = () => location.hash.startsWith('#/condor') && view.querySelector('[data-cc-root]');
 const esc = (s) => H.esc(s);
 const post = (path, body) => H.api(`/api/condor-sites/${path}`, { method: 'POST', body: JSON.stringify(body || {}) });
+// Whether they had a version in Condor cloud: blue in the versions spreadsheet.
+const onCloud = (s, v) => (s.cloud || []).some((x) => String(x).toLowerCase() === String(v).toLowerCase());
 const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
 async function load() {
@@ -91,11 +93,11 @@ function historyHtml(sites) {
   const rows = sites.map((s) => {
     const had = new Set((s.history || []).map((x) => x.toLowerCase()));
     return `<tr data-cc-open="${s.id}" class="qs-row" tabindex="0"><td><b>${esc(s.name)}</b>${s.host ? `<small class="muted">${esc(s.host)}</small>` : ''}</td><td>${HOSTING[s.hosting] || ''}</td>
-      ${v.map((x) => { const now = sameName(s.version, x); return `<td class="cc-hc${had.has(x.toLowerCase()) || now ? (s.hosting === 'cloud' ? ' cc-had cc-cloud' : ' cc-had') : ''}${now ? ' cc-now' : ''}" title="${esc(x)}${now ? ': current' : had.has(x.toLowerCase()) ? ': had it' : ''}">${now ? '●' : ''}</td>`; }).join('')}</tr>`;
+      ${v.map((x) => { const now = sameName(s.version, x); return `<td class="cc-hc${had.has(x.toLowerCase()) || now ? (onCloud(s, x) ? ' cc-had cc-cloud' : ' cc-had') : ''}${now ? ' cc-now' : ''}" title="${esc(x)}${now ? ': current' : had.has(x.toLowerCase()) ? ': had it' : ''}${onCloud(s, x) ? ', in the cloud' : ''}">${now ? '●' : ''}</td>`; }).join('')}</tr>`;
   }).join('');
   return `<div class="card qs-table-card"><div class="table-wrap"><table class="qs-table cc-history">
     <thead><tr><th>Customer</th><th>Hosting</th>${head}</tr></thead><tbody>${rows || `<tr><td colspan="${v.length + 2}" class="muted">No customers match.</td></tr>`}</tbody></table></div>
-    <p class="help">Filled where a customer has been on that version; ● is the version they're on now. Cloud customers are in blue.</p></div>`;
+    <p class="help">Filled where a customer has been on that version, green on premises and blue in Condor cloud; ● is the version they're on now.</p></div>`;
 }
 
 // ---------- one customer ----------
@@ -110,7 +112,7 @@ function productsTableHtml(site, editing) {
 
 function versionsStripHtml(site) {
   const had = new Set((site.history || []).map((x) => x.toLowerCase()));
-  return `<div class="cc-strip">${S.data.versions.map((x) => { const now = sameName(site.version, x); return `<span class="cc-step${had.has(x.toLowerCase()) || now ? ' had' : ''}${now ? ' now' : ''}">${esc(x)}</span>`; }).join('')}</div>`;
+  return `<div class="cc-strip">${S.data.versions.map((x) => { const now = sameName(site.version, x); return `<span class="cc-step${had.has(x.toLowerCase()) || now ? ' had' : ''}${(had.has(x.toLowerCase()) || now) && onCloud(site, x) ? ' cloud' : ''}${now ? ' now' : ''}"${onCloud(site, x) ? ' title="In Condor cloud"' : ''}>${esc(x)}</span>`; }).join('')}</div>`;
 }
 
 function detailHtml(site) {
@@ -152,7 +154,7 @@ function formHtml(s) {
       const offered = tierAt >= 0 && a.tiers[tierAt] === 'a';
       return `<label class="inline${offered ? '' : ' muted'}"><input type="checkbox" data-cc-addon="${a.id}"${(d.addons || []).includes(a.id) ? ' checked' : ''}${offered ? '' : ' disabled'}> ${esc(a.label.replace(/ add-on.*$/, ''))}</label>`;
     }).join('')}<small class="muted">Only the add-ons their tier can have can be ticked.</small></fieldset>
-    <details class="cc-had"${d.historyOpen ? ' open' : ''}><summary>Versions they've been on</summary><div class="cc-had-list">${versions.map((x) => `<label class="inline"><input type="checkbox" data-cc-had="${esc(x)}"${(d.history || []).some((h) => sameName(h, x)) ? ' checked' : ''}> ${esc(x)}</label>`).join('')}</div></details>
+    <details class="cc-had"${d.historyOpen ? ' open' : ''}><summary>Versions they've been on</summary><div class="cc-had-list">${versions.map((x) => { const had = (d.history || []).some((h) => sameName(h, x)); return `<span class="cc-had-one"><label class="inline"><input type="checkbox" data-cc-had="${esc(x)}"${had ? ' checked' : ''}> ${esc(x)}</label>${had ? `<label class="inline small cc-cloud-tick"><input type="checkbox" data-cc-cloud="${esc(x)}"${onCloud(d, x) ? ' checked' : ''}> cloud</label>` : ''}</span>`; }).join('')}</div><small class="muted">Tick cloud for the versions they had in Condor cloud.</small></details>
     <label class="cc-notes">Notes<textarea data-cc-field="notes" rows="2" maxlength="2000">${esc(d.notes || '')}</textarea></label>
     <div class="row cc-form-actions"><button class="btn" data-cc-save${S.saving ? ' disabled' : ''}>${S.saving ? 'Saving…' : 'Save'}</button><button class="btn secondary" data-cc-cancel>Cancel</button>
       ${d.id ? `<button class="linklike bad" data-cc-remove="${d.id}">Remove this customer</button>` : ''}</div>
@@ -175,7 +177,7 @@ function upkeepHtml() {
     <ol class="cc-vlist">${vd.map((x, i) => `<li><span>${esc(x)}</span><button class="icon-btn" data-cc-vmove="${i}:-1" aria-label="Move ${esc(x)} earlier"${i ? '' : ' disabled'}>↑</button><button class="icon-btn" data-cc-vmove="${i}:1" aria-label="Move ${esc(x)} later"${i < vd.length - 1 ? '' : ' disabled'}>↓</button><button class="icon-btn" data-cc-vdrop="${i}" aria-label="Take ${esc(x)} out">×</button></li>`).join('')}</ol>
     <div class="row"><input data-cc-vnew placeholder="New version, e.g. HIMALAYA" maxlength="40"><button class="btn secondary" data-cc-vadd>Add</button>${S.versionsDraft ? '<button class="btn" data-cc-vsave>Save the versions</button><button class="linklike" data-cc-vcancel>Cancel</button>' : ''}</div>
     <h4>Load the versions spreadsheet</h4>
-    <p class="help">An Excel file laid out as Customer_Condor_Versions: Organisation, Host and Type, then a column for each version, with a cell coloured where the customer has had that version. Customers are matched by name. New ones are added; for ones already here, the versions they've been on are added to, and a version already set in the hub is kept. Loading it again changes nothing.</p>
+    <p class="help">An Excel file laid out as Customer_Condor_Versions: Organisation, Host and Type, then a column for each version, with a cell coloured where the customer has had that version: green on premises, blue in Condor cloud. Customers are matched by name. New ones are added; for ones already here, the versions they've been on are added to, and a version already set in the hub is kept. Loading it again changes nothing.</p>
     <label class="btn secondary">${S.importing ? 'Loading…' : 'Choose the spreadsheet'}<input type="file" accept=".xlsx" data-cc-import hidden${S.importing ? ' disabled' : ''}></label>
     ${S.note ? `<p class="${S.note.bad ? 'bad' : 'good'}">${esc(S.note.text)}</p>` : ''}
   </details>`;
@@ -193,7 +195,7 @@ async function redraw() { await H.render(); }
 
 function startEdit(site) {
   S.draft = { id: site?.id || 0, name: site?.name || '', short_name: site?.short_name || '', project_key: site?.project_key || '', host: site?.host || '', hosting: site?.hosting || '',
-    version: site?.version || '', tier: site?.tier || '', users: site?.users ?? '', addons: [...(site?.addons || [])], overrides: { ...(site?.overrides || {}) }, notes: site?.notes || '', history: [...(site?.history || [])] };
+    version: site?.version || '', tier: site?.tier || '', users: site?.users ?? '', addons: [...(site?.addons || [])], overrides: { ...(site?.overrides || {}) }, notes: site?.notes || '', history: [...(site?.history || [])], cloud: [...(site?.cloud || [])] };
 }
 
 async function makeDoc(id) {
@@ -217,7 +219,7 @@ async function excel() {
   for (const s of sites) {
     const had = new Set((s.history || []).map((x) => x.toLowerCase()));
     rows.push([s.name, s.host ? { v: s.host, link: `https://${s.host}` } : '', s.hosting === 'cloud' ? 'Cloud' : s.hosting === 'onprem' ? 'On Premise' : '', s.version || '', productsText(s),
-      ...v.map((x) => { const now = sameName(s.version, x); return had.has(x.toLowerCase()) || now ? { v: now ? '●' : '', s: { fill: s.hosting === 'cloud' ? '4A86E8' : '34A853', color: 'FFFFFF', align: 'center' } } : ''; })]);
+      ...v.map((x) => { const now = sameName(s.version, x); return had.has(x.toLowerCase()) || now ? { v: now ? '●' : '', s: { fill: onCloud(s, x) ? '4A86E8' : '34A853', color: 'FFFFFF', align: 'center' } } : ''; })]);
   }
   const products = [['Organisation', 'Tier', ...ROWS.map((r) => r.label)].map((x) => ({ v: x, s: { ...head, wrap: true } }))];
   for (const s of sites) products.push([s.name, tierName(s.tier), ...columnFor(s).map((c) => (c.row.users ? c.value : MARKS[c.value]))]);
@@ -226,6 +228,14 @@ async function excel() {
     { name: 'Condor Products', rows: products, widths: [24, 20, ...ROWS.map(() => 12)], freeze: { rows: 1, cols: 1 } },
   ]);
   await H.saveFile(blob, `Customer_Condor_Versions_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+// Blue cells are Condor cloud (green ones on premises): a fill whose blue is well above its red and green.
+function isBlue(fill) {
+  const m = /([0-9A-F]{6})$/i.exec(String(fill || ''));
+  if (!m) return false;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  return b > r + 40 && b > g + 30;
 }
 
 // The spreadsheet's header names the versions; a coloured cell under one means the customer has had it.
@@ -244,6 +254,7 @@ async function importSheet(file) {
       host: hostAt >= 0 ? String(r[hostAt]?.value ?? '').trim() : '',
       type: typeAt >= 0 ? String(r[typeAt]?.value ?? '').trim() : '',
       had: vcols.filter(({ i }) => r[i]?.fill || String(r[i]?.value ?? '').trim()).map(({ h }) => h),
+      cloud: vcols.filter(({ i }) => isBlue(r[i]?.fill)).map(({ h }) => h),
     })).filter((r) => r.name);
     const res = await post('import', { versions: vcols.map((c) => c.h), rows: out });
     S.note = { text: `${res.added} customer${res.added === 1 ? '' : 's'} added and ${res.updated} updated.${res.kept ? ` ${res.kept} kept the version set in the hub, which differs from the spreadsheet's latest.` : ''}` };
@@ -343,7 +354,14 @@ async function onChange(e) {
   if (el.matches('[data-cc-had]')) {
     const list = (S.draft.history || []).filter((h) => !sameName(h, el.dataset.ccHad));
     if (el.checked) list.push(el.dataset.ccHad);
-    S.draft.history = list; S.draft.historyOpen = true; return redraw();
+    S.draft.history = list; S.draft.historyOpen = true;
+    if (!el.checked) S.draft.cloud = (S.draft.cloud || []).filter((h) => !sameName(h, el.dataset.ccHad));
+    return redraw();
+  }
+  if (el.matches('[data-cc-cloud]')) {
+    const list = (S.draft.cloud || []).filter((h) => !sameName(h, el.dataset.ccCloud));
+    if (el.checked) list.push(el.dataset.ccCloud);
+    S.draft.cloud = list; S.draft.historyOpen = true; return redraw();
   }
 }
 

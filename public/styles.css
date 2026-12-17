@@ -4027,3 +4027,5 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .cc-products select { max-width: 9.5rem; }
 .cc-detail .qs-detail-head { gap: .6rem; flex-wrap: wrap; }
 .qs-table-card .cc-products thead th { position: static; background: #1d3557; color: #fff; z-index: auto; }
+.cc-step.had.cloud { background: #e3edfc; border-color: #a9c4f3; color: #1d4fa8; } .cc-step.now.cloud { background: #4A86E8; border-color: #4A86E8; color: #fff; }
+.cc-had-one { display: inline-flex; align-items: center; gap: .35rem; } .cc-cloud-tick { color: #1d4fa8; font-size: .8rem; }

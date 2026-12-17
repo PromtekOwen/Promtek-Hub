@@ -26,7 +26,7 @@ async function addVersions(env, list) {
   return [...now, ...add];
 }
 const parse = (v, fallback) => { try { return JSON.parse(v || '') ?? fallback; } catch { return fallback; } };
-const shape = (r) => ({ ...r, history: parse(r.history, []), addons: parse(r.addons, []), overrides: parse(r.overrides, {}) });
+const shape = (r) => ({ ...r, history: parse(r.history, []), cloud: parse(r.cloud, []), addons: parse(r.addons, []), overrides: parse(r.overrides, {}) });
 
 export async function list(env, viewer) {
   const { results } = await env.DB.prepare('SELECT * FROM condor_sites WHERE removed = 0 ORDER BY name COLLATE NOCASE').all();
@@ -46,7 +46,7 @@ export async function list(env, viewer) {
 const inOrder = (list, order) => [...new Set(list.map(cleanVersion).filter(Boolean))]
   .sort((a, b) => ((order.findIndex((x) => sameName(x, a)) + 1) || 999) - ((order.findIndex((x) => sameName(x, b)) + 1) || 999));
 
-const FIELDS = ['name', 'short_name', 'project_key', 'host', 'hosting', 'version', 'tier', 'addons', 'users', 'overrides', 'notes', 'history'];
+const FIELDS = ['name', 'short_name', 'project_key', 'host', 'hosting', 'version', 'tier', 'addons', 'users', 'overrides', 'notes', 'history', 'cloud'];
 function clean(input, order) {
   const out = {};
   if ('name' in input) { out.name = String(input.name || '').trim().slice(0, 120); if (!out.name) throw refuse('Give the customer a name.'); }
@@ -64,6 +64,8 @@ function clean(input, order) {
   }
   if ('notes' in input) out.notes = String(input.notes || '').trim().slice(0, 2000) || null;
   if ('history' in input) out.history = JSON.stringify(inOrder(Array.isArray(input.history) ? input.history : [], order));
+  // The versions they had in Condor cloud (blue in the versions spreadsheet), out of those they've been on.
+  if ('cloud' in input) out.cloud = JSON.stringify(inOrder(Array.isArray(input.cloud) ? input.cloud : [], order));
   return out;
 }
 
@@ -83,6 +85,15 @@ export async function save(env, viewer, input) {
     if (!order.some((x) => sameName(x, vals.version))) await addVersions(env, [vals.version]);
     const had = vals.history ? JSON.parse(vals.history) : parse(before?.history, []);
     vals.history = JSON.stringify(inOrder([...had, vals.version], await versions(env)));
+    // A version they're on in the cloud is a cloud version for them.
+    const hosting = 'hosting' in vals ? vals.hosting : before?.hosting;
+    const onCloud = vals.cloud ? JSON.parse(vals.cloud) : parse(before?.cloud, []);
+    if (hosting === 'cloud' && !onCloud.some((x) => sameName(x, vals.version))) vals.cloud = JSON.stringify(inOrder([...onCloud, vals.version], await versions(env)));
+  }
+  // Only versions they've been on can be cloud ones.
+  if (vals.cloud || vals.history) {
+    const had = vals.history ? JSON.parse(vals.history) : parse(before?.history, []);
+    vals.cloud = JSON.stringify((vals.cloud ? JSON.parse(vals.cloud) : parse(before?.cloud, [])).filter((x) => had.some((h) => sameName(h, x))));
   }
   const now = new Date().toISOString();
   const who = viewer?.employee?.name || viewer?.email || null;
@@ -140,23 +151,25 @@ export async function importSheet(env, viewer, input) {
     const name = String(r.name || '').trim().slice(0, 120);
     if (!name) continue;
     const had = inOrder(Array.isArray(r.had) ? r.had : [], order);
+    const cloud = inOrder((Array.isArray(r.cloud) ? r.cloud : []).filter((x) => had.some((h) => sameName(h, x))), order);
     const hosting = /cloud/i.test(r.type || '') ? 'cloud' : /prem/i.test(r.type || '') ? 'onprem' : null;
     const host = String(r.host || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').slice(0, 200) || null;
     const site = results.find((s) => sameName(s.name, name));
     if (!site) {
       added++;
-      stmts.push(env.DB.prepare('INSERT INTO condor_sites (name, host, hosting, version, history, created_at, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .bind(name, host, hosting, had[had.length - 1] || null, JSON.stringify(had), now, now, who));
+      stmts.push(env.DB.prepare('INSERT INTO condor_sites (name, host, hosting, version, history, cloud, created_at, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .bind(name, host, hosting, had[had.length - 1] || null, JSON.stringify(had), JSON.stringify(cloud), now, now, who));
       continue;
     }
     const history = inOrder([...parse(site.history, []), ...had], order);
+    const clouds = inOrder([...parse(site.cloud, []), ...cloud], order);
     const version = site.version || had[had.length - 1] || null;
     if (site.version && had.length && !sameName(site.version, had[had.length - 1])) kept++;
-    const same = JSON.stringify(history) === (site.history || '[]') && version === site.version && (site.host || null) === (site.host || host) && (site.hosting || null) === (site.hosting || hosting);
+    const same = JSON.stringify(history) === (site.history || '[]') && JSON.stringify(clouds) === (site.cloud || '[]') && version === site.version && (site.host || null) === (site.host || host) && (site.hosting || null) === (site.hosting || hosting);
     if (same) continue;
     updated++;
-    stmts.push(env.DB.prepare('UPDATE condor_sites SET history = ?, version = ?, host = COALESCE(host, ?), hosting = COALESCE(hosting, ?), updated_at = ?, updated_by = ? WHERE id = ?')
-      .bind(JSON.stringify(history), version, host, hosting, now, who, site.id));
+    stmts.push(env.DB.prepare('UPDATE condor_sites SET history = ?, cloud = ?, version = ?, host = COALESCE(host, ?), hosting = COALESCE(hosting, ?), updated_at = ?, updated_by = ? WHERE id = ?')
+      .bind(JSON.stringify(history), JSON.stringify(clouds), version, host, hosting, now, who, site.id));
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
   await Audit.record(env, viewer, { area: 'Condor', action: 'Loaded the Condor versions spreadsheet', note: `${added} added, ${updated} updated` });
