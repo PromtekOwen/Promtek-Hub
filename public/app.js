@@ -7147,6 +7147,14 @@ function subCount(key) {
   return `${done} of ${subs.length} sub-task${subs.length === 1 ? '' : 's'} done`;
 }
 
+// When it's due, if Jira has a due date: overdue in red unless it's done.
+function jobDue(x, label = 'Due') {
+  if (!x?.due) return '';
+  const day = String(x.due).slice(0, 10);
+  const late = !x.done && x.statusCat !== 'done' && day < todayIso();
+  return `<span class="job-due${late ? ' late' : ''}" title="${late ? 'Overdue' : 'Due date'}">${label} ${esc(shortDate(day))}</span>`;
+}
+
 function jobsCategoryRow(c) {
   const pct = c.pct ?? 0;
   const state = pct >= 1 ? ' over' : pct >= 0.9 ? ' near' : '';
@@ -7157,7 +7165,7 @@ function jobsCategoryRow(c) {
   if (c.legacy) {
     return `<li class="job-cat legacy-item${state}" data-log-key="${esc(c.key)}">
     <div class="job-cat-head"><span class="title"><a href="${esc(me.jiraBaseUrl)}/browse/${esc(c.key)}" target="_blank" rel="noopener">${esc(c.key)}</a> ${esc(c.summary)}</span>
-      <span class="cat-meta">${status}${jobsPeopleHtml(c, 'md')}</span></div>
+      <span class="cat-meta">${jobDue(c)}${status}${jobsPeopleHtml(c, 'md')}</span></div>
     ${c.estimateSeconds ? `<div class="bar"><span style="width:${Math.min(100, Math.round(pct * 100))}%"></span></div>` : ''}
     <div class="job-cat-foot"><span class="sub">${c.estimateSeconds ? `${hoursShort(c.loggedSeconds)} of ${hoursShort(c.estimateSeconds)}, ${Math.round(pct * 100)}%` : `${hoursShort(c.loggedSeconds)} logged, no estimate`}.</span>
       <span class="cat-foot-actions">${count}<button class="chip-btn job-sub-log" data-jobs-log='${esc(JSON.stringify({ issueId: c.id, key: c.key, title: c.summary, sublabel: c.status || '' }))}'>Log time</button></span></div>
@@ -7178,7 +7186,7 @@ function jobsCategoryRow(c) {
       : `<button class="chip-btn" data-jobs-dispute="${esc(c.id)}">Dispute</button>`;
   return `<li class="job-cat${state}">
     <div class="job-cat-head"><span class="title">${catIcon(c.discipline)}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(c.key)}" target="_blank" rel="noopener">${esc(c.key)}</a> ${name}</span>
-      <span class="cat-meta">${status}<span class="elo-pill" title="Job ELO">${c.jobElo ? n(Math.round(c.jobElo)) : '—'}</span>${jobsPeopleHtml(c, 'md')}</span></div>
+      <span class="cat-meta">${jobDue(c)}${status}<span class="elo-pill" title="Job ELO">${c.jobElo ? n(Math.round(c.jobElo)) : '—'}</span>${jobsPeopleHtml(c, 'md')}</span></div>
     <div class="bar"><span style="width:${Math.min(100, Math.round(pct * 100))}%"></span></div>
     <div class="job-cat-foot"><span class="sub">${hoursShort(c.loggedSeconds)} of ${hoursShort(c.estimateSeconds)}${c.estimateSeconds ? `, ${Math.round(pct * 100)}%` : ''}${c.unscored ? '. Difficulty not set' : ''}${notes ? `. ${notes}` : ''}</span>
       <span class="cat-foot-actions">${count}${jobsDocChip(c)}${action}</span></div>
@@ -7441,7 +7449,7 @@ async function jobsHomeHtml() {
   const orders = shown.map((o) => `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
       <div class="job-order-top">
         <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
-          <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span></p>
+          <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span>${jobDue(o, 'Order due')}</p>
       </div>
       <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
       ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
@@ -15610,7 +15618,38 @@ function pscUpdateChips(d) {
   return out.join('');
 }
 
+// Compact display: a ticket is one clear row, with only what's needed to see it and act on it.
+const compactOn = () => document.documentElement.classList.contains('compact');
+function pscRowHead({ triage = false } = {}) {
+  return triage
+    ? '<div class="psc-row psc-row-head tri" aria-hidden="true"><span>Ticket</span><span>Summary</span><span>Organization</span><span>Assigned to</span><span></span></div>'
+    : '<div class="psc-row psc-row-head" aria-hidden="true"><span>Ticket</span><span>Summary</span><span>Customer</span><span>Assigned to</span><span>Status</span><span></span><span></span></div>';
+}
+function pscRowHtml(d, { triage = false } = {}) {
+  const search = `${d.key} ${d.summary} ${d.customer || ''} ${d.org || ''} ${d.assignee || ''} ${d.type}`.toLowerCase();
+  const open = `data-psc-open="${esc(d.key)}" data-search="${esc(search)}" tabindex="0" role="button" aria-label="${esc(d.key)} ${esc(d.summary)}"`;
+  const summary = `<span class="psc-row-summary" title="${esc(d.summary)}">${esc(d.summary)}</span>`;
+  if (triage) {
+    const pickup = d.missing.includes('response') || d.assigneeId !== pscData?.me;
+    return `<article class="psc-row tri" ${open}>
+      <span class="psc-row-key">${esc(d.key)}</span>${summary}
+      <span class="psc-row-field">${d.missing.includes('org') ? pscOrgSelect(d) : `<span class="psc-row-text">${esc(d.org || d.customer || '')}</span>`}</span>
+      <span class="psc-row-field">${pscPeopleSelect(d)}</span>
+      <span class="psc-row-buttons">${pickup ? `<button class="btn" data-psc-pickup="${esc(d.key)}">I'm on it</button>` : ''}${pscQuickHand(d)}</span>
+    </article>`;
+  }
+  return `<article class="psc-row s-${d.state}" ${open}>
+      <span class="psc-row-key">${esc(d.key)}</span>${summary}
+      <span class="psc-row-text" title="${esc(d.customer || '')}">${d.customer ? esc(d.customer) : '<span class="muted">No customer</span>'}</span>
+      <span class="psc-row-field">${d.state === 'resolved' ? `<span class="psc-row-text">${esc(d.assignee || '')}</span>` : pscPeopleSelect(d)}</span>
+      <span class="psc-row-field">${pscRowStatus(d)}</span>
+      <span class="psc-row-state">${pscStatePill(d)}</span>
+      <span class="psc-row-buttons">${pscCanResolve(d) ? `<button class="btn secondary" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}${pscQuickHand(d)}</span>
+    </article>`;
+}
+
 function pscCardHtml(d, { triage = false } = {}) {
+  if (compactOn()) return pscRowHtml(d, { triage });
   const search = `${d.key} ${d.summary} ${d.customer || ''} ${d.org || ''} ${d.assignee || ''} ${d.type}`.toLowerCase();
   return `<article class="card psc-card s-${d.state}" data-psc-open="${esc(d.key)}" data-search="${esc(search)}" tabindex="0" role="button" aria-label="${esc(d.key)} ${esc(d.summary)}">
       <div class="psc-top"><span class="psc-key">${esc(d.key)}</span><span class="muted">${esc(d.type)}${d.priority ? ` · ${esc(d.priority)}` : ''}${d.copyOf ? ` · from ${esc(d.copyOf)}` : ''}</span>${pscStatePill(d)}${triage ? '' : pscRowStatus(d)}</div>
@@ -15640,7 +15679,8 @@ function pscQuickHand(d) {
 
 function pscPeopleSelect(d) {
   const people = pscData?.people || [];
-  return `<select data-psc-assign="${esc(d.key)}" aria-label="Assign ${esc(d.key)}"><option value="">${d.assignee ? `Assigned to ${esc(d.assignee)}` : 'Assign to…'}</option>
+  const first = compactOn() ? (d.assignee ? esc(d.assignee) : 'Choose someone…') : d.assignee ? `Assigned to ${esc(d.assignee)}` : 'Assign to…';
+  return `<select data-psc-assign="${esc(d.key)}" aria-label="Assign ${esc(d.key)}"><option value="">${first}</option>
     ${people.map((p) => `<option value="${esc(p.id)}"${p.id === d.assigneeId ? ' disabled' : ''}>${esc(p.name)}${p.service ? '' : ' (not Service)'}</option>`).join('')}</select>`;
 }
 
@@ -15833,7 +15873,7 @@ async function pscPageHtml() {
         <dt>${esc(g.label)}</dt><dd>${g.items.length}</dd></div>`;
     const section = (g) => `<details class="psc-tri" id="psc-tri-${g.id}" data-psc-tri="${g.id}"${pscTriClosed.has(g.id) ? '' : ' open'}>
         <summary><h2 class="psc-group">${esc(g.label)} <span class="muted">(${g.items.length})</span></h2></summary>
-        <div class="psc-list">${g.items.map((d) => pscCardHtml(d, { triage: true })).join('') || `<div class="card"><p style="margin:0">${esc(g.empty)}</p></div>`}</div></details>`;
+        <div class="psc-list">${g.items.length ? `${compactOn() ? pscRowHead({ triage: true }) : ''}${g.items.map((d) => pscCardHtml(d, { triage: true })).join('')}` : `<div class="card"><p style="margin:0">${esc(g.empty)}</p></div>`}</div></details>`;
     return `${pscTabsHtml(data)}${pscHeadLine(data)}
       <dl class="stats con-stats psc-tri-stats">${groups.map(bubble).join('')}</dl>
       <p class="help">An item stays here until it has an Organization (on the PSC board), someone who has picked it up, and a first look. Items left with Richard Key or Simon Williams count as having no one until they've done something on them.</p>
@@ -15872,7 +15912,7 @@ async function pscPageHtml() {
       <label class="inline-check psc-check"><input type="checkbox" data-psc-snags${pscSnags ? ' checked' : ''}> Include Snags</label>
     </div>
     <p class="muted search-recheck" id="psc-recheck" role="status" hidden></p>
-    ${pscShow === 'resolved' ? `<div class="psc-list">${list.map((d) => pscCardHtml(d)).join('') || '<div class="card"><p style="margin:0">Nothing resolved in the last 30 days here.</p></div>'}</div>`
+    ${pscShow === 'resolved' ? `<div class="psc-list">${list.length && compactOn() ? pscRowHead() : ''}${list.map((d) => pscCardHtml(d)).join('') || '<div class="card"><p style="margin:0">Nothing resolved in the last 30 days here.</p></div>'}</div>`
       : pscWithNew(list, (d) => pscCardHtml(d), '<div class="card"><p style="margin:0">Nothing open here.</p></div>')}`;
 }
 
@@ -15882,10 +15922,11 @@ function pscWithNew(list, card, empty) {
   const now = Date.now();
   const fresh = list.filter((d) => now - Date.parse(d.created) < PSC_NEW_MS).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
   const rest = list.filter((d) => !fresh.includes(d));
-  if (!fresh.length) return `<div class="psc-list">${rest.map(card).join('') || empty}</div>`;
+  const head = compactOn() ? pscRowHead() : '';
+  if (!fresh.length) return `<div class="psc-list">${rest.length ? head + rest.map(card).join('') : empty}</div>`;
   return `<h2 class="psc-group">Raised in the last 24 hours <span class="muted">(${fresh.length})</span></h2>
-    <div class="psc-list">${fresh.map(card).join('')}</div>
-    ${rest.length ? `<h2 class="psc-group">Everything else <span class="muted">(${rest.length})</span></h2><div class="psc-list">${rest.map(card).join('')}</div>` : ''}`;
+    <div class="psc-list">${head}${fresh.map(card).join('')}</div>
+    ${rest.length ? `<h2 class="psc-group">Everything else <span class="muted">(${rest.length})</span></h2><div class="psc-list">${head}${rest.map(card).join('')}</div>` : ''}`;
 }
 
 // ---------- raising a PSC ----------
