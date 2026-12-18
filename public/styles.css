@@ -4401,3 +4401,6 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root.compact .con-table td, :root.compact .con-table th { padding-left: .45rem; padding-right: .45rem; }
 .con-table .con-row-period { min-width: 4.5rem; }
 .con-table .con-status { font-size: .82rem; }
+/* Home: every tile row lights up under the mouse, whichever shade it is. */
+:root.compact .tiles a.tile:hover, :root.compact .tiles > a.tile:nth-child(even):hover, :root.compact .tiles > :nth-child(even) a.tile:hover,
+:root.compact .tiles > :nth-child(odd) a.tile:hover { background: var(--tint); }

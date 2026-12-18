@@ -7267,7 +7267,7 @@ function subGuides(key, subs) {
 // Who a sub-task is with, changed there and then.
 function jobsSubAssignSelect(x) {
   const people = jobsAssignable.some((p) => p.id === x.assigneeId) || !x.assigneeId ? jobsAssignable : [{ id: x.assigneeId, name: x.assignee || 'Someone' }, ...jobsAssignable];
-  return `<select class="job-sub-assign" data-jobs-sub-assign="${esc(x.key)}" aria-label="Who ${esc(x.key)} is with"><option value="">Nobody</option>${people.map((p) =>
+  return `<select class="job-sub-assign" data-jobs-sub-assign="${esc(x.key)}" aria-label="Who ${esc(x.key)} is with"><option value="">Select Assignee</option>${people.map((p) =>
     `<option value="${esc(p.id)}"${p.id === x.assigneeId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
 }
 
@@ -7487,7 +7487,6 @@ async function jobsHomeHtml() {
       ${select('status', 'Status', 'Any status', statuses.map((x) => [x, x]))}
       <input type="search" id="jobs-search" placeholder="Search orders, customers or keys" aria-label="Search jobs"></div>
     ${timelineOrders ? `<div data-jobs-timeline>${jobsTimeline(timelineOrders)}</div>` : jobsScope === 'all' && teams.length > 1 ? '<p class="help">Pick a team to see its orders on a timeline.</p>' : ''}
-    <p class="help">Each category shows its status, job ELO, who it's assigned to and who else is involved (tap the faces for names), and the time logged against its estimate. Under it are its sub-tasks, each with a rough guide to its share of that time; only the category as a whole counts towards ELO. Tap a sub-task's status to move it on, or Log time to log to it. If a job has turned out harder than quoted, dispute it and your team lead will take a look; if no difficulty was set when it was quoted, work it out instead.</p>
     ${orders || empty}`;
 }
 
