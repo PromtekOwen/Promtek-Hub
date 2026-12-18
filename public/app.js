@@ -7166,7 +7166,7 @@ function jobsCategoryRow(c) {
   if (c.legacy) {
     return `<li class="job-cat legacy-item${state}" data-log-key="${esc(c.key)}">
     <div class="job-cat-head"><span class="title"><a href="${esc(me.jiraBaseUrl)}/browse/${esc(c.key)}" target="_blank" rel="noopener">${esc(c.key)}</a> ${esc(c.summary)}</span>
-      <span class="cat-meta">${jobDue(c)}${status}${jobsPeopleHtml(c, 'md')}</span></div>
+      <span class="cat-meta">${jobDue(c)}${jobsNamesText(c)}${status}${jobsPeopleHtml(c, 'md')}</span></div>
     ${c.estimateSeconds ? `<div class="bar"><span style="width:${Math.min(100, Math.round(pct * 100))}%"></span></div>` : ''}
     <div class="job-cat-foot"><span class="sub">${c.estimateSeconds ? `${hoursShort(c.loggedSeconds)} of ${hoursShort(c.estimateSeconds)}, ${Math.round(pct * 100)}%` : `${hoursShort(c.loggedSeconds)} logged, no estimate`}.</span>
       <span class="cat-foot-actions">${count}<button class="chip-btn job-sub-log" data-jobs-log='${esc(JSON.stringify({ issueId: c.id, key: c.key, title: c.summary, sublabel: c.status || '' }))}'>Log time</button></span></div>
@@ -7187,7 +7187,7 @@ function jobsCategoryRow(c) {
       : `<button class="chip-btn" data-jobs-dispute="${esc(c.id)}">Dispute</button>`;
   return `<li class="job-cat${state}">
     <div class="job-cat-head"><span class="title">${catIcon(c.discipline)}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(c.key)}" target="_blank" rel="noopener">${esc(c.key)}</a> ${name}</span>
-      <span class="cat-meta">${jobDue(c)}${status}<span class="elo-pill" title="Job ELO">${c.jobElo ? n(Math.round(c.jobElo)) : '—'}</span>${jobsPeopleHtml(c, 'md')}</span></div>
+      <span class="cat-meta">${jobDue(c)}${jobsNamesText(c)}${status}<span class="elo-pill" title="Job ELO">${c.jobElo ? n(Math.round(c.jobElo)) : '—'}</span>${jobsPeopleHtml(c, 'md')}</span></div>
     <div class="bar"><span style="width:${Math.min(100, Math.round(pct * 100))}%"></span></div>
     <div class="job-cat-foot"><span class="sub">${hoursShort(c.loggedSeconds)} of ${hoursShort(c.estimateSeconds)}${c.estimateSeconds ? `, ${Math.round(pct * 100)}%` : ''}${c.unscored ? '. Difficulty not set' : ''}${notes ? `. ${notes}` : ''}</span>
       <span class="cat-foot-actions">${count}${jobsDocChip(c)}${action}</span></div>
@@ -7421,16 +7421,32 @@ function jobsAssigneeOptions(data, names = jobsNames(data)) {
 // One order on the Jobs list: its categories, each with its sub-tasks, and its Documentation Check Phase.
 // In compact display each order starts folded to its header; a click drops its categories and sub-tasks down.
 const jobsOpenOrders = new Set();
+const jobsPersonName = (id) => ({ ...(condorJobsData?.people || {}), ...(jobsData?.people || {}) })[id]?.name || null;
+// Who a category (or order) is with, in words: the assignee, and how many more are involved.
+function jobsNamesText(x) {
+  const who = x.assignee ? jobsPersonName(x.assignee) || 'Someone' : null;
+  const more = (x.people || []).filter((id) => id !== x.assignee).length;
+  const all = [x.assignee, ...(x.people || [])].filter(Boolean).map((id) => jobsPersonName(id) || 'Someone');
+  return `<span class="job-names" title="${esc(all.join(', ') || 'Nobody yet')}">${who ? esc(who) : '<span class="muted">No assignee</span>'}${more ? ` <span class="muted">+${more}</span>` : ''}</span>`;
+}
 function jobsOrderCard(o, data, { involve = true } = {}) {
   const fold = compactOn();
   const open = !fold || jobsOpenOrders.has(o.key);
   const items = o.categories.length;
+  // What the order's header says when it's folded: how far on it is, the time against the estimate, and who's on it.
+  const doneCats = o.categories.filter((c) => c.done || c.statusCat === 'done').length;
+  const logged = o.categories.reduce((t, c) => t + (c.loggedSeconds || 0), 0);
+  const est = o.categories.reduce((t, c) => t + (c.estimateSeconds || 0), 0);
+  const who = [...new Set(o.categories.map((c) => c.assignee).filter(Boolean))].map((id) => jobsPersonName(id)).filter(Boolean);
+  const noun = o.legacy ? (items === 1 ? 'item' : 'items') : items === 1 ? 'category' : 'categories';
+  const foldInfo = [`${doneCats} of ${items} ${noun} done`, est ? `${hoursShort(logged)} of ${hoursShort(est)} logged` : logged ? `${hoursShort(logged)} logged` : '',
+    who.length ? `${who.slice(0, 3).join(', ')}${who.length > 3 ? ` +${who.length - 3}` : ''}` : ''].filter(Boolean).map(esc).join(' · ');
   return `<div class="card job-order${o.legacy ? ' legacy' : ''}${fold ? ' foldable' : ''}${open ? '' : ' folded'}" data-job-order data-order-key="${esc(o.key)}">
       <div class="job-order-top"${fold ? ` data-jobs-fold="${esc(o.key)}"` : ''}>
         ${fold ? `<button class="job-fold" data-jobs-fold="${esc(o.key)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} what's in ${esc(o.key)}"><span aria-hidden="true">▸</span></button>` : ''}
         <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
           <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span>${jobDue(o, 'Order due')}</p>
-        ${fold ? `<span class="job-fold-count">${items} ${o.legacy ? (items === 1 ? 'item' : 'items') : items === 1 ? 'category' : 'categories'}</span>` : ''}
+        ${fold ? `<span class="job-fold-count">${foldInfo}</span>` : ''}
       </div>
       <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
       ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
