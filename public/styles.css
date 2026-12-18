@@ -4112,3 +4112,80 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .season-shelf { position: absolute; left: 0; right: 0; bottom: -1px; height: 22px; pointer-events: none; }
 .season-shelf svg { display: block; width: 100%; height: 100%; }
 :root[data-theme="dark"] .season-shelf svg path:nth-of-type(2) { fill: #e9f1f7; }
+
+/* ---------- Compact display ----------
+   Chosen per person (Account and settings → Display, or on their employee record). Only on the home page and the
+   tiles everyone in the Service team can open: tight rows like a spreadsheet, small text, flat cards, little padding. */
+:root.compact { font-size: 14px; --radius: 5px; --shadow: none; }
+:root.compact body { font-size: 14px; line-height: 1.35; }
+:root.compact .top { padding-bottom: 1.4rem; }
+:root.compact .appbar { padding-top: calc(.3rem + env(safe-area-inset-top)); padding-bottom: .3rem; }
+:root.compact .band { padding-top: .45rem; }
+:root.compact .band h1 { font-size: 1.25rem; }
+:root.compact .band p { font-size: .85rem; margin-top: .1rem; }
+:root.compact main { margin-top: -1rem; padding-bottom: 2rem; }
+:root.compact h2 { font-size: 1rem; margin: 1rem 0 .4rem; }
+:root.compact h3 { font-size: .95rem; margin: .8rem 0 .35rem; }
+:root.compact p { margin: .35rem 0; }
+:root.compact .card { padding: .5rem .65rem; border: 1px solid var(--line); box-shadow: none; }
+:root.compact .help { font-size: .8rem; padding: .3rem .6rem .45rem; }
+:root.compact .muted.small, :root.compact small { font-size: .78rem; }
+/* Tables: Gmail-height rows, zebra stripes, headers that stay put. */
+:root.compact .table-wrap { border: 1px solid var(--line); box-shadow: none; }
+:root.compact table { font-size: .84rem; }
+:root.compact th, :root.compact td { padding: .18rem .5rem; line-height: 1.3; }
+:root.compact th { font-size: .74rem; text-transform: none; letter-spacing: 0; position: sticky; top: 0; background: var(--surface); z-index: 1; }
+:root.compact tbody tr:nth-child(even) > td { background: color-mix(in srgb, var(--surface) 94%, var(--ink)); }
+:root.compact tbody tr:hover > td { background: var(--tint); }
+:root.compact td small, :root.compact td .muted { font-size: .74rem; }
+:root.compact td .chip, :root.compact td .cat-status, :root.compact td .pill { padding: 0 .35rem; font-size: .72rem; margin-top: 0; }
+/* Buttons, fields and switches. */
+:root.compact .btn { padding: .25rem .6rem; border-radius: 5px; font-size: .85rem; min-height: 0; }
+:root.compact .btn.small { padding: .12rem .45rem; font-size: .78rem; }
+:root.compact input, :root.compact select, :root.compact textarea { padding: .22rem .45rem; border-radius: 4px; font-size: .86rem; }
+:root.compact select:not([multiple]) { padding-right: 1.6rem; background-position: right .35rem center; }
+:root.compact td input, :root.compact td select { padding: .08rem .3rem; font-size: .82rem; }
+:root.compact label { font-size: .82rem; gap: .12rem; }
+:root.compact .row { gap: .45rem; }
+:root.compact .segment { border-radius: 5px; }
+:root.compact .seg { padding: .2rem .55rem; font-size: .82rem; }
+:root.compact .chip { padding: 0 .45rem; font-size: .78rem; }
+:root.compact .chips { gap: .3rem; }
+/* The cell being edited, when moving down a column with the keyboard. */
+:root.compact td:focus-within { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+/* Home: the tiles as one tight list, a row each, like an inbox. */
+:root.compact #home-feed-host, :root.compact .feed { display: none; }
+:root.compact .tiles { display: block; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+:root.compact .tile { flex-direction: row; align-items: center; gap: .6rem; min-height: 0; padding: .2rem .6rem; border-radius: 0; box-shadow: none;
+  border-bottom: 1px solid var(--line); overflow: visible; }
+:root.compact .tiles > :last-child .tile, :root.compact .tiles > .tile:last-child { border-bottom: 0; }
+:root.compact .tiles > :nth-child(even) .tile, :root.compact .tiles > .tile:nth-child(even) { background: color-mix(in srgb, var(--surface) 96%, var(--ink)); }
+:root.compact a.tile:hover { transform: none; box-shadow: none; background: var(--tint); }
+:root.compact a.tile:active { transform: none; }
+:root.compact .tile-icon { width: 22px; height: 22px; border-radius: 5px; margin: 0; flex: none; }
+:root.compact .tile-icon svg { width: 14px; height: 14px; }
+:root.compact .tile strong { font-size: .9rem; flex: 0 0 13rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.compact .tile .detail { font-size: .82rem; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.compact .tile .badge { margin: 0 0 0 auto; }
+:root.compact .tile.construction { padding-top: .3rem; }
+:root.compact .tile.construction::before { height: 3px; }
+/* Search boxes with an icon keep room for it. */
+:root.compact .cl-search input { padding-left: 2rem; border-radius: 999px; }
+/* Customers: one row each, like a list in a spreadsheet. */
+:root.compact .cust-list { grid-template-columns: 1fr; gap: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+:root.compact .cust-card { flex-direction: row; align-items: center; gap: .8rem; padding: .15rem .6rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; }
+:root.compact .cust-card:nth-child(even) { background: color-mix(in srgb, var(--surface) 96%, var(--ink)); }
+:root.compact .cust-card:hover, :root.compact .cust-card:focus-visible { box-shadow: none; background: var(--tint); }
+:root.compact .cust-card.quiet { box-shadow: inset 3px 0 0 var(--danger); }
+:root.compact .cust-card-top { flex: 0 0 20rem; gap: .45rem; min-width: 0; }
+:root.compact .cust-name { flex-direction: row; align-items: baseline; gap: .45rem; white-space: nowrap; overflow: hidden; }
+:root.compact .cust-name strong { overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+:root.compact .cust-name .muted { font-size: .74rem; }
+:root.compact .cust-shield { width: 16px; height: 16px; }
+:root.compact .cust-counts { flex: none; gap: .2rem; }
+:root.compact .cust-count { padding: 0 .4rem; font-size: .74rem; }
+:root.compact .cust-when { flex: 0 0 11rem; font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.compact .cust-card-contact { flex: 1; min-width: 0; font-size: .78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root.compact .cust-card-contact small { display: inline; margin-right: .4rem; }
+:root.compact .cust-counts { flex: 0 0 11.5rem; flex-wrap: nowrap; white-space: nowrap; }

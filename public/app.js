@@ -1590,6 +1590,46 @@ function homeAdminInput(event) {
 // ---------- arranging tiles ----------
 
 let tilePrefs = { order: null, hidden: [], folders: [] };
+// Compact display: only on the home page and the tiles everyone in the Service team can open.
+const COMPACT_ROUTES = ['#/', '#/xp', '#/time', '#/condor', '#/quotes', '#/jobs', '#/obs', '#/pow', '#/customers', '#/assets', '#/content', '#/trainingdocs',
+  '#/coshh', '#/nearmiss', '#/psc', '#/contracts', '#/training', '#/calls', '#/it', '#/requests', '#/feedback', '#/vehicles', '#/eotq', '#/org'];
+let displayDensity = (() => { try { return localStorage.getItem('hub-density') === 'compact' ? 'compact' : 'comfortable'; } catch { return 'comfortable'; } })();
+function setDensity(d) {
+  displayDensity = d;
+  try { if (d === 'compact') localStorage.setItem('hub-density', d); else localStorage.removeItem('hub-density'); } catch { /* this time only */ }
+}
+// In compact display, editable cells work like a spreadsheet: Enter or ↓ goes to the same column in the next row,
+// Shift+Enter or ↑ to the row above (Tab still goes across). The field saves as it always does when it's left;
+// the next cell is found again after, in case the table was redrawn.
+const FIELD = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]), select:not([disabled]), textarea:not([disabled])';
+document.addEventListener('keydown', (event) => {
+  if (!document.documentElement.classList.contains('compact') || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  const field = event.target.closest?.(FIELD);
+  const cell = field?.closest('td');
+  if (!cell) return;
+  const tag = field.tagName, type = (field.type || '').toLowerCase();
+  let dir = 0;
+  if (event.key === 'Enter' && tag !== 'TEXTAREA') dir = event.shiftKey ? -1 : 1;
+  else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && tag === 'INPUT' && !['date', 'time', 'datetime-local', 'month', 'week'].includes(type)) dir = event.key === 'ArrowDown' ? 1 : -1;
+  if (!dir) return;
+  const table = cell.closest('table');
+  const tables = [...document.querySelectorAll('table')];
+  const at = { t: tables.indexOf(table), r: cell.parentElement.sectionRowIndex, c: cell.cellIndex, section: cell.parentElement.parentElement.tagName };
+  if (type === 'number' || event.key.startsWith('Arrow')) event.preventDefault();
+  setTimeout(() => {
+    const t = document.querySelectorAll('table')[at.t];
+    const body = t && [...t.children].find((x) => x.tagName === at.section);
+    const rows = body ? [...body.rows] : [];
+    for (let r = at.r + dir; r >= 0 && r < rows.length; r += dir) {
+      const next = rows[r].cells[at.c]?.querySelector(FIELD);
+      if (next) { next.focus(); if (next.select && next.tagName === 'INPUT') next.select(); next.scrollIntoView({ block: 'nearest' }); return; }
+    }
+  }, 0);
+});
+
+function applyDensity(route) {
+  document.documentElement.classList.toggle('compact', displayDensity === 'compact' && COMPACT_ROUTES.includes(route) && !me?.viewingAs);
+}
 let arrangeMode = false;
 
 // 'open', 'locked' (shown greyed out as under construction) or false (not shown).
@@ -1839,7 +1879,10 @@ function personEditHtml() {
       <div class="chips" style="margin-top:.5rem">${icons.map((icon) =>
         `<button class="chip${(p.icons || []).includes(icon.id) ? ' on' : ''}" data-person-icon="${esc(icon.id)}">${esc(icon.label)}</button>`).join('')}</div>`)}
 
-      ${sec('access', 'Access and teams', personAccessHtml(p))}
+      ${sec('access', 'Access and teams', `${personAccessHtml(p)}
+      <div class="row" style="margin-top:.75rem"><label>Display <select data-person="density">${[['comfortable', 'Comfortable'], ['compact', 'Compact: tight rows, like a spreadsheet']].map(([k, l]) =>
+        `<option value="${k}"${(p.density || 'comfortable') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
+      <p class="muted">Compact lays out the home page and the everyday tiles as tight rows. They can change it themselves under Account and settings.</p>`)}
 
       ${sec('hours', 'Working hours', `
       <div class="row" style="margin-top:.75rem">
@@ -18284,6 +18327,7 @@ function renderAccount() {
         <h4>Settings</h4>
         <ul class="menu">
           ${themeItemHtml()}
+          ${densityItemHtml()}
           ${notifyItemHtml()}
           <li><button data-account="refresh">${svgIcon('<path d="M20 11a8 8 0 10-2.3 5.7M20 5v6h-6"/>')}Refresh my XP</button></li>
           ${me.tablet ? '' : installItem}
@@ -18323,6 +18367,14 @@ band.addEventListener('click', (event) => {
   notifyOpen = null; notifyData = null; notifyDraft = null;
   render();
 });
+
+// Comfortable, or compact: tight rows like a spreadsheet, on the home page and the everyday tiles. Kept with them.
+function densityItemHtml() {
+  if (!me?.linked || me.viewingAs || me.tablet) return '';
+  return `<li class="theme-item"><span class="theme-label">${svgIcon('<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>')}Display</span>
+    <span class="segment theme-seg" role="group" aria-label="Display">${[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([k, l]) =>
+      `<button class="seg${displayDensity === k ? ' on' : ''}" data-account="density" data-value="${k}" aria-pressed="${displayDensity === k}">${l}</button>`).join('')}</span></li>`;
+}
 
 // Light, dark, or whatever the device is set to. Kept on this device.
 function themeItemHtml() {
@@ -18387,6 +18439,12 @@ accountDialog.addEventListener('click', async (event) => {
   }
   if (action === 'notify-test') { notifyTest(); return; }
   if (action === 'theme') { window.hubTheme?.set(item.dataset.value); renderAccount(); return; }
+  if (action === 'density') {
+    setDensity(item.dataset.value === 'compact' ? 'compact' : 'comfortable');
+    renderAccount(); render();
+    api('/api/prefs/display', { method: 'POST', body: JSON.stringify({ density: displayDensity }) }).catch((err) => toast(err.message));
+    return;
+  }
   if (action === 'viewas') return viewAsPicker();
   if (action === 'tablet-switch') { accountDialog.close(); return tabletLock(); }
   if (action === 'tablet-pin') return tabletPinForm();
@@ -19302,6 +19360,7 @@ async function render() {
       ? `<h1>${esc(notifyTileName(NOTIFY_TILES[route]))} notifications</h1><p>Choose what you hear about, and how.</p>${bandTools(route)}`
       : page.band() + bandTools(route);
   season(route === '#/' && !settingsOpen && !notifyOpen);
+  applyDensity(settingsOpen || notifyOpen ? null : route);
 
   // Anything slow gets a spinner, but only while it is still the newest render.
   // On the same page the content stays put, dimmed, so the scroll position isn't lost.
@@ -20964,6 +21023,7 @@ async function start() {
   }
   try { tilePrefs = { hidden: [], folders: [], ...(await api('/api/prefs/tiles')) }; } catch { /* defaults are fine */ }
   try { toursSeen = new Set((await api('/api/prefs/tours')).seen || []); } catch { /* no guides rather than repeating them */ }
+  try { if (!me.viewingAs) setDensity((await api('/api/prefs/display')).density === 'compact' ? 'compact' : 'comfortable'); } catch { /* as last time on this device */ }
   if (me.viewingAs) viewAsBar();
   if (me.tablet) tabletInUse();
   await render();

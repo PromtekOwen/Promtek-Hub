@@ -430,6 +430,20 @@ async function route(request, env, url, user) {
   }
 
   // Which guides this person has seen, so each runs once wherever they sign in.
+  // How the hub is laid out for them: comfortable (as everyone has it) or compact (tight rows, like a spreadsheet).
+  if (method === 'GET' && pathname === '/api/prefs/display') {
+    const row = await env.DB.prepare('SELECT density FROM user_prefs WHERE account_id = ?').bind(user.accountId || user.email).first().catch(() => null);
+    return json({ density: row?.density === 'compact' ? 'compact' : 'comfortable' });
+  }
+  if (method === 'POST' && pathname === '/api/prefs/display') {
+    const body = await request.json().catch(() => ({}));
+    const density = body.density === 'compact' ? 'compact' : 'comfortable';
+    await env.DB.prepare(
+      `INSERT INTO user_prefs (account_id, density, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(account_id) DO UPDATE SET density = excluded.density, updated_at = excluded.updated_at`
+    ).bind(user.accountId || user.email, density, new Date().toISOString()).run();
+    return json({ density });
+  }
   if (method === 'GET' && pathname === '/api/prefs/tours') {
     const row = await env.DB.prepare('SELECT tours_seen FROM user_prefs WHERE account_id = ?').bind(user.accountId || user.email).first();
     return json({ seen: row?.tours_seen ? JSON.parse(row.tours_seen) : [] });

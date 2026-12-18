@@ -106,6 +106,8 @@ export async function listPeople(env, { includeInactive = true } = {}) {
   ).all();
 
   const peaks = await peakElos(env);
+  const { results: dens } = await env.DB.prepare("SELECT account_id FROM user_prefs WHERE density = 'compact'").all().catch(() => ({ results: [] }));
+  const compact = new Set(dens.map((d) => d.account_id));
   return {
     people: results.map((e) => {
       const xp = (e.opening_xp || 0) + (e.ledger_xp || 0);
@@ -119,6 +121,7 @@ export async function listPeople(env, { includeInactive = true } = {}) {
         birthday: e.birthday || '',
         weeklyHours: e.weekly_hours ?? null,
         holidayDays: e.holiday_days ?? null,
+        density: compact.has(e.account_id) ? 'compact' : 'comfortable',
         chart: {
           level: e.chart_level || null, group: e.chart_group || null, covers: listOf(e.chart_covers),
           ceremonial: Boolean(e.chart_ceremonial), sa: Boolean(e.chart_sa), roles: listOf(e.chart_roles),
@@ -149,6 +152,13 @@ export async function listPeople(env, { includeInactive = true } = {}) {
       };
     }),
   };
+}
+
+// Their display: compact (tight rows, like a spreadsheet) or comfortable, as they'd set it themselves.
+async function saveDensity(env, accountId, density) {
+  if (density !== 'compact' && density !== 'comfortable') return;
+  await env.DB.prepare(`INSERT INTO user_prefs (account_id, density, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(account_id) DO UPDATE SET density = excluded.density, updated_at = excluded.updated_at`).bind(accountId, density, new Date().toISOString()).run().catch(() => {});
 }
 
 export async function savePerson(env, person) {
@@ -186,6 +196,7 @@ export async function savePerson(env, person) {
       cleanAvatar(person.avatar), clean(person.notes, 500), startDateOf(person.startDate), now).run();
     await saveBirthday(env, accountId, person);
     await saveHolidays(env, accountId, person);
+    await saveDensity(env, accountId, person.density);
     await saveHours(env, accountId, hours);
     await saveChart(env, accountId, chart);
     await forgetAnniversaries(env);
@@ -203,6 +214,7 @@ export async function savePerson(env, person) {
     icons, cleanAvatar(person.avatar), clean(person.notes, 500), startDateOf(person.startDate), person.active === false ? 0 : 1, now, accountId).run();
   await saveBirthday(env, accountId, person);
   await saveHolidays(env, accountId, person);
+  await saveDensity(env, accountId, person.density);
   await saveHours(env, accountId, hours);
   await saveChart(env, accountId, chart);
   await forgetAnniversaries(env);

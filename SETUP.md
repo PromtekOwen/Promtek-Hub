@@ -1798,6 +1798,13 @@ The document keeps Word's own look: only the text and pictures change. The conte
 - **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
 - Changes are recorded in the audit log, under Condor.
 
+## Part 35: Compact display
+
+Run `schema-119.sql` in the D1 console. Anyone can choose **Display: Comfortable / Compact** under Account and settings, and admins can set it on someone's employee record (Access and teams). It's kept with the person, so it follows them to any computer. Compact only changes the home page and the tiles everyone in the Service team can open (XP & rank, My time, Condor, Sales, Jobs, Obsolescence, Point of work, Customers, Assets, Content Library, Training Docs, COSHH, Near misses, PSC, Service contracts, Training & Policy, 8x8 calls, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, Company chart); everywhere else looks as usual. In Compact:
+- The home page is one tight list of tiles, a row each, with the greeting shrunk and the feed hidden.
+- Tables have short rows, small text, stripes and headers that stay put; Customers is a list of rows rather than cards.
+- In any table with fields in it, Enter or ↓ goes to the same column in the next row and Shift+Enter or ↑ to the row above, like a spreadsheet (Tab still goes across). Each field saves as it always does when it's left.
+
 ## Part 34: Status moves through Admin
 
 Every workflow the hub moves items in needs an **Admin** status that every status can move to, and that can move to every status (as the Quote workflow has). Whenever the hub moves an item's status, in any tile, and Jira either refuses the move (a condition or validator, say) or has no way from where the item is to where it should go, the hub moves it to Admin and then straight on to the status it was after. If the workflow has no Admin, nothing changes from before: the move is reported as refused. If Admin has no move to the status wanted, the item is left in Admin and the tile says so. Moves people choose themselves from Jira's list (Log time, Disputes) only go through Admin when Jira refuses the one chosen.

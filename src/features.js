@@ -249,6 +249,7 @@ export const FEATURES = [
   f('jobs', 'history-drive', 'Team leads, management and admins can add or change a job\'s Google Drive link from the History tab', '2026-11-28'),
   f('quotes', 'notinquoter', 'Quotes not found in Quoter are kept apart from the list and figures, in their own list that can be shown and hidden', '2026-11-28'),
   f('quotes', 'jirafollow', 'Quote items in Jira follow Quoter: Quote Sent once the quote is sent, then Quote Accepted, Rejected or Expired', '2026-11-28'),
+  f('xp', 'compact', 'A Compact display (Account and settings): the home page and everyday tiles as tight rows like a spreadsheet, moving down a column with Enter', '2026-11-28'),
   f('quotes', 'settingslists', 'The checklists, item options and supplier websites in quote settings are lists with Edit and Delete on each entry', '2026-11-28'),
   f('general', 'widescreen', 'The hub fills the whole screen on computers and tablets, and fits phones without scrolling sideways: wide tables become a card per row', '2026-11-28'),
   f('stock', 'workshopstation', 'The workshop PC, signed in as the tablet account, is a Workshop station: a board of what\'s due, ready to pick, running low and moved today, with a scan box for any code', '2026-11-28'),
