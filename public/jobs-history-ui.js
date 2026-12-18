@@ -92,7 +92,8 @@ export async function html() {
       <td class="num">${j.hours ? `${j.hours.toLocaleString('en-GB')} h` : '—'}</td>
       <td>${j.people.length ? `${esc(j.people.slice(0, 3).join(', '))}${j.people.length > 3 ? ` <span class="muted">+${j.people.length - 3}</span>` : ''}` : '—'}</td>
       <td class="num">${j.progressTo != null ? `${pct(j.progressFrom)} → <b>${pct(j.progressTo)}</b>` : '<span class="muted">—</span>'}</td>
-      <td>${j.statusAt ? dayText(localDay(j.statusAt)) : '—'}${j.done ? `<small class="muted">${j.done} finished</small>` : ''}</td>
+      <td class="jh-changes">${(j.changes || []).map((c) => `<span>${esc(c)}</span>`).join('') || '<span class="muted">—</span>'}</td>
+      <td>${j.statusAt ? dayText(localDay(j.statusAt)) : '—'}</td>
       <td>${j.status ? `<span class="cat-status">${esc(j.status)}</span>` : '—'}</td>
       <td class="jh-drive-cell">${S.editing === j.key ? `<span class="jh-drive-edit"><input type="url" data-jh-link value="${esc(j.drive || '')}" placeholder="https://drive.google.com/drive/folders/…" aria-label="Google Drive link for ${esc(j.key)}">
           <button class="btn small" data-jh-link-save="${esc(j.key)}"${S.saving ? ' disabled' : ''}>Save</button><button class="linklike" data-jh-link-cancel>Cancel</button>${j.driveSet ? `<button class="linklike bad" data-jh-link-clear="${esc(j.key)}">Take it off</button>` : ''}</span>`
@@ -114,10 +115,10 @@ export async function html() {
       <button class="btn secondary" data-jh-excel${list.length ? '' : ' disabled'}>Download as Excel</button>
     </div>
     ${S.error ? `<div class="card"><p class="bad" style="margin:0">${esc(S.error)}</p></div>` : `
-    <p class="muted jh-sum">${list.length.toLocaleString('en-GB')} job${list.length === 1 ? '' : 's'} made progress from ${dayText(S.from)} to ${dayText(S.to)}: ${Math.round(hours).toLocaleString('en-GB')} hours logged.${S.data.pending > 0 ? ` <span class="jh-reading">Reading ${S.data.pending.toLocaleString('en-GB')} more order${S.data.pending === 1 ? '' : 's'} from Jira…</span>` : ''}${S.data.setup ? ' <span class="bad">Progress from Jira needs schema-114.sql run in the D1 console; until then only jobs the WIP holds now are shown.</span>' : ''}${S.data.jiraError ? ' <span class="bad">Jira couldn\'t be read just now, so jobs from earlier in the year may be missing.</span>' : ''}</p>
+    <p class="muted jh-sum">${list.length.toLocaleString('en-GB')} job${list.length === 1 ? '' : 's'} made progress from ${dayText(S.from)} to ${dayText(S.to)}: ${Math.round(hours).toLocaleString('en-GB')} hours logged.${S.data.pending > 0 ? ` <span class="jh-reading">Reading ${S.data.pending.toLocaleString('en-GB')} more order${S.data.pending === 1 ? '' : 's'} from Jira…</span>` : ''}${S.data.setup ? ' <span class="bad">The History tab needs schema-117.sql (and any earlier schema files not yet run) run in the D1 console; until then it may miss jobs.</span>' : ''}${S.data.jiraError ? ' <span class="bad">Jira couldn\'t be read just now, so jobs from earlier in the year may be missing.</span>' : ''}</p>
     <div class="card qs-table-card"><div class="table-wrap"><table class="qs-table jh-table">
-      <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>Last status change</th><th>Status now</th><th>Google Drive</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="9" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div></div>`}
+      <thead><tr><th>Job</th><th>Customer</th><th>Team</th><th class="num">Hours</th><th>Who</th><th class="num">Progress</th><th>What changed</th><th>Last status change</th><th>Status now</th><th>Google Drive</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="10" class="muted">No jobs made progress in this period.</td></tr>'}</tbody></table></div></div>`}
   </div>`;
 }
 
@@ -131,13 +132,13 @@ async function excel() {
   const { writeBook } = await import('./xlsx-write.js');
   const head = { bold: true, fill: '1D3557', color: 'FFFFFF' };
   const base = H.jiraBase();
-  const rows = [['Job', 'Title', 'Customer', 'Team', 'Hours', 'Who', 'Progress at the start', 'Progress at the end', 'First time logged', 'Last time logged', 'Last status change', 'Finished in the period', 'Status now', 'Google Drive'].map((v) => ({ v, s: head })),
+  const rows = [['Job', 'Title', 'Customer', 'Team', 'Hours', 'Who', 'Progress at the start', 'Progress at the end', 'What changed', 'First time logged', 'Last time logged', 'Last status change', 'Items done in the period', 'Status now', 'Google Drive'].map((v) => ({ v, s: head })),
     ...shown().map((j) => [{ v: j.key, link: `${base}/browse/${j.key}` }, j.summary, j.customer, j.team || '', j.hours, j.people.join(', '),
-      j.progressTo != null ? { v: j.progressFrom ?? 0, s: { fmt: 'pct0' } } : '', j.progressTo != null ? { v: j.progressTo, s: { fmt: 'pct0' } } : '',
+      j.progressTo != null ? { v: j.progressFrom ?? 0, s: { fmt: 'pct0' } } : '', j.progressTo != null ? { v: j.progressTo, s: { fmt: 'pct0' } } : '', (j.changes || []).join('; '),
       j.first ? { v: j.first, s: { fmt: 'date' } } : '', j.last ? { v: j.last, s: { fmt: 'date' } } : '', j.statusAt ? { v: localDay(j.statusAt), s: { fmt: 'date' } } : '',
       j.done || '', j.status || '', j.drive ? { v: 'Open folder', link: j.drive } : '']),
   ];
-  const blob = writeBook([{ name: 'Job history', rows, widths: [14, 46, 28, 12, 8, 36, 11, 11, 12, 12, 14, 10, 16, 14], freeze: { rows: 1, cols: 1 }, filter: `A1:N${rows.length}` }]);
+  const blob = writeBook([{ name: 'Job history', rows, widths: [14, 46, 28, 12, 8, 36, 11, 11, 44, 12, 12, 14, 10, 16, 14], freeze: { rows: 1, cols: 1 }, filter: `A1:O${rows.length}` }]);
   await H.saveFile(blob, `Job_history_${S.from}_to_${S.to}.xlsx`);
 }
 

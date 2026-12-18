@@ -4102,5 +4102,6 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .jh-table td small { display: block; } .jh-row { cursor: pointer; }
 .jh-table td:first-child { min-width: 16rem; } .jh-drive { white-space: nowrap; font-weight: 600; }
 .jh-drive-cell { min-width: 11rem; } .jh-drive-cell .linklike { margin-left: .5rem; } .jh-drive-cell small { display: block; }
+.jh-changes { min-width: 13rem; max-width: 22rem; } .jh-changes span { display: block; font-size: .85rem; line-height: 1.35; }
 .jh-drive-edit { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; } .jh-drive-edit input { flex: 1 1 14rem; min-width: 12rem; } .jh-drive-edit .linklike { margin-left: 0; }
 .jh-sum { margin: .6rem 0; }
