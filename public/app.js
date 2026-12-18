@@ -1,4 +1,5 @@
 import { MODULES } from './modules.js';
+import { season } from './seasonal.js';
 import { TOURS } from './tours.js';
 import { suggestionsFor, closeDropdown } from './dropdown.js';
 import { listEditorHtml, listEditorClick } from './line-list.js';
@@ -19300,6 +19301,7 @@ async function render() {
     : notifyOpen === route
       ? `<h1>${esc(notifyTileName(NOTIFY_TILES[route]))} notifications</h1><p>Choose what you hear about, and how.</p>${bandTools(route)}`
       : page.band() + bandTools(route);
+  season(route === '#/' && !settingsOpen && !notifyOpen);
 
   // Anything slow gets a spinner, but only while it is still the newest render.
   // On the same page the content stays put, dimmed, so the scroll position isn't lost.

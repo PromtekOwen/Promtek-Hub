@@ -1798,6 +1798,10 @@ The document keeps Word's own look: only the text and pictures change. The conte
 - **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
 - Changes are recorded in the audit log, under Condor.
 
+## Part 32: Snow and fireworks
+
+Nothing to set up. The home page's coloured area has snow falling onto a shelf of snow along its bottom edge from 15 to 29 December, and fireworks from 30 December to 3 January, every year (by the date in the UK). They only show on the home page, stop while the hub's tab is in the background, and don't move for anyone whose device is set to reduce motion (the snow shelf still shows). To see either at another time of year, add `?season=snow` or `?season=fireworks` to the hub's address, before the `#`.
+
 ## Part 31: Jobs history
 
 The Jobs tile has two tabs: **Open jobs** (as before) and **History**: every job that had work done on it in a period. A job is in if, in the period:
