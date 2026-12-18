@@ -247,6 +247,7 @@ export const FEATURES = [
   f('wip', 'recmonth', 'The Recurring tab can look back at earlier months, and shows the value expected in the month', '2026-11-28'),
   f('jobs', 'history', 'A History tab: the jobs that made progress in any period (progress changed, time logged or a category finished), by team, with their progress, hours, who did them, a link to Jira and their Google Drive folder', '2026-11-28'),
   f('jobs', 'history-drive', 'Team leads, management and admins can add or change a job\'s Google Drive link from the History tab', '2026-11-28'),
+  f('jobs', 'subassign', 'Give each sub-task to someone (or no one) from its row, and rows shade in turn so they\'re easy to follow across', '2026-11-28'),
   f('quotes', 'notinquoter', 'Quotes not found in Quoter are kept apart from the list and figures, in their own list that can be shown and hidden', '2026-11-28'),
   f('quotes', 'jirafollow', 'Quote items in Jira follow Quoter: Quote Sent once the quote is sent, then Quote Accepted, Rejected or Expired', '2026-11-28'),
   f('xp', 'compact', 'A Compact display (Account and settings): the home page and everyday tiles as tight rows like a spreadsheet, moving down a column with Enter', '2026-11-28'),

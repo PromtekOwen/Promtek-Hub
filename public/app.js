@@ -7132,6 +7132,7 @@ function scoreRow(key, label, value, { quoted, name = 'jobs-score' } = {}) {
 
 const jobsCatInfo = new Map();   // category key -> what its sub-tasks need: discipline, estimate, older order or not
 let jobsWeights = null;           // the agreed weightings for sharing a category's time across its sub-tasks
+let jobsAssignable = [];          // who a sub-task can be given to
 let jobsFilter = { customer: '', assignee: '', status: '', team: '', category: '', country: '' };
 let jobsReuse = false;            // a filter changed: draw from the list already loaded
 let jobsZoom = 'weeks';           // the team timeline's scale
@@ -7263,6 +7264,13 @@ function subGuides(key, subs) {
   return subs.map((x, i) => ({ share: weights[i] / sum, seconds: info.estimateSeconds ? Math.round((info.estimateSeconds * weights[i]) / sum / 900) * 900 : null }));
 }
 
+// Who a sub-task is with, changed there and then.
+function jobsSubAssignSelect(x) {
+  const people = jobsAssignable.some((p) => p.id === x.assigneeId) || !x.assigneeId ? jobsAssignable : [{ id: x.assigneeId, name: x.assignee || 'Someone' }, ...jobsAssignable];
+  return `<select class="job-sub-assign" data-jobs-sub-assign="${esc(x.key)}" aria-label="Who ${esc(x.key)} is with"><option value="">Nobody</option>${people.map((p) =>
+    `<option value="${esc(p.id)}"${p.id === x.assigneeId ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
+}
+
 function jobsSubsHtml(key) {
   const subs = jobsSubs.get(key) || [];
   if (!subs.length) return '';
@@ -7274,6 +7282,7 @@ function jobsSubsHtml(key) {
     const log = { issueId: x.id, key: x.key, title: x.summary, sublabel: [x.type, x.status].filter(Boolean).join(', '), jobElo: info.jobElo };
     return `<li class="job-sub${x.statusCat === 'done' ? ' done' : ''}" data-log-key="${esc(x.key)}">
       <span class="job-sub-name">${x.assigneeId ? personAvatar(x.assigneeId, 'sm', x.assignee) : '<span class="pa pa-sm pa-none" title="No assignee">?</span>'}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(x.key)}" target="_blank" rel="noopener">${esc(x.key)}</a> ${esc(x.summary)}</span>
+      <span class="job-sub-who">${jobsSubAssignSelect(x)}</span>
       <span class="job-sub-time${over ? ' over' : ''}">${g.seconds ? `Estimate about <strong>${hoursShort(g.seconds)}</strong>, ` : ''}${hoursShort(x.loggedSeconds)} logged</span>
       <span class="job-sub-status"><button class="status-chip s-${esc(x.statusCat || 'new')}" data-jobs-sub-move="${esc(x.key)}" aria-haspopup="true">${esc(x.status || 'Status')} <span aria-hidden="true">▾</span></button>
         <button class="chip-btn job-sub-log" data-jobs-log='${esc(JSON.stringify(log))}'>Log time</button></span>
@@ -7293,8 +7302,9 @@ async function loadJobSubtasks() {
   const keys = [...new Set(slots.map((el) => el.dataset.jobsSubs).filter((k) => !jobsSubs.has(k)))];
   if (keys.length) {
     try {
-      const { byParent, weights } = await api(`/api/jobs/subtasks?keys=${encodeURIComponent(keys.join(','))}`);
+      const { byParent, weights, people } = await api(`/api/jobs/subtasks?keys=${encodeURIComponent(keys.join(','))}`);
       if (weights) jobsWeights = weights;
+      if (people) jobsAssignable = people;
       for (const k of keys) jobsSubs.set(k, byParent[k] || []);
     } catch { return; }
     // Someone picked by Assignee may only be on a sub-task, so the list is drawn again with them in.
@@ -14937,7 +14947,32 @@ async function contractsHtml() {
       <input type="search" id="con-search" data-jira-search value="${esc(conQuery)}" placeholder="Search customers or keys" aria-label="Search contracts">
     </div>
     <p class="muted search-recheck" id="con-recheck" role="status" hidden></p>
-    <div class="con-grid">${list.map((c) => conCardHtml(c, today)).join('') || '<div class="card"><p style="margin:0">No contracts here.</p></div>'}</div>`;
+    ${compactOn() && list.length ? conTableHtml(list, today) : `<div class="con-grid">${list.map((c) => conCardHtml(c, today)).join('') || '<div class="card"><p style="margin:0">No contracts here.</p></div>'}</div>`}`;
+}
+
+// Compact display: the contracts as a spreadsheet, a row each. Click a row to open it.
+function conTableHtml(list, today) {
+  const count = (x) => (x ? `${n(x.done)} of ${n(x.total)}` : '<span class="muted">—</span>');
+  const row = (c) => {
+    const t = c.tokens || {};
+    const search = `${c.customer} ${c.key} ${c.project} ${c.tier || ''} ${c.status}`.toLowerCase();
+    return `<tr class="con-row" data-con-open="${esc(c.key)}" data-search="${esc(search)}" tabindex="0" aria-label="${esc(c.customer)}, ${esc(c.status)}">
+      <td class="con-row-name">${esc(c.customer)}</td>
+      <td>${esc(c.key)}</td><td>${esc(c.tier || '')}</td>
+      <td>${conStatus(c.status)}${c.bankHoliday ? ` ${bankHolidayIcon()}` : ''}</td>
+      <td>${fullDate(c.start)} to ${fullDate(c.end)}</td><td>${fullDate(c.renewal)}</td>
+      ${c.live ? `<td class="num">${count(c.visits)}</td><td class="num">${count(c.calibration)}</td><td class="num">${count(c.obsolescence)}</td>
+        <td class="num">${t.total ? `<b>${n(t.free)}</b>${t.overdraft ? ` <span class="con-od">${n(t.overdraft)} over</span>` : ''}` : '<span class="muted">—</span>'}</td><td class="num">${t.total ? n(t.allocated) : ''}</td><td class="num">${t.total ? n(t.spent) : ''}</td>
+        <td class="num">${t.total ? n(t.total) : ''}</td>
+        <td class="num">${c.clock ? duration(c.clock.towardsNext) : ''}</td>`
+      : '<td colspan="8" class="muted">Visits and tokens show once the contract is confirmed</td>'}
+    </tr>`;
+  };
+  return `<div class="table-wrap con-table"><table>
+      <thead><tr><th>Customer</th><th>Contract</th><th>Tier</th><th>Status</th><th>Dates</th><th>Renewal</th>
+        <th class="num">Visits</th><th class="num">Calibration</th><th class="num">Obsolescence</th>
+        <th class="num">Tokens free</th><th class="num">Allocated</th><th class="num">Used</th><th class="num">Total</th><th class="num">To next</th></tr></thead>
+      <tbody>${list.map(row).join('')}</tbody></table></div>`;
 }
 
 // The time that used a token, item by item, ready to show a customer who asks where their
@@ -19553,6 +19588,22 @@ view.addEventListener('input', (event) => {
 });
 
 view.addEventListener('change', async (event) => {
+  if (event.target.matches?.('[data-jobs-sub-assign]')) {
+    const sel = event.target;
+    const key = sel.dataset.jobsSubAssign;
+    sel.disabled = true;
+    api('/api/jobs/sub-assignee', { method: 'POST', body: JSON.stringify({ key, accountId: sel.value || null }) }).then((r) => {
+      for (const [parent, subs] of jobsSubs) {
+        const x = subs.find((s) => s.key === key);
+        if (!x) continue;
+        x.assigneeId = r.assigneeId; x.assignee = r.assignee;
+        const slot = view.querySelector(`[data-jobs-subs="${CSS.escape(parent)}"]`);
+        if (slot) slot.innerHTML = jobsSubsHtml(parent);
+      }
+      toast(r.assignee ? `${key} is with ${r.assignee}` : `${key} is with nobody now`);
+    }).catch((err) => { toast(err.message); sel.disabled = false; });
+    return;
+  }
   if (event.target.matches?.('[data-jobs-filter]')) { jobsFilter[event.target.dataset.jobsFilter] = event.target.value; jobsReuse = true; render(); return; }
   if (event.target.matches?.('[data-psc-assignee]')) { pscWho = event.target.value ? `id:${event.target.value}` : 'all'; render(); return; }
   if (event.target.dataset?.obsField !== undefined && obsSurvey) {

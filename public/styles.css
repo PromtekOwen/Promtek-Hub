@@ -537,7 +537,7 @@ label.linklike { cursor: pointer; }
 .job-subs-box summary { cursor: pointer; font-size: .9rem; color: var(--muted); font-weight: 600; }
 .job-sub-none { margin: .35rem 0; }
 .list .job-sub-list { list-style: none; margin: 0; padding: 0; }
-.list .job-sub-list li.job-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .2rem .6rem; padding: .45rem 0; border-top: 1px dashed var(--line); font-size: .92rem; }
+.list .job-sub-list li.job-sub { display: grid; grid-template-columns: minmax(0, 1fr) 12rem 15rem 13rem; align-items: center; gap: .2rem .6rem; padding: .45rem 0; border-top: 1px dashed var(--line); font-size: .92rem; }
 .job-sub.done .job-sub-name { color: var(--muted); }
 .job-sub-name { min-width: 0; overflow-wrap: anywhere; }
 .job-sub-time { white-space: nowrap; color: var(--muted); }
@@ -4368,3 +4368,36 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root.compact .job-order-head { font-size: 1rem; }
 :root.compact .psc-list { overflow-x: auto; }
 @media (max-width: 1250px) { .psc-row:not(.tri) { grid-template-columns: 6.5rem minmax(10rem, 1fr) 11rem 11rem 7rem 13rem; } .psc-row:not(.tri) > :nth-child(3) { display: none; } }
+
+/* Jobs (both displays): rows shade in turn, so the eye can follow a row across to its details on the right. */
+.job-order .list > li.job-cat:nth-child(even) { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.job-sub-list > li.job-sub:nth-child(even) { background: color-mix(in srgb, var(--ink) 4.5%, transparent); }
+.job-order .list > li.job-cat:hover, .job-sub-list > li.job-sub:hover { background: color-mix(in srgb, var(--blue) 9%, transparent); }
+.list .job-sub-list li.job-sub { padding-left: .4rem; padding-right: .4rem; border-radius: 4px; }
+.job-sub-who select { width: 100%; font-size: .88rem; padding: .2rem .4rem; }
+:root.compact .list .job-sub-list li.job-sub { grid-template-columns: minmax(0, 1fr) 13rem 16rem 14rem; padding: .22rem .4rem; }
+:root.compact .job-order .list > li.job-cat:nth-child(even), :root.compact .job-order .list > li.job-cat:nth-child(odd) { background: none; }
+:root.compact .job-order .list > li.job-cat:nth-child(even) { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+:root.compact .job-sub-list > li.job-sub:nth-child(even) { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+:root.compact .job-sub-who select { min-height: 30px; font-size: .92rem; }
+/* Category icons a size up in compact. */
+:root.compact .cat-icon { height: 22px; vertical-align: -5px; margin-right: .4rem; }
+/* Home tile rows: bigger and easier to hit. */
+:root.compact .tile { padding: .5rem .8rem; gap: .8rem; }
+:root.compact .tile-icon { width: 30px; height: 30px; border-radius: 7px; }
+:root.compact .tile-icon svg { width: 18px; height: 18px; }
+:root.compact .tile strong { font-size: 1.08rem; flex-basis: 15rem; }
+:root.compact .tile .detail { font-size: 1rem; }
+/* Service contracts in compact: a spreadsheet. */
+.con-table tr.con-row { cursor: pointer; }
+.con-table .con-row-name { font-weight: 700; }
+.con-table .con-row-period { min-width: 6rem; }
+.con-table .con-period { margin: 0; }
+.con-table td { white-space: nowrap; }
+:root.compact .con-table td { padding: .32rem .55rem; font-size: .95rem; }
+:root.compact .con-table th { padding: .3rem .55rem; }
+.job-sub-time { text-align: right; }
+.job-sub-status { justify-content: flex-end; }
+:root.compact .con-table td, :root.compact .con-table th { padding-left: .45rem; padding-right: .45rem; }
+.con-table .con-row-period { min-width: 4.5rem; }
+.con-table .con-status { font-size: .82rem; }

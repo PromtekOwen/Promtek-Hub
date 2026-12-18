@@ -172,8 +172,8 @@ export default {
         if (viewer?.viewingAs.editing) {
           // Owen, helping: changes go through as them, each noted in the audit log as made by him.
           viewer.helpedBy = { name: real.employee?.name || real.email, email: real.email };
-          // Their display (comfortable or compact) can be set for them; their other preferences are theirs.
-          if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/prefs/') && url.pathname !== '/api/prefs/display') return json({ ok: true });
+          // Their display (comfortable or compact) and their tile layout can be set for them; their other preferences are theirs.
+          if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/prefs/') && !['/api/prefs/display', '/api/prefs/tiles'].includes(url.pathname)) return json({ ok: true });
           if (['/api/tablet/pin'].includes(url.pathname) || url.pathname.startsWith('/api/jira-connect')) return json({ error: 'That has to be done by them, from their own sign-in.' }, 403);
           // In Jira the change is Owen's, not theirs.
           const acting = !['GET', 'HEAD'].includes(request.method) && real.accountId && JiraAuth.configured(env) && JiraAuth.actsAsUser(request.method, url.pathname)
@@ -1205,6 +1205,7 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/jobs/subtasks') return json(await Disputes.subtasksOf(env, url.searchParams.get('keys')));
     if (method === 'GET' && pathname === '/api/jobs/transitions') return json(await Disputes.transitionsOf(env, url.searchParams.get('key'), user));
     if (method === 'POST' && pathname === '/api/jobs/transition') return json(await Disputes.transition(env, user, body));
+    if (method === 'POST' && pathname === '/api/jobs/sub-assignee') return json(await Disputes.setSubAssignee(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/difficulty') return json(await Disputes.setDifficulty(env, user, body));
     if (method === 'GET' && pathname === '/api/approvals') {
       const [disputes, modifiers, supervised, countChecks] = await Promise.all([

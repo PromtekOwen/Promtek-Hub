@@ -243,8 +243,30 @@ export async function subtasksOf(env, keys) {
         assignee: f.assignee?.displayName || null, assigneeId: f.assignee?.accountId || null });
     }
   }
-  // The weights agreed for sharing a category's time across its sub-tasks, as a guide.
-  return { byParent, weights: STAGE_WEIGHTS };
+  // The weights agreed for sharing a category's time across its sub-tasks, as a guide; and who a sub-task can be given to.
+  return { byParent, weights: STAGE_WEIGHTS, people: await assignable(env) };
+}
+
+// Everyone active with a Jira account: who a sub-task can be given to.
+async function assignable(env) {
+  const { results } = await env.DB.prepare("SELECT account_id, name FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending-%' ORDER BY name").all().catch(() => ({ results: [] }));
+  return results.map((e) => ({ id: e.account_id, name: e.name }));
+}
+
+// Giving a sub-task to someone (or no one) from the Jobs tile. It's changed in Jira, as them where they've connected it.
+export async function setSubAssignee(env, viewer, { key, accountId }) {
+  const { k, issue } = await subtaskOnly(env, key);
+  let name = null;
+  if (accountId) {
+    const emp = await env.DB.prepare('SELECT account_id, name FROM employees WHERE account_id = ? AND active = 1').bind(String(accountId)).first();
+    if (!emp || /^pending-/.test(emp.account_id)) throw new Error('That person can\'t be given work in Jira yet.');
+    name = emp.name;
+  }
+  const before = await getIssue(env, k, ['assignee']).catch(() => null);
+  await jira(env, `/rest/api/3/issue/${encodeURIComponent(k)}/assignee`, { method: 'PUT', body: JSON.stringify({ accountId: accountId ? String(accountId) : null }) });
+  await record(env, viewer, { area: 'Jobs', action: 'assigned a sub-task', subjectType: 'jira', subjectId: k, label: `${k} ${issue.fields?.summary || ''}`,
+    changes: [{ label: 'Assignee', before: before?.fields?.assignee?.displayName || 'Nobody', after: name || 'Nobody' }] }).catch(() => {});
+  return { ok: true, key: k, assigneeId: accountId || null, assignee: name };
 }
 
 // Only sub-tasks in the customer projects are moved from here.
