@@ -172,7 +172,8 @@ export default {
         if (viewer?.viewingAs.editing) {
           // Owen, helping: changes go through as them, each noted in the audit log as made by him.
           viewer.helpedBy = { name: real.employee?.name || real.email, email: real.email };
-          if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/prefs/')) return json({ ok: true });
+          // Their display (comfortable or compact) can be set for them; their other preferences are theirs.
+          if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/prefs/') && url.pathname !== '/api/prefs/display') return json({ ok: true });
           if (['/api/tablet/pin'].includes(url.pathname) || url.pathname.startsWith('/api/jira-connect')) return json({ error: 'That has to be done by them, from their own sign-in.' }, 403);
           // In Jira the change is Owen's, not theirs.
           const acting = !['GET', 'HEAD'].includes(request.method) && real.accountId && JiraAuth.configured(env) && JiraAuth.actsAsUser(request.method, url.pathname)

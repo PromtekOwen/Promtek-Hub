@@ -1596,6 +1596,8 @@ const COMPACT_ROUTES = ['#/', '#/xp', '#/time', '#/condor', '#/quotes', '#/jobs'
 let displayDensity = (() => { try { return localStorage.getItem('hub-density') === 'compact' ? 'compact' : 'comfortable'; } catch { return 'comfortable'; } })();
 function setDensity(d) {
   displayDensity = d;
+  // Viewing as someone shows their display without changing this device's.
+  if (me?.viewingAs) return;
   try { if (d === 'compact') localStorage.setItem('hub-density', d); else localStorage.removeItem('hub-density'); } catch { /* this time only */ }
 }
 // In compact display, editable cells work like a spreadsheet: Enter or ↓ goes to the same column in the next row,
@@ -1628,7 +1630,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 function applyDensity(route) {
-  document.documentElement.classList.toggle('compact', displayDensity === 'compact' && COMPACT_ROUTES.includes(route) && !me?.viewingAs);
+  document.documentElement.classList.toggle('compact', displayDensity === 'compact' && COMPACT_ROUTES.includes(route));
 }
 let arrangeMode = false;
 
@@ -18370,7 +18372,7 @@ band.addEventListener('click', (event) => {
 
 // Comfortable, or compact: tight rows like a spreadsheet, on the home page and the everyday tiles. Kept with them.
 function densityItemHtml() {
-  if (!me?.linked || me.viewingAs || me.tablet) return '';
+  if (!me?.linked || me.tablet) return '';
   return `<li class="theme-item"><span class="theme-label">${svgIcon('<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>')}Display</span>
     <span class="segment theme-seg" role="group" aria-label="Display">${[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([k, l]) =>
       `<button class="seg${displayDensity === k ? ' on' : ''}" data-account="density" data-value="${k}" aria-pressed="${displayDensity === k}">${l}</button>`).join('')}</span></li>`;
@@ -21023,7 +21025,7 @@ async function start() {
   }
   try { tilePrefs = { hidden: [], folders: [], ...(await api('/api/prefs/tiles')) }; } catch { /* defaults are fine */ }
   try { toursSeen = new Set((await api('/api/prefs/tours')).seen || []); } catch { /* no guides rather than repeating them */ }
-  try { if (!me.viewingAs) setDensity((await api('/api/prefs/display')).density === 'compact' ? 'compact' : 'comfortable'); } catch { /* as last time on this device */ }
+  try { setDensity((await api('/api/prefs/display')).density === 'compact' ? 'compact' : 'comfortable'); } catch { /* as last time on this device */ }
   if (me.viewingAs) viewAsBar();
   if (me.tablet) tabletInUse();
   await render();

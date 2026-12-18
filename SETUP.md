@@ -1800,8 +1800,12 @@ The document keeps Word's own look: only the text and pictures change. The conte
 
 ## Part 35: Compact display
 
-Run `schema-119.sql` in the D1 console. Anyone can choose **Display: Comfortable / Compact** under Account and settings, and admins can set it on someone's employee record (Access and teams). It's kept with the person, so it follows them to any computer. Compact only changes the home page and the tiles everyone in the Service team can open (XP & rank, My time, Condor, Sales, Jobs, Obsolescence, Point of work, Customers, Assets, Content Library, Training Docs, COSHH, Near misses, PSC, Service contracts, Training & Policy, 8x8 calls, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, Company chart); everywhere else looks as usual. In Compact:
+Run `schema-119.sql` in the D1 console. Anyone can choose **Display: Comfortable / Compact** under Account and settings, and admins can set it on someone's employee record (Access and teams). Viewing the hub as someone shows it as they have it; while making changes as them, their Display can be changed for them from Account and settings. It's kept with the person, so it follows them to any computer. Compact only changes the home page and the tiles everyone in the Service team can open (XP & rank, My time, Condor, Sales, Jobs, Obsolescence, Point of work, Customers, Assets, Content Library, Training Docs, COSHH, Near misses, PSC, Service contracts, Training & Policy, 8x8 calls, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, Company chart); everywhere else looks as usual. In Compact:
 - The home page is one tight list of tiles, a row each, with the greeting shrunk and the feed hidden.
+- Jobs: each category is one row (name, status, ELO, people, progress, hours, then Documents and Dispute), with its sub-tasks as rows under it, each with its status menu and Log time.
+- PSC: a ticket per row (key, summary, customer and who, chips, state, status menu, then Resolve, Quote and Condor; on Triage, I'm on it and the assign and Organization boxes).
+- Sales: prospects, quotes and open quotes as rows; Quote status's figures as a slim strip.
+- Number bubbles at the top of tiles are one slim strip, explanations are one line (the rest on hover), and labels sit beside their dropdowns. Everything that can be edited or pressed normally still can.
 - Tables have short rows, small text, stripes and headers that stay put; Customers is a list of rows rather than cards.
 - In any table with fields in it, Enter or ↓ goes to the same column in the next row and Shift+Enter or ↑ to the row above, like a spreadsheet (Tab still goes across). Each field saves as it always does when it's left.
 
