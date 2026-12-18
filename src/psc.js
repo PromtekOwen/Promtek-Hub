@@ -612,7 +612,8 @@ async function readContext(env) {
     env.DB.prepare("SELECT * FROM contracts WHERE status IN ('In Contract', 'Requires Renewal', 'Required Renewal')").all().catch(() => ({ results: [] })),
     env.DB.prepare("SELECT * FROM contract_items WHERE kind = 'token'").all().catch(() => ({ results: [] })),
     env.DB.prepare('SELECT account_id, name, email, teams, team, chart_sa FROM employees WHERE active = 1').all(),
-    env.DB.prepare("SELECT issue_key, source_key FROM psc_handoffs WHERE status = 'done'").all().catch(() => ({ results: [] })),
+    // Marked for a quote or Condor Dev: gone from the tile straight away, while the hand-off goes through (unless an admin drops it).
+    env.DB.prepare("SELECT issue_key, source_key FROM psc_handoffs WHERE COALESCE(error, '') NOT LIKE '%(dropped by an admin)%'").all().catch(() => ({ results: [] })),
   ]);
   // Time the default assignees have logged on PSC items.
   const holders = emps.filter((e) => PLACEHOLDER_OWNERS.includes(String(e.name || '').trim().toLowerCase())).map((e) => e.account_id);
@@ -628,7 +629,7 @@ async function readContext(env) {
   try { bankHolidays = new Set((await holidaysFor(env)).map((h) => h.date)); } catch { /* none known */ }
   const match = orgMatcher(projects, manual);
   // Items in the Admin status are kept for the contracts tile, but aren't PSC work to show here.
-  // Turned into a quote or sent to Condor Dev: no longer PSC work, here or in the alerts.
+  // Turned into a quote or sent to Condor Dev (or on its way): no longer PSC work, here or in the alerts.
   const gone = new Set(handed.flatMap((h) => [h.issue_key, h.source_key]).filter(Boolean));
   const shown = pairCopies(items, match).filter((r) => !HIDDEN_STATUSES.includes(String(r.status || '').trim().toLowerCase()))
     .filter((r) => !gone.has(r.issue_key) && !gone.has(r.source?.issue_key));
@@ -781,7 +782,7 @@ export function describe(original, ctx, now = new Date().toISOString()) {
   return {
     id: row.issue_id, key: row.issue_key, project: row.project_key, summary: row.summary, type: row.issuetype, status: row.status,
     priority: row.priority, assignee: row.assignee_name, assigneeId: row.assignee_id, reporter: row.reporter_name,
-    created: row.created_at, resolvedAt: row.resolved_at, org: row.org, customer: customerName, customerKey,
+    created: row.created_at, updated: row.updated_at || null, resolvedAt: row.resolved_at, org: row.org, customer: customerName, customerKey,
     region: customerKey ? (ctx.projects.find((p) => p.key === customerKey)?.region || null) : null,
     orderWork: ORDER_TYPES.includes(row.issuetype),
     contract: contract ? { key: contract.issue_key, tier: contract.tier, status: contract.status, bankHoliday: Boolean(contract.bank_holiday),

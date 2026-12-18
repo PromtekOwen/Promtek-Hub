@@ -7419,11 +7419,18 @@ function jobsAssigneeOptions(data, names = jobsNames(data)) {
 }
 
 // One order on the Jobs list: its categories, each with its sub-tasks, and its Documentation Check Phase.
+// In compact display each order starts folded to its header; a click drops its categories and sub-tasks down.
+const jobsOpenOrders = new Set();
 function jobsOrderCard(o, data, { involve = true } = {}) {
-  return `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
-      <div class="job-order-top">
+  const fold = compactOn();
+  const open = !fold || jobsOpenOrders.has(o.key);
+  const items = o.categories.length;
+  return `<div class="card job-order${o.legacy ? ' legacy' : ''}${fold ? ' foldable' : ''}${open ? '' : ' folded'}" data-job-order data-order-key="${esc(o.key)}">
+      <div class="job-order-top"${fold ? ` data-jobs-fold="${esc(o.key)}"` : ''}>
+        ${fold ? `<button class="job-fold" data-jobs-fold="${esc(o.key)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} what's in ${esc(o.key)}"><span aria-hidden="true">▸</span></button>` : ''}
         <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
           <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span>${jobDue(o, 'Order due')}</p>
+        ${fold ? `<span class="job-fold-count">${items} ${o.legacy ? (items === 1 ? 'item' : 'items') : items === 1 ? 'category' : 'categories'}</span>` : ''}
       </div>
       <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
       ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
@@ -7558,6 +7565,17 @@ async function jobsDecideHtml() {
 }
 
 async function jobsClick(event) {
+  // Compact display: an order's header (or its arrow) folds and unfolds what's under it. Links in it still open Jira.
+  const foldEl = event.target.closest?.('[data-jobs-fold]');
+  if (foldEl && !event.target.closest('a')) {
+    const key = foldEl.dataset.jobsFold;
+    const card = foldEl.closest('[data-job-order]');
+    const open = card.classList.toggle('folded') === false;
+    if (open) jobsOpenOrders.add(key); else jobsOpenOrders.delete(key);
+    const btn = card.querySelector('.job-fold');
+    if (btn) { btn.setAttribute('aria-expanded', String(open)); btn.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} what's in ${key}`); }
+    return true;
+  }
   const zoom = event.target.closest?.('[data-jt-zoom]');
   if (zoom) { jobsZoom = zoom.dataset.jtZoom; jobsTimelineRefresh({ toToday: true }); return true; }
   // A bar on the timeline: its box, to change its dates or open it in Jira.
@@ -15593,7 +15611,7 @@ async function contractWarnClick(event) {
 
 // ---------- service items (PSCs) ----------
 
-let pscTab = 'open';            // triage, open, insights
+let pscTab = 'triage';          // triage, open, insights: opens on Triage
 let pscOpen = null;             // the item opened, by key
 let pscCustomer = '';
 let pscWho = 'all';             // all, mine, unassigned, or id:<account> for one person
@@ -15691,10 +15709,18 @@ function pscUpdateChips(d) {
 
 // Compact display: a ticket is one clear row, with only what's needed to see it and act on it.
 const compactOn = () => document.documentElement.classList.contains('compact');
+// When a ticket was raised: "Fri 18 Dec, 11:08", with the year when it isn't this one.
+function pscRaisedText(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const sameYear = d.toLocaleDateString('en-GB', { year: 'numeric', timeZone: 'Europe/London' }) === new Date().toLocaleDateString('en-GB', { year: 'numeric', timeZone: 'Europe/London' });
+  return `${d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }), timeZone: 'Europe/London' })}, ${hhmm(iso)}`;
+}
+
 function pscRowHead({ triage = false } = {}) {
   return triage
     ? '<div class="psc-row psc-row-head tri" aria-hidden="true"><span>Ticket</span><span>Summary</span><span>Organization</span><span>Assigned to</span><span></span></div>'
-    : '<div class="psc-row psc-row-head" aria-hidden="true"><span>Ticket</span><span>Summary</span><span>Customer</span><span>Assigned to</span><span>Status</span><span></span><span></span></div>';
+    : '<div class="psc-row psc-row-head" aria-hidden="true"><span>Ticket</span><span>Summary</span><span>Raised</span><span>Customer</span><span>Assigned to</span><span>Status</span><span></span><span></span></div>';
 }
 function pscRowHtml(d, { triage = false } = {}) {
   const search = `${d.key} ${d.summary} ${d.customer || ''} ${d.org || ''} ${d.assignee || ''} ${d.type}`.toLowerCase();
@@ -15711,6 +15737,7 @@ function pscRowHtml(d, { triage = false } = {}) {
   }
   return `<article class="psc-row s-${d.state}" ${open}>
       <span class="psc-row-key">${esc(d.key)}</span>${summary}
+      <span class="psc-row-text psc-row-raised">${esc(pscRaisedText(d.created))}</span>
       <span class="psc-row-text" title="${esc(d.customer || '')}">${d.customer ? esc(d.customer) : '<span class="muted">No customer</span>'}</span>
       <span class="psc-row-field">${d.state === 'resolved' ? `<span class="psc-row-text">${esc(d.assignee || '')}</span>` : pscPeopleSelect(d)}</span>
       <span class="psc-row-field">${pscRowStatus(d)}</span>
@@ -15725,6 +15752,7 @@ function pscCardHtml(d, { triage = false } = {}) {
   return `<article class="card psc-card s-${d.state}" data-psc-open="${esc(d.key)}" data-search="${esc(search)}" tabindex="0" role="button" aria-label="${esc(d.key)} ${esc(d.summary)}">
       <div class="psc-top"><span class="psc-key">${esc(d.key)}</span><span class="muted">${esc(d.type)}${d.priority ? ` · ${esc(d.priority)}` : ''}${d.copyOf ? ` · from ${esc(d.copyOf)}` : ''}</span>${pscStatePill(d)}${triage ? '' : pscRowStatus(d)}</div>
       <h3>${esc(d.summary)}</h3>
+      <p class="psc-raised">Raised ${esc(pscRaisedText(d.created))}</p>
       <p class="psc-meta">${pscTierBadge(d)}<span>${d.customer ? esc(d.customer) : '<b class="con-late">No customer</b>'}</span>
         <span class="muted">· ${d.assignee ? esc(d.assignee) : '<b>Unassigned</b>'}${triage ? ` · ${esc(d.status)}` : ''} · raised ${agoText(d.created)}</span></p>
       <div class="psc-chips">${pscResponseChip(d)}${pscUpdateChips(d)}${d.uncopied ? `<span class="psc-chip warn" title="It has an Organization but no copy in the customer's project has been found">Not copied to ${esc(d.customer || 'the customer')}'s project</span>` : ''}</div>
@@ -15956,11 +15984,15 @@ async function pscPageHtml() {
     .filter((d) => !pscTier || d.tier === pscTier)
     .filter((d) => pscWho === 'all' || (pscWho.startsWith('id:') ? d.assigneeId === pscWho.slice(3) : pscWho === 'mine' ? d.assigneeId === data.me : !d.assigneeId));
   const people = [...new Map(base.filter((d) => d.assigneeId).map((d) => [d.assigneeId, d.assignee || 'Someone'])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  // The last change to a ticket: in Jira, or a word from the team or the customer, whichever is latest.
+  const lastChange = (d) => Math.max(...[d.updated, d.lastTeam?.at, d.customerLast?.at, d.created].map((x) => Date.parse(x || '') || 0));
+  if (!['attention', 'newest', 'oldest', 'updated', 'quiet'].includes(pscSort)) pscSort = 'attention';
   const order = {
     attention: null,                   // the order the hub works out: late, waiting, then due soonest, higher contracts first
     oldest: (a, b) => Date.parse(a.created) - Date.parse(b.created),
     quiet: (a, b) => Date.parse(a.lastTeam?.at || a.created) - Date.parse(b.lastTeam?.at || b.created),
-    customer: (a, b) => String(a.customer || '~').localeCompare(String(b.customer || '~')) || a.rank - b.rank,
+    newest: (a, b) => Date.parse(b.created) - Date.parse(a.created),
+    updated: (a, b) => lastChange(b) - lastChange(a),
   };
   if (order[pscSort]) list = [...list].sort(order[pscSort]);
   const open = data.items.filter((d) => !d.orderWork && d.state !== 'resolved');
@@ -15977,7 +16009,7 @@ async function pscPageHtml() {
       <label class="con-tier">Assignee <select data-psc-assignee><option value="">Anyone</option>${people.map(([id, name]) => `<option value="${esc(id)}"${pscWho === `id:${id}` ? ' selected' : ''}>${esc(name)}${id === data.me ? ' (you)' : ''}</option>`).join('')}</select></label>
       <label class="con-tier">Contract <select data-psc-tier><option value="">All</option>${Object.entries(data.tiers).map(([k, t]) => `<option value="${k}"${pscTier === k ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
       <label class="con-tier">Customer <select data-psc-customer><option value="">All customers</option>${customers.map((c) => `<option${c === pscCustomer ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <label class="con-tier">Sort <select data-psc-sort>${[['attention', 'Needs attention'], ['oldest', 'Oldest first'], ['quiet', 'Longest without an update'], ['customer', 'Customer']].map(([k, l]) => `<option value="${k}"${pscSort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="con-tier">Sort <select data-psc-sort>${[['attention', 'Needs attention'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['updated', 'Most recently updated'], ['quiet', 'Longest without an update']].map(([k, l]) => `<option value="${k}"${pscSort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <input type="search" id="psc-search" data-jira-search value="${esc(pscQuery)}" placeholder="Search keys, summaries or people" aria-label="Search PSCs">
       <label class="inline-check psc-check"><input type="checkbox" data-psc-resolved${pscShow === 'resolved' ? ' checked' : ''}> Resolved</label>
       <label class="inline-check psc-check"><input type="checkbox" data-psc-snags${pscSnags ? ' checked' : ''}> Include Snags</label>
@@ -15989,15 +16021,18 @@ async function pscPageHtml() {
 
 // Items raised in the last 24 hours come first, newest first, whatever the order below.
 const PSC_NEW_MS = 24 * 3600 * 1000;
+// Then those raised in the past week (before the last 24 hours), newest first, then everything else in the order chosen.
 function pscWithNew(list, card, empty) {
   const now = Date.now();
-  const fresh = list.filter((d) => now - Date.parse(d.created) < PSC_NEW_MS).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
-  const rest = list.filter((d) => !fresh.includes(d));
+  const age = (d) => now - Date.parse(d.created);
+  const fresh = list.filter((d) => age(d) < PSC_NEW_MS).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+  const week = list.filter((d) => age(d) >= PSC_NEW_MS && age(d) < 7 * PSC_NEW_MS).sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
+  const rest = list.filter((d) => age(d) >= 7 * PSC_NEW_MS);
   const head = compactOn() ? pscRowHead() : '';
-  if (!fresh.length) return `<div class="psc-list">${rest.length ? head + rest.map(card).join('') : empty}</div>`;
-  return `<h2 class="psc-group">Raised in the last 24 hours <span class="muted">(${fresh.length})</span></h2>
-    <div class="psc-list">${head}${fresh.map(card).join('')}</div>
-    ${rest.length ? `<h2 class="psc-group">Everything else <span class="muted">(${rest.length})</span></h2><div class="psc-list">${head}${rest.map(card).join('')}</div>` : ''}`;
+  if (!fresh.length && !week.length) return `<div class="psc-list">${rest.length ? head + rest.map(card).join('') : empty}</div>`;
+  const group = (title, items) => (items.length ? `<h2 class="psc-group">${title} <span class="muted">(${items.length})</span></h2>
+    <div class="psc-list">${head}${items.map(card).join('')}</div>` : '');
+  return `${group('Raised in the last 24 hours', fresh)}${group('Raised in the past week', week)}${group('Everything else', rest)}`;
 }
 
 // ---------- raising a PSC ----------
@@ -19809,7 +19844,7 @@ const TILE_TABS = {
   '#/wip': [() => wipTab, (v) => { wipTab = v; }, 'summary'],
   '#/invoicing': [() => invTab, (v) => { invTab = v; }, 'invoices'],
   '#/contracts': [() => conTab, (v) => { conTab = v; }, 'contracts'],
-  '#/psc': [() => pscTab, (v) => { pscTab = v; }, 'open'],
+  '#/psc': [() => pscTab, (v) => { pscTab = v; }, 'triage'],
   '#/quotes': [() => quotesTab, (v) => { quotesTab = v; }, 'prospects'],
   '#/nearmiss': [() => nmTab, (v) => { nmTab = v; }, 'report'],
   '#/condor': [() => condorTab, (v) => { condorTab = v === 'day' ? 'jobs' : v; }, 'jobs'],

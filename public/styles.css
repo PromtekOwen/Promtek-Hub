@@ -4336,7 +4336,7 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root.compact .con-flag-list li .btn { white-space: nowrap; }
 /* PSC in compact: one clear row per ticket, with headings above the columns. */
 :root.compact .psc-list { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); overflow: visible; gap: 0; }
-.psc-row { display: grid; grid-template-columns: 6.5rem minmax(12rem, 1fr) 11rem 12rem 12rem 7.5rem 14rem; align-items: center; gap: 0 .75rem;
+.psc-row { display: grid; grid-template-columns: 6rem minmax(12rem, 1fr) 9rem 10rem 11rem 11rem 7rem 14rem; align-items: center; gap: 0 .6rem;
   padding: .4rem .75rem; border-bottom: 1px solid var(--line); border-left: 4px solid transparent; cursor: pointer; font-size: 1rem; }
 .psc-row.tri { grid-template-columns: 6.5rem minmax(12rem, 1fr) 15rem 13rem 17rem; }
 .psc-row:last-child { border-bottom: 0; }
@@ -4367,7 +4367,7 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root.compact .job-order-top { padding: .35rem .7rem; }
 :root.compact .job-order-head { font-size: 1rem; }
 :root.compact .psc-list { overflow-x: auto; }
-@media (max-width: 1250px) { .psc-row:not(.tri) { grid-template-columns: 6.5rem minmax(10rem, 1fr) 11rem 11rem 7rem 13rem; } .psc-row:not(.tri) > :nth-child(3) { display: none; } }
+@media (max-width: 1500px) { .psc-row:not(.tri) { grid-template-columns: 6rem minmax(12rem, 1fr) 9rem 11rem 11rem 7rem 14rem; } .psc-row:not(.tri) > :nth-child(4) { display: none; } }
 
 /* Jobs (both displays): rows shade in turn, so the eye can follow a row across to its details on the right. */
 .job-order .list > li.job-cat:nth-child(even) { background: color-mix(in srgb, var(--ink) 4%, transparent); }
@@ -4404,3 +4404,16 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 /* Home: every tile row lights up under the mouse, whichever shade it is. */
 :root.compact .tiles a.tile:hover, :root.compact .tiles > a.tile:nth-child(even):hover, :root.compact .tiles > :nth-child(even) a.tile:hover,
 :root.compact .tiles > :nth-child(odd) a.tile:hover { background: var(--tint); }
+.psc-raised { margin: 0 0 .25rem; font-size: .88rem; color: var(--muted); }
+.psc-row-raised { color: var(--muted); font-size: .92rem; }
+/* Jobs in compact: each order folded to its header until it's clicked. */
+.job-order.foldable .job-order-top { display: flex; align-items: center; gap: .55rem; cursor: pointer; }
+.job-order.foldable .job-order-top:hover { background: color-mix(in srgb, var(--blue) 12%, var(--tint)); }
+.job-order.folded > :not(.job-order-top) { display: none; }
+.job-order.folded .job-order-top { border-bottom: 0; }
+.job-fold { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--blue-deep); cursor: pointer; font-size: 1.25rem; line-height: 1; }
+.job-fold span { display: inline-block; transition: transform .15s ease; }
+.job-order:not(.folded) .job-fold span { transform: rotate(90deg); }
+.job-fold:hover { border-color: var(--blue); }
+.job-fold-count { margin-left: auto; flex: none; color: var(--muted); font-size: .9rem; font-weight: 600; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .job-fold span { transition: none; } }
