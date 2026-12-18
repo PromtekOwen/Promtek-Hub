@@ -73,7 +73,7 @@ export const FEATURES = [
   f('time', 'check', 'Check a week against Tempo, to pick up changes made outside the hub'),
 
   // Condor Dev
-  f('condor', 'day', 'Your development day from Bitbucket (commits, branches and pull requests), ready to log as time'),
+  f('condor', 'jobs', 'A Jobs tab: every open order to do with Condor, with its categories, sub-tasks, due dates and statuses, as on the Jobs tile', '2026-11-28'),
   f('condor', 'triage', 'Triage MES tickets and plan releases'),
   f('condor', 'capacity', 'Each person\'s Condor hours, working days and time away, for planning'),
   f('condor', 'plan', 'A plan for the release, written back to Jira as start and due dates and sprints once accepted'),

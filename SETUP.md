@@ -1798,6 +1798,10 @@ The document keeps Word's own look: only the text and pictures change. The conte
 - **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
 - Changes are recorded in the audit log, under Condor.
 
+## Part 36: Condor jobs
+
+The Condor tile (the Condor team's view) opens on **Jobs**, in place of My day: every open order to do with Condor, soonest due first. An order counts if its team is Condor or Condor Dev, it has a Condor category, it has a **Condor Development Phase** under it (open or done), or Condor is in its title (or a category's). Each is shown as on the Jobs tile: its categories with their status, ELO, people, due date and time against the estimate, the sub-tasks under them with their status menus, assignee boxes and Log time, and the Documentation Check Phase. Disputes and working out a difficulty open right there. **All Condor jobs** or **Mine** switch between everyone's and yours, and the search box narrows the list.
+
 ## Part 35: Compact display
 
 Run `schema-119.sql` in the D1 console. Anyone can choose **Display: Comfortable / Compact** under Account and settings, and admins can set it on someone's employee record (Access and teams). Viewing the hub as someone shows it as they have it; while making changes as them, their Display can be changed for them from Account and settings, and their tiles arranged for them (Arrange tiles), which saves for them. It's kept with the person, so it follows them to any computer. Compact only changes the home page and the tiles everyone in the Service team can open (XP & rank, My time, Condor, Sales, Jobs, Obsolescence, Point of work, Customers, Assets, Content Library, Training Docs, COSHH, Near misses, PSC, Service contracts, Training & Policy, 8x8 calls, IT support, Requests, Feedback, Vehicles, Employee of the Quarter, Company chart); everywhere else looks as usual. In Compact:

@@ -7335,7 +7335,7 @@ function jobsPeopleHtml(o, size = 'lg') {
   if (!o.assignee && !o.people.length) return `<div class="job-people"><span class="pa pa-${size} pa-none" title="No assignee">?</span></div>`;
   const shown = o.people.slice(0, 5);
   const more = o.people.length - shown.length;
-  const dir = jobsData?.people || {};
+  const dir = { ...(condorJobsData?.people || {}), ...(jobsData?.people || {}) };
   const name = (id) => esc(dir[id]?.name || '?');
   const label = [o.assignee ? `Assignee ${dir[o.assignee]?.name || ''}` : 'No assignee', o.people.length ? `${o.people.length} more involved` : ''].filter(Boolean).join(', ');
   return `<div class="job-people">
@@ -7418,6 +7418,19 @@ function jobsAssigneeOptions(data, names = jobsNames(data)) {
     .map((id) => [id, id === me.employee?.accountId ? `${names[id]} (you)` : names[id]]);
 }
 
+// One order on the Jobs list: its categories, each with its sub-tasks, and its Documentation Check Phase.
+function jobsOrderCard(o, data, { involve = true } = {}) {
+  return `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
+      <div class="job-order-top">
+        <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
+          <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span>${jobDue(o, 'Order due')}</p>
+      </div>
+      <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
+      ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
+      ${involve ? involveHtml('job', o.key, o.region, { involved: o.involved, people: o.involvedPeople }) : ''}
+      <span hidden>${(o.people || []).concat(o.assignee ? [o.assignee] : [], o.categories.flatMap((c) => [c.assignee, ...(c.people || [])])).filter(Boolean).map((id) => esc(data.people?.[id]?.name || '')).join(' ')}</span></div>`;
+}
+
 async function jobsHomeHtml() {
   let data = jobsData;
   let approvals = jobsApprovals;
@@ -7456,15 +7469,7 @@ async function jobsHomeHtml() {
     .filter(countryOk)
     .filter((o) => !jobsFilter.customer || (o.customer || 'No customer') === jobsFilter.customer)
     .filter((o) => !jobsFilter.assignee || jobsAssignees(o).has(jobsFilter.assignee)) : null;
-  const orders = shown.map((o) => `<div class="card job-order${o.legacy ? ' legacy' : ''}" data-job-order>
-      <div class="job-order-top">
-        <p class="job-order-head"><strong>${EPIC_ICON}<a href="${esc(me.jiraBaseUrl)}/browse/${esc(o.key)}" target="_blank" rel="noopener">${esc(o.key)}</a> ${esc(o.summary)}</strong>${o.status ? ` <span class="cat-status s-${o.statusCat === 'done' ? 'done' : o.statusCat === 'new' ? 'new' : 'indeterminate'}" title="The order's status in Jira">${esc(o.status)}</span>` : ''}
-          <span class="muted">${esc(o.customer || '')}${o.team ? `, ${esc(o.team)}` : ''}${o.legacy ? '. Older order, from before categories' : ''}</span>${jobDue(o, 'Order due')}</p>
-      </div>
-      <ul class="list plain">${o.categories.map(jobsCategoryRow).join('')}</ul>
-      ${jobsDocPhaseHtml(data.orders.find((x) => x.key === o.key) || o)}
-      ${involveHtml('job', o.key, o.region, { involved: o.involved, people: o.involvedPeople })}
-      <span hidden>${(o.people || []).concat(o.assignee ? [o.assignee] : [], o.categories.flatMap((c) => [c.assignee, ...(c.people || [])])).filter(Boolean).map((id) => esc(data.people?.[id]?.name || '')).join(' ')}</span></div>`).join('');
+  const orders = shown.map((o) => jobsOrderCard(o, data)).join('');
   const filtered = jobsFilter.customer || jobsFilter.assignee || jobsFilter.status || jobsFilter.team || jobsFilter.category || jobsFilter.country;
   const empty = filtered
     ? '<div class="card"><p style="margin:0">Nothing open matches these filters.</p></div>'
@@ -7651,7 +7656,7 @@ async function jobsClick(event) {
       // An order's Documentation Check Phase: its block is drawn again with the new status.
       const phaseBox = to.closest('[data-jobs-docphase]');
       if (phaseBox) {
-        const o = (jobsData?.orders || []).find((x) => x.key === phaseBox.dataset.jobsDocphase);
+        const o = [...(jobsData?.orders || []), ...(condorJobsData?.orders || [])].find((x) => x.key === phaseBox.dataset.jobsDocphase);
         for (const p of o?.docPhase || []) if (p.key === key) { p.status = r.status; p.statusCat = r.cat; }
         if (o) phaseBox.outerHTML = jobsDocPhaseHtml(o);
         toast(`${key} moved to ${r.status}`);
@@ -9495,7 +9500,10 @@ function reapplySearch() {
   if (box?.value.trim()) box.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-let condorTab = 'day';
+let condorTab = 'jobs';
+let condorJobsData = null;     // the open orders, read for the Condor tile's Jobs tab
+let condorJobsScope = 'all';
+let condorJobsAt = 0;
 let mesQuery = '';
 let mesListedFor = '';        // the search the list was last fetched for, across everyone's tickets
 let mesListTimer = null;
@@ -9507,7 +9515,7 @@ const freshTriage = (versionId, mode = null) => ({ versionId, mode, skipped: [],
 let mesRatingFor = null;
 
 function condorTabs() {
-  const tabs = [['day', 'My day'], ['estimate', 'Estimate'], ...(me.user.can?.condorPlan ? [['triage', 'Triage']] : []), ['plan', 'Plan'], ['psc', 'PSC'], ['notes', 'Release notes'], ['ratings', 'Ratings'], ['customers', 'Customers']];
+  const tabs = [['jobs', 'Jobs'], ['estimate', 'Estimate'], ...(me.user.can?.condorPlan ? [['triage', 'Triage']] : []), ['plan', 'Plan'], ['psc', 'PSC'], ['notes', 'Release notes'], ['ratings', 'Ratings'], ['customers', 'Customers']];
   return `<div class="tabs condor-tabs">${tabs.map(([k, l]) => `<button class="tab${condorTab === k ? ' on' : ''}" data-condor-tab="${k}">${l}</button>`).join('')}</div>`;
 }
 
@@ -9810,8 +9818,8 @@ async function condorHtml() {
     mesEst = { issueId: ticket[1], answers: [], tags: [], difficulty: null, timeboxHours: 4, from: null };
     history.replaceState(history.state, '', '#/condor');
   }
-  if (asked && ['day', 'estimate', 'triage', 'plan', 'psc', 'notes', 'ratings'].includes(asked)) {
-    condorTab = asked; mesEst = null;
+  if (asked && ['day', 'jobs', 'estimate', 'triage', 'plan', 'psc', 'notes', 'ratings'].includes(asked)) {
+    condorTab = asked === 'day' ? 'jobs' : asked; mesEst = null;
     if (asked === 'notes') { rn.stale = true; rn.view = 'write'; rn.mine = true; }
     history.replaceState(history.state, '', '#/condor');
   }
@@ -9823,13 +9831,42 @@ async function condorHtml() {
   else if (condorTab === 'plan') body = await mesPlanHtml();
   else if (condorTab === 'notes') body = await rnHtml();
   else if (condorTab === 'psc') body = await mesPscHtml();
-  else body = `<div id="day-drafts">${sectionLoading('Loading your days')}</div>`;
+  else if (jobsView?.kind === 'dispute') { condorTab = 'jobs'; body = `<div data-condor-jobs>${await jobsDisputeHtml()}</div>`; }
+  else if (jobsView?.kind === 'difficulty') { condorTab = 'jobs'; body = `<div data-condor-jobs>${await jobsDifficultyHtml()}</div>`; }
+  else { condorTab = 'jobs'; body = await condorJobsHtml(); }
   return `${mesEst && !mesEst.embedded ? '' : condorTabs()}${body}`;
+}
+
+// The Condor tile's Jobs: every open order to do with Condor, as on the Jobs tile. An order counts if its team
+// is Condor or Condor Dev, it has a Condor category or a Condor Development Phase under it, or Condor is in its title.
+const condorRelated = (o) => Boolean(o.condorPhase) || /condor/i.test(o.team || '') || /condor/i.test(o.summary || '')
+  || (o.categories || []).some((c) => c.discipline === 'condor' || /condor/i.test(c.summary || ''));
+async function condorJobsHtml() {
+  if (!condorJobsData || condorJobsData.scope !== condorJobsScope || Date.now() - condorJobsAt > 2 * 60_000) {
+    condorJobsData = await api(`/api/jobs?scope=${condorJobsScope}`);
+    condorJobsData.scope = condorJobsScope; condorJobsAt = Date.now();
+  }
+  const data = condorJobsData;
+  const orders = data.orders.filter(condorRelated);
+  const due = (o) => String(o.due || '9999');
+  orders.sort((a, b) => due(a).localeCompare(due(b)) || String(a.customer || '').localeCompare(String(b.customer || '')));
+  return `<div class="row jobs-tools"><span class="segment">${[['all', 'All Condor jobs'], ['mine', 'Mine']].map(([k, l]) =>
+      `<button class="seg${condorJobsScope === k ? ' on' : ''}" data-condor-jobs-scope="${k}">${l}</button>`).join('')}</span>
+      <input type="search" id="condor-jobs-search" placeholder="Search orders, customers or keys" aria-label="Search Condor jobs"></div>
+    <p class="muted" style="margin:.4rem 0">${n(orders.length)} open ${orders.length === 1 ? 'order' : 'orders'} to do with Condor, soonest due first.</p>
+    <div data-condor-jobs>${orders.map((o) => jobsOrderCard(o, data, { involve: false })).join('')
+      || `<div class="card"><p style="margin:0">${condorJobsScope === 'mine' ? 'Nothing open to do with Condor that you\'re on.' : 'No open orders to do with Condor.'}</p></div>`}</div>`;
 }
 
 async function condorClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (!condorTeam()) return false;
+  if (t('[data-condor-tab]')) { jobsView = null; jobsDraft = null; }
+  if (t('[data-condor-jobs-scope]')) { condorJobsScope = t('[data-condor-jobs-scope]').dataset.condorJobsScope; return render(); }
+  if (condorTab === 'jobs' && t('[data-condor-jobs]')) {
+    // Everything the Jobs tile does, disputes and working out a difficulty included, right here.
+    if (await jobsClick(event) !== false) return true;
+  }
   if (condorTab === 'customers' && !t('[data-condor-tab]')) return false;
   if (condorTab === 'plan' && !mesEst && await planClick(event) !== false) return true;
   if (condorTab === 'notes' && !mesEst && await rnClick(event) !== false) return true;
@@ -19460,7 +19497,7 @@ async function render() {
       if (!settingsOpen && !notifyOpen) maybeTour(route);
       reapplySearch();
       if (route === '#/xp') { loadLeaderboard(); loadEloHistory(); loadModifiers(); }
-      if (route === '#/condor' && condorTab === 'day' && !mesEst) loadDayDrafts();
+      if (route === '#/condor' && condorTab === 'jobs' && !mesEst && condorTeam()) loadJobSubtasks();
       if (route === '#/admin' && !settingsOpen && me.user.isAdmin) { loadAudit(); loadHomeAdmin(); loadToilAdmin(); loadXpRatesAdmin(); }
       if (route === '#/time' && timeEdit) loadLogDay();
       if (route === '#/psc') { jvFillInline(); jvLoadProjects(); }
@@ -19472,7 +19509,7 @@ async function render() {
       if (route === '#/pow' && powStep === 'signoff' && powForm) powSigs();
       if (route !== '#/condor') mesEst = null;
       if (route === '#/reports' && reportAccount) loadEloHistory(reportAccount);
-      if (route !== '#/jobs') { jobsView = null; jobsDraft = null; }
+      if (route !== '#/jobs' && !(route === '#/condor' && condorTab === 'jobs')) { jobsView = null; jobsDraft = null; }
       if (route === '#/jobs' && !jobsView) loadJobSubtasks();
       if (route !== '#/quotes') { quotesView = null; quoteData = null; }
       if (route !== '#/wip') { wipOpen = null; wipImport = null; }
@@ -19525,7 +19562,7 @@ view.addEventListener('input', (event) => {
   if (event.target.matches('[data-audit-area]')) { auditFilter.area = event.target.value; loadAudit(); return; }
   if (event.target.dataset?.jobsField && jobsDraft) { jobsDraft[event.target.dataset.jobsField] = event.target.value; return; }
   if (event.target.dataset?.modField && modDraft) { modDraft[event.target.dataset.modField] = event.target.value; return; }
-  if (event.target.id === 'jobs-search') {
+  if (event.target.id === 'jobs-search' || event.target.id === 'condor-jobs-search') {
     const query = event.target.value.toLowerCase();
     document.querySelectorAll('[data-job-order]').forEach((el) => { el.hidden = query.length > 1 && !el.textContent.toLowerCase().includes(query); });
     return;
@@ -19775,7 +19812,7 @@ const TILE_TABS = {
   '#/psc': [() => pscTab, (v) => { pscTab = v; }, 'open'],
   '#/quotes': [() => quotesTab, (v) => { quotesTab = v; }, 'prospects'],
   '#/nearmiss': [() => nmTab, (v) => { nmTab = v; }, 'report'],
-  '#/condor': [() => condorTab, (v) => { condorTab = v; }, 'day'],
+  '#/condor': [() => condorTab, (v) => { condorTab = v === 'day' ? 'jobs' : v; }, 'jobs'],
   '#/feedback': [() => fbTab, (v) => { fbTab = v; }, 'board'],
   '#/training': [() => trTab, (v) => { trTab = v; }, 'training'],
   '#/eotq': [() => eotqView, (v) => { eotqView = v; }, 'nominate'],

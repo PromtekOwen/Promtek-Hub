@@ -40,7 +40,7 @@ export const MODULES = [
     // Open to everyone: the Condor team get their own view, everyone else Condor customers' versions and products.
     everyone: true,
     icon: icon('<path d="M8 8l-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>'),
-    detail: (me) => (me.user.isAdmin || me.user.tiles?.condor ? 'Your development day, ready to log' : 'Which version and products each customer has'),
+    detail: (me) => (me.user.isAdmin || me.user.tiles?.condor ? 'Condor jobs, estimates, planning and releases' : 'Which version and products each customer has'),
   },
   {
     id: 'quotes',

@@ -59,9 +59,11 @@ export async function activeJobs(env) {
   }
   // Each order's status and its Documentation Check Phase, so the list can say what an order is waiting on.
   const orderInfo = new Map();
-  for (const e of epics) orderInfo.set(e.key, { status: e.fields?.status?.name || null, statusCat: e.fields?.status?.statusCategory?.key || null, docPhase: [] });
+  for (const e of epics) orderInfo.set(e.key, { status: e.fields?.status?.name || null, statusCat: e.fields?.status?.statusCategory?.key || null, docPhase: [], condorPhase: false });
   for (const [epicId, items] of children) {
     const epic = byId.get(epicId);
+    // An order with a Condor Development Phase under it is a Condor job, whatever else it has.
+    if (orderInfo.get(epic.key) && items.some((x) => String(x.fields?.issuetype?.name || '').toLowerCase() === 'condor development phase')) orderInfo.get(epic.key).condorPhase = true;
     for (const i of items.filter((x) => String(x.fields?.issuetype?.name || '').toLowerCase() === 'documentation check phase')) {
       orderInfo.get(epic.key)?.docPhase.push({ id: String(i.id), key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || null,
         statusCat: i.fields?.status?.statusCategory?.key || null, assignee: i.fields?.assignee?.accountId || null });
@@ -152,7 +154,8 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
       const region = country.regionOf(x.epic_key);
       orders.set(x.epic_key, { key: x.epic_key, summary: x.order_summary, customer: x.project_name, team: x.team, legacy, categories: [],
         region, involved: country.involved.has(x.epic_key), start: x.epic_dates?.start || null, due: x.epic_dates?.due || null,
-        status: orderInfo?.get(x.epic_key)?.status || null, statusCat: orderInfo?.get(x.epic_key)?.statusCat || null, docPhase: orderInfo?.get(x.epic_key)?.docPhase || [] });
+        status: orderInfo?.get(x.epic_key)?.status || null, statusCat: orderInfo?.get(x.epic_key)?.statusCat || null, docPhase: orderInfo?.get(x.epic_key)?.docPhase || [],
+        condorPhase: Boolean(orderInfo?.get(x.epic_key)?.condorPhase) });
     }
     return orders.get(x.epic_key);
   };
