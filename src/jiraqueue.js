@@ -69,6 +69,15 @@ const QUEUES = {
     stopped: (r) => r.attempts >= 6,
     retry: "UPDATE contract_setups SET attempts = 0, next_at = NULL, error = NULL, status = CASE WHEN status = 'failed' THEN 'queued' ELSE status END WHERE id = ?",
   },
+  quotemove: {
+    area: 'Quote items following Quoter',
+    sql: "SELECT number AS id, number AS key, 'Moving the quote to ' || COALESCE(target, 'match Quoter') AS what, attempts, error, updated_at AS since, NULL AS who FROM quote_jira_moves WHERE due_at IS NOT NULL ORDER BY updated_at DESC LIMIT 200",
+    stopped: (r) => r.attempts >= 4,
+    retry: "UPDATE quote_jira_moves SET attempts = 0, error = NULL WHERE number = ?",
+    drop: "UPDATE quote_jira_moves SET due_at = NULL, error = COALESCE(error, '') || ' (dropped by an admin)' WHERE number = ?",
+
+    dropArgs: (key) => [key],
+  },
 };
 
 function mustAdmin(viewer) {

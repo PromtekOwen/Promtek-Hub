@@ -1,6 +1,6 @@
 // Company vehicles: who has what when, the walkaround check before driving,
 // defects, and keeping MOT, insurance, tax and service dates in view.
-import { jira, searchJql, issueKeyOf, mustBeHubIssue } from './jira.js';
+import { jira, searchJql, issueKeyOf, mustBeHubIssue, moveViaAdmin } from './jira.js';
 import { raiseAlert, londonDate } from './sync.js';
 import { ON_SITE_STATUS } from './pow-data.js';
 
@@ -216,7 +216,10 @@ async function moveToOnSite(env, rawIssueKey) {
 
   const { transitions } = await jira(env, `/rest/api/3/issue/${issueKey}/transitions`);
   const transition = (transitions || []).find((t) => (t.to?.name || t.name) === target);
-  if (!transition) return `"${target}" was not available from "${issue.fields?.status?.name}"`;
+  if (!transition) {
+    if (await moveViaAdmin((p, i) => jira(env, p, i), issueKey, (t) => (t.to?.name || t.name) === target, { offered: transitions || [] })) return null;
+    return `"${target}" was not available from "${issue.fields?.status?.name}"`;
+  }
 
   await jira(env, `/rest/api/3/issue/${issueKey}/transitions`, {
     method: 'POST',

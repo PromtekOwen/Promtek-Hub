@@ -12,7 +12,7 @@
 // The hub makes the Jira items (Gap Analysis, Gap Area, Skill Assessment, Training Requirement, all in
 // Compliance & Training) and writes what's entered to their fields, so the same shows in either place.
 
-import { jira } from './jira.js';
+import { jira, moveViaAdmin } from './jira.js';
 import { mustSee, createMeta, valueFor, adfTable, linkMeeting, MAIN } from './ims.js';
 import { londonDate } from './sync.js';
 import { record } from './audit.js';
@@ -115,7 +115,9 @@ async function moveIssue(env, key, patterns) {
       return to.to?.name || to.name;
     }
   }
-  return null;
+  // No way there in the regular flow: through Admin, to the first that fits.
+  const via = await moveViaAdmin((x, i) => jira(env, x, i), key, (x) => patterns.some((p) => p.test(String(x.to?.name || x.name || ''))), { offered: t }).catch(() => null);
+  return via ? via.to?.name || via.name : null;
 }
 // Jira trouble never stops the hub: it's noted on the record and shown.
 async function tryJira(env, table, id, work) {

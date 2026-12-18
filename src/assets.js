@@ -9,7 +9,7 @@
 // A make, model, supplier, location, category or operating system Jira's drop-down hasn't got is added
 // to the drop-down in Jira when an asset is saved with it (the hub's Jira account administers Jira).
 
-import { jira, searchJql } from './jira.js';
+import { jira, searchJql, moveViaAdmin } from './jira.js';
 import { access, loadAccessConfig } from './permissions.js';
 
 export const PROJECT = 'ASSET';
@@ -404,6 +404,9 @@ async function moveTo(env, key, target) {
     const direct = transitions.find((t) => stateOf(t.to?.name) === target);
     const t = direct || transitions.find((x) => stateOf(x.to?.name) === step);
     if (!t) {
+      // No way there in the regular flow: through Admin, straight to the end.
+      const via = await moveViaAdmin((p, i) => jira(env, p, i), key, (x) => stateOf(x.to?.name) === target, { offered: transitions });
+      if (via) { done.push('Admin', via.to?.name || target); at = target; break; }
       const offered = transitions.map((x) => x.to?.name).filter(Boolean).join(', ') || 'nothing';
       throw bad(`Jira won't move ${key} to ${STATES.find(([k]) => k === step)[2]} from where it is (it offers: ${offered}).`, 409);
     }
@@ -530,6 +533,7 @@ export async function unassign(env, viewer, { key, location = null, note = null 
     const { transitions = [] } = await jira(env, `/rest/api/3/issue/${a.key}/transitions`);
     const back = transitions.find((t) => stateOf(t.to?.name) === 'registered');
     if (back) { await jira(env, `/rest/api/3/issue/${a.key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: back.id } }) }); moved = true; }
+    else if (await moveViaAdmin((p, i) => jira(env, p, i), a.key, (t) => stateOf(t.to?.name) === 'registered', { offered: transitions }).catch(() => null)) moved = true;
     else notes.warn.push('Jira\'s workflow has no way back from Asset Assigned to Asset Registered, so it\'s still Asset Assigned, with no one assigned. Adding that step to the workflow in Jira lets the hub move it back.');
   }
   await readOne(env, a.key).catch(() => null);

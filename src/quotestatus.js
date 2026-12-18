@@ -120,6 +120,11 @@ export async function webhook(request, env, ctx = null) {
   try {
     const r = await saveFromQuoter(env, q);
     await logHook(env, true, `${r.created ? 'New quote' : r.changed.length ? `Changed ${r.changed.join(', ')}` : 'No change'}: ${q.number || q.name || q.id}`, String(q.id));
+    // Its Quote item in Jira follows, straight away.
+    if (r.jiraKey) {
+      const work = import('./quote-jira.js').then((QJ) => QJ.run(env, { numbers: [r.jiraKey], calls: 10 })).catch((err) => console.error('Quote item in Jira:', err));
+      if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
+    }
     // A service contract quote: tied to its draft, and set up in Jira once it's accepted.
     try {
       const CS = await import('./contractsetup.js');
@@ -191,7 +196,8 @@ export async function saveFromQuoter(env, q) {
         v.contact_name, v.contact_email, createdAt, publishedAt, updatedAt).run();
     await addLog(env, r.meta.last_row_id, [{ field: 'Quote', before: null, after: `Created in Quoter${v.status ? ` (${v.status})` : ''}` }], { name: 'Quoter' });
     await saveExtras(env, r.meta.last_row_id, v, ms);
-    return { created: true, changed: [] };
+    const jiraKey = v.status && v.status !== 'draft' ? await followInJira(env, v.number) : null;
+    return { created: true, changed: [], jiraKey };
   }
   // Matched by Quoter's id but now carrying the number people use: a spreadsheet or hand-added quote
   // with that number (and name or total) is the same quote, so what sales added to it moves across.
@@ -227,7 +233,14 @@ export async function saveFromQuoter(env, q) {
       clean(q.created_at) || null, clean(q.published_at) || null, publishedAt, updatedAt, row.id).run();
   await saveExtras(env, row.id, v, ms);
   if (changes.length) await addLog(env, row.id, changes, { name: 'Quoter' });
-  return { created: false, changed: changes.map((c) => c.field) };
+  const moved = changes.some((c) => c.field === TRACKED.status || c.field === TRACKED.stage) || (v.stage != null && v.stage !== row.stage);
+  const jiraKey = moved ? await followInJira(env, keep('number')) : null;
+  return { created: false, changed: changes.map((c) => c.field), jiraKey };
+}
+
+// A quote moved on in Quoter: its Quote item in Jira (the quote's number) is moved to match.
+async function followInJira(env, number) {
+  try { const QJ = await import('./quote-jira.js'); return (await QJ.queue(env, number)) ? QJ.keyOf(number) : null; } catch (err) { console.warn('Quote item not queued:', err.message); return null; }
 }
 
 // The template it was made from, and its invoicing milestones, when Quoter sends them (kept if a delivery leaves them out).
@@ -323,6 +336,7 @@ export async function list(env, viewer) {
   await markNotInQuoter(env, rows, pull);
   const out = { rows, canImport: Boolean(viewer.isAdmin), canManage: manage, staleMonths: STALE_MONTHS, quoter: pull ? { connected: pull.connected, checking: pull.checking, lastFullCheck: pull.lastFullCheck, at: pull.at, error: pull.error } : null };
   if (viewer.isAdmin) out.hook = await hookStatus(env);
+  if (manage) out.jiraMoves = await (await import('./quote-jira.js')).summary(env).catch(() => null);
   return out;
 }
 

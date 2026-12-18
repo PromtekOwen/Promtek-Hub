@@ -21,12 +21,66 @@ export async function jira(env, path, init = {}) {
     const body = (await res.text()).slice(0, 300);
     const err = new Error(`Jira ${res.status} on ${path.split('?')[0]}: ${body}`);
     err.status = res.status;
+    // Jira refused a status move: tried again through Admin, which every status can be reached from.
+    const move = transitionPath(path, init);
+    // (A move that also sets fields is left to its caller, which tries it again without them first.)
+    if (move && !move.fields && (res.status === 400 || res.status === 409) && !init.noAdmin) {
+      const done = await retryViaAdmin(env, move, init, err);
+      if (done) return null;
+    }
     throw err;
   }
   if (res.status === 204) return null;
   // Some calls, such as linking two issues, answer 201 with nothing in the body.
   const body = await res.text();
   return body ? JSON.parse(body) : null;
+}
+
+// ---------- Moving through Admin ----------
+// Every workflow has an Admin status that any status can move to, and that can move to any status. When
+// Jira refuses a move, or offers no way from where an item is to where it should go, the hub moves it to
+// Admin and then on to the status it was after, so the regular flow never leaves an item stuck.
+const lowerName = (t) => String(t?.to?.name || t?.name || '').trim().toLowerCase();
+export const isAdminStatus = (name) => String(name || '').trim().toLowerCase() === 'admin';
+function transitionPath(path, init) {
+  if (String(init?.method || 'GET').toUpperCase() !== 'POST') return null;
+  const m = String(path).match(/^\/rest\/api\/3\/issue\/([^/?#]+)\/transitions$/);
+  if (!m) return null;
+  let body = {};
+  try { body = JSON.parse(init.body || '{}'); } catch { return null; }
+  return body?.transition?.id ? { key: decodeURIComponent(m[1]), id: String(body.transition.id), fields: body.fields || null, update: body.update || null } : null;
+}
+async function retryViaAdmin(env, move, init, err) {
+  const call = (p, i = {}) => jira(env, p, { ...i, noAdmin: true });
+  try {
+    const path = `/rest/api/3/issue/${encodeURIComponent(move.key)}/transitions`;
+    const offered = (await call(path))?.transitions || [];
+    const tried = offered.find((t) => String(t.id) === move.id);
+    if (!tried || isAdminStatus(tried.to?.name)) return false;
+    const target = lowerName(tried);
+    await moveViaAdmin(call, move.key, (t) => lowerName(t) === target, { fields: move.fields, offered });
+    console.warn(`Jira refused moving ${move.key} to ${tried.to?.name}; moved through Admin instead.`);
+    return true;
+  } catch (e) {
+    err.message += ` (tried through Admin too: ${e.message})`;
+    return false;
+  }
+}
+// Moves an item to Admin, then on with the first move `pick` accepts. Returns that move, or null when the
+// item's workflow has no Admin. `call` is how the caller reaches Jira (its own call budget, say).
+export async function moveViaAdmin(call, key, pick, { fields = null, offered = null } = {}) {
+  const path = `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`;
+  const send = (id, withFields) => call(path, { method: 'POST', noAdmin: true, body: JSON.stringify({ transition: { id: String(id) }, ...(withFields ? { fields: withFields } : {}) }) });
+  const list = offered || (await call(path))?.transitions || [];
+  const admin = list.find((t) => isAdminStatus(t.to?.name || t.name));
+  if (!admin) return null;
+  await send(admin.id);
+  const next = (await call(path))?.transitions || [];
+  const go = next.find(pick);
+  if (!go) throw Object.assign(new Error(`${key} has no move from Admin to where it should go, so it's been left in Admin`), { status: 409, leftInAdmin: true });
+  if (fields) { try { await send(go.id, fields); return go; } catch (e) { if (e.status !== 400) throw e; } }
+  await send(go.id);
+  return go;
 }
 
 // The PSC board's own items are always changed as the hub's account; everything else,

@@ -2,7 +2,7 @@
 // due again), tool box talks (an Internal Training item in Compliance & Training, with a
 // reminder each day counting down to it) and policies to acknowledge. Everyone sees their
 // own; management set them up and see who has and hasn't acknowledged each.
-import { jira, jiraFetch } from './jira.js';
+import { jira, jiraFetch, moveViaAdmin } from './jira.js';
 import { canTile } from './permissions.js';
 import { record } from './audit.js';
 import { londonDate } from './sync.js';
@@ -293,6 +293,8 @@ async function moveTalk(env, key, patterns) {
       const to = t.find((x) => p.test(String(x.to?.name || x.name || '')));
       if (to) { await jira(env, `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: to.id } }) }); return true; }
     }
+    // No way there in the regular flow: through Admin.
+    if (await moveViaAdmin((x, i) => jira(env, x, i), key, (x) => patterns.some((p) => p.test(String(x.to?.name || x.name || ''))), { offered: t })) return true;
   } catch { /* noted by the caller */ }
   return false;
 }

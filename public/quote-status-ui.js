@@ -156,7 +156,7 @@ function quotesHtml() {
       <label>Sort<select data-qs-sort>${[['created', 'Newest'], ['value', 'Value'], ['customer', 'Customer'], ['expected', 'Expected month']].map(([k, l]) => `<option value="${k}"${S.sort === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn secondary" data-qs-export${S.exporting ? ' disabled' : ''}>${S.exporting ? 'Preparing report…' : 'Export Report'}</button>
       ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
-    </div>${checkNote()}${staleNote()}${missingNote()}${eurNote()}`;
+    </div>${checkNote()}${jiraMovesNote()}${staleNote()}${missingNote()}${eurNote()}`;
   const missing = S.showMissing ? missingTableHtml() : '';
   if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>${missing}`;
   return `${filters}<div class="card qs-table-card">${tableHtml(rows)}
@@ -201,6 +201,19 @@ function checkNote() {
       <div class="bar${pct == null ? ' bar-busy' : ''}" aria-hidden="true"><span style="width:${pct ?? 30}%"></span></div></div>`;
   }
   return `<p class="qs-stale muted small">${q.lastFullCheck ? `Every quote last checked against Quoter ${esc(when(q.lastFullCheck))}` : 'Not yet checked against every quote in Quoter'}${q.at ? `; changes read ${esc(when(q.at))}` : ''}.${q.error ? ` <span class="bad">${esc(q.error)}</span>` : ''}</p>`;
+}
+
+// Quote items in Jira following their quotes in Quoter: on or off, and any Jira wouldn't move.
+function jiraMovesNote() {
+  const j = S.data.jiraMoves;
+  if (!j) return '';
+  const when = (x) => new Date(x).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const toggle = `<button class="linklike" data-qs-jira-moves="${j.on ? 'off' : 'on'}"${S.savingMoves ? ' disabled' : ''}>${j.on ? 'Turn off' : 'Turn on'}</button>`;
+  if (!j.ready) return `<p class="qs-stale muted small">Quote items in Jira can follow Quoter once schema-118.sql is run in the D1 console.</p>`;
+  const stuck = j.stuckCount ? ` <span class="bad">${j.stuckCount} Jira wouldn't move:</span> ${j.stuck.slice(0, 5).map((x) => `<b>${esc(x.number)}</b> (${esc(x.error || 'no reason given')})`).join('; ')}${j.stuckCount > 5 ? '; …' : ''}. Admins can try them again from the Jira queue.` : '';
+  return `<p class="qs-stale muted small">${j.on
+    ? `Quote items in Jira follow Quoter: Sent once a quote is sent, then Accepted, Rejected or Expired.${j.waiting ? ` ${j.waiting} waiting.` : ''}${j.lastMoved ? ` Last moved ${esc(when(j.lastMoved))}.` : ''}`
+    : 'Quote items in Jira don\'t follow Quoter just now.'} ${toggle}${stuck}</p>`;
 }
 
 // Quotes in the hub that the last full check didn't find in Quoter: from the spreadsheet or added by hand.
@@ -515,6 +528,13 @@ async function onClick(e) {
       S.log = null; await redraw(); loadLog(id);
     } catch (err) { H.toast(err.message); }
     return;
+  }
+  if (t('[data-qs-jira-moves]')) {
+    const on = t('[data-qs-jira-moves]').dataset.qsJiraMoves === 'on';
+    S.savingMoves = true;
+    try { await H.api('/api/quote-status/jira-moves', { method: 'POST', body: JSON.stringify({ on }) }); S.data.jiraMoves.on = on; H.toast(on ? 'Quote items will follow Quoter' : 'Quote items won\'t follow Quoter'); } catch (err) { H.toast(err.message); }
+    S.savingMoves = false;
+    return redraw();
   }
   if (t('[data-qs-check]')) {
     S.checking = true; await redraw();

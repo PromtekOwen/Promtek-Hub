@@ -1,7 +1,7 @@
 // Stock: the workshop's parts, where they are, and which job they're for.
 // Every change to a unit of stock is written together with a line in the movement
 // ledger (stock_moves), so any unit's history can be read back in full.
-import { searchJql, jira, getIssue } from './jira.js';
+import { searchJql, jira, getIssue, moveViaAdmin } from './jira.js';
 import { getState, setState, raiseAlert, londonDate } from './sync.js';
 
 export const MODES = ['serial', 'batch', 'bin'];
@@ -1813,7 +1813,14 @@ async function moveInJira(env, plan) {
       const { transitions = [] } = (await jira(env, `/rest/api/3/issue/${encodeURIComponent(p.key)}/transitions`)) || {};
       const t = p.to === 'Done' ? transitions.find((x) => x.to?.statusCategory?.key === 'done' && /done|complete|closed/i.test(x.to?.name || x.name)) || transitions.find((x) => x.to?.statusCategory?.key === 'done')
         : transitions.find((x) => /in progress/i.test(x.to?.name || x.name)) || transitions.find((x) => x.to?.statusCategory?.key === 'indeterminate');
-      if (!t) { out.push({ ...p, done: false, skipped: 'Jira doesn\'t offer that move from where it is' }); continue; }
+      if (!t) {
+        // No way there in the regular flow: through Admin.
+        const fits = p.to === 'Done' ? (x) => x.to?.statusCategory?.key === 'done' : (x) => /in progress/i.test(x.to?.name || x.name) || x.to?.statusCategory?.key === 'indeterminate';
+        if (p.to === 'Done') await (await import('./docs.js')).mustAllowDone(env, p.key);
+        const via = await moveViaAdmin((x, i) => jira(env, x, i), p.key, (x) => !/^admin$/i.test(x.to?.name || '') && fits(x), { offered: transitions });
+        if (via) { out.push({ ...p, done: true, status: via.to?.name || via.name }); continue; }
+        out.push({ ...p, done: false, skipped: 'Jira doesn\'t offer that move from where it is' }); continue;
+      }
       if (t.to?.statusCategory?.key === 'done') await (await import('./docs.js')).mustAllowDone(env, p.key);
       await jira(env, `/rest/api/3/issue/${encodeURIComponent(p.key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: String(t.id) } }) });
       out.push({ ...p, done: true, status: t.to?.name || t.name });

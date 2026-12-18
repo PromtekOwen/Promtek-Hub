@@ -1798,6 +1798,19 @@ The document keeps Word's own look: only the text and pictures change. The conte
 - **Versions and the versions spreadsheet** keeps the list of versions in order (oldest first) and adds new releases. A version a customer is on now can't be taken out.
 - Changes are recorded in the audit log, under Condor.
 
+## Part 34: Status moves through Admin
+
+Every workflow the hub moves items in needs an **Admin** status that every status can move to, and that can move to every status (as the Quote workflow has). Whenever the hub moves an item's status, in any tile, and Jira either refuses the move (a condition or validator, say) or has no way from where the item is to where it should go, the hub moves it to Admin and then straight on to the status it was after. If the workflow has no Admin, nothing changes from before: the move is reported as refused. If Admin has no move to the status wanted, the item is left in Admin and the tile says so. Moves people choose themselves from Jira's list (Log time, Disputes) only go through Admin when Jira refuses the one chosen.
+
+## Part 33: Quote items following Quoter
+
+Run `schema-118.sql` in the D1 console. A Quoter quote's number is its Quote item's key in Jira (a revision after it, like "ABC-123 V2", is ignored). When a quote changes in Quoter, the hub moves its Quote item to match:
+- **Quote Sent** once the quote is sent from Quoter (Sent, delivered, opened or clicked; only published isn't enough). From Quote Request, it goes through Quote In Progress first.
+- **Quote Accepted** when any quote with that number is won (accepted, ordered or fulfilled), going through Quote Sent where Jira needs it.
+- **Quote Rejected** when the latest one is lost, **Quote Expired** when it expires.
+
+Items only ever move forward (never from Sent back to In Progress, or from Accepted to Rejected), and anything Quote Cancelled or On Hold is left alone. Where Jira has no way there in the regular flow, or refuses the move, it goes through ADMIN (Part 34). Only items whose type is Quote are moved. Moves happen straight after Quoter tells the hub of a change, or on the next scheduled sync (Quoter only says a quote's been sent through ScalePad's read, every few minutes). If Jira won't make a move, the hub keeps its reason and tries again a few times; stuck ones show in the Quote status tile and in the Jira queue for admins, where they can be tried again or dropped. Admins and the Sales tile's admins can turn this off and on in the Quote status tile.
+
 ## Part 32: Snow and fireworks
 
 Nothing to set up. The home page's coloured area has snow falling onto a shelf of snow along its bottom edge from 15 to 29 December, and fireworks from 30 December to 3 January, every year (by the date in the UK). They only show on the home page, stop while the hub's tab is in the background, and don't move for anyone whose device is set to reduce motion (the snow shelf still shows). To see either at another time of year, add `?season=snow` or `?season=fireworks` to the hub's address, before the `#`.

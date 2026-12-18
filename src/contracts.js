@@ -7,7 +7,7 @@
 // tile itself never waits on Jira. Changes to Jira are made by the background
 // job, kept to a fixed number of calls per run, and picked up again on the next
 // run if they don't finish.
-import { jira, searchPage, customerProjects, projectFilter } from './jira.js';
+import { jira, searchPage, customerProjects, projectFilter, moveViaAdmin } from './jira.js';
 import { scopeFor, mustSeeItem, projectRegions, projectOf } from './country.js';
 import { raiseAlert, getState, setState, londonDate, ledgerStamp } from './sync.js';
 import { leadsOfTeam, groupsOf, canTile } from './permissions.js';
@@ -137,7 +137,11 @@ export async function moveTo(b, key, target, via = []) {
       return;
     }
     const i = steps.findIndex((s) => named(s));
-    if (i < 0) throw new Error(`Jira has no way to move ${key} to ${target} from where it is.`);
+    if (i < 0) {
+      // No way there in the regular flow: through Admin.
+      if (await moveViaAdmin((p, x) => b.call(p, x), key, (t) => canonStatus(t.to?.name || t.name).toLowerCase() === canonStatus(target).toLowerCase(), { offered: transitions })) return;
+      throw new Error(`Jira has no way to move ${key} to ${target} from where it is.`);
+    }
     await b.call(`/rest/api/3/issue/${key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: named(steps[i]).id } }) });
     steps.splice(i, 1);
   }
@@ -685,7 +689,9 @@ async function processRefunds(env, b) {
         }
         const { transitions = [] } = await b.call(`/rest/api/3/issue/${r.token_key}/transitions`);
         const go = transitions.find((t) => /^token refunded$/i.test(t.name || '')) || transitions.find((t) => canonStatus(t.to?.name).toLowerCase() === TOKEN.available.toLowerCase());
+        const viaAdmin = go ? null : await moveViaAdmin((p, x) => b.call(p, x), r.token_key, (t) => canonStatus(t.to?.name).toLowerCase() === TOKEN.available.toLowerCase(), { offered: transitions }).catch(() => null);
         if (go) await b.call(`/rest/api/3/issue/${r.token_key}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: go.id } }) });
+        else if (viaAdmin) { /* moved through Admin */ }
         else {
           const now = await b.call(`/rest/api/3/issue/${r.token_key}?fields=status`);
           if (String(now?.fields?.status?.name || '').toLowerCase() !== TOKEN.available.toLowerCase()) throw new Error(`Jira offers no Token Refunded transition on ${r.token_key} from ${now?.fields?.status?.name || 'where it is'}.`);

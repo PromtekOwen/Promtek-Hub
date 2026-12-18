@@ -12,7 +12,7 @@
 // The hub can also take over the Jira rule that moved orders between Work in
 // progress, Awaiting Payment, Documentation Check and Done. It only starts once
 // switched on in the tile's settings.
-import { jira, searchPage, customerProjects, CUSTOMER_CATEGORIES } from './jira.js';
+import { jira, searchPage, customerProjects, CUSTOMER_CATEGORIES, moveViaAdmin } from './jira.js';
 import { raiseAlert, getState, setState, londonDate } from './sync.js';
 import { fxContext, currencyOf, toPounds } from './money.js';
 import { canonStatus } from './contracts.js';
@@ -679,8 +679,12 @@ async function processMoves(env, b, max, only = null) {
         const step = way.slice(0, way.findIndex((x) => lower(x) === lower(target))).reverse().find((x) => lower(x) !== lower(subject.status) && to(x));
         if (step) { t = to(step); arrived = false; }
       }
-      if (!t) throw new Error(`Jira has no way to move ${m.issue_key} from ${subject.status} to ${target}.`);
-      await b.call(`/rest/api/3/issue/${encodeURIComponent(m.issue_key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: t.id } }) });
+      if (!t) {
+        // No way there in the regular flow: through Admin.
+        t = await moveViaAdmin((p, i) => b.call(p, i), m.issue_key, (x) => lower(x.to?.name || x.name) === lower(target), { offered: transitions });
+        if (!t) throw new Error(`Jira has no way to move ${m.issue_key} from ${subject.status} to ${target}.`);
+        arrived = true;
+      } else await b.call(`/rest/api/3/issue/${encodeURIComponent(m.issue_key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: t.id } }) });
       const name = t.to?.name || target;
       const cat = t.to?.statusCategory?.key || (lower(name) === 'done' || lower(name) === lower(CATEGORY_DONE) ? 'done' : 'indeterminate');
       await env.DB.batch([
@@ -1817,7 +1821,12 @@ const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !Number.isNa
 async function moveItem(env, key, match, fields = null) {
   const { transitions = [] } = (await jira(env, `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`)) || {};
   const t = transitions.find((x) => match(lower(x.to?.name || x.name)));
-  if (!t) throw refuse(`Jira has no way to move ${key} there from where it is now.`, 409);
+  if (!t) {
+    // No way there in the regular flow: through Admin (with its fields, where Jira takes them on the move).
+    const via = await moveViaAdmin((p, i) => jira(env, p, i), key, (x) => match(lower(x.to?.name || x.name)), { offered: transitions, fields });
+    if (!via) throw refuse(`Jira has no way to move ${key} there from where it is now.`, 409);
+    return { name: via.to?.name || via.name, cat: via.to?.statusCategory?.key || 'indeterminate', fieldsSet: false, viaAdmin: true };
+  }
   const send = (body) => jira(env, `/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: JSON.stringify(body) });
   let fieldsSet = false;
   if (fields) {

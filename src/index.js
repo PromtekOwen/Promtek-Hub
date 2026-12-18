@@ -1028,6 +1028,11 @@ async function route(request, env, url, user) {
     const sub = pathname.slice('/api/quote-status'.length).replace(/^\//, '');
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
     if (method === 'GET' && !sub) return json(await QS.list(env, user));
+    if (method === 'POST' && sub === 'jira-moves') {
+      const r = await (await import('./quote-jira.js')).setOn(env, user, Boolean(body.on));
+      await Audit.record(env, user, { area: 'Quotes', action: r.on ? 'Turned on Quote items following Quoter in Jira' : 'Turned off Quote items following Quoter in Jira' }).catch(() => {});
+      return json(r);
+    }
     if (method === 'GET' && sub === 'history') return json(await QS.history(env, user, url.searchParams.get('id')));
     if (method === 'GET' && sub === 'history-all') return json(await QS.historyAll(env, user, { since: url.searchParams.get('since') || null }));
     if (method === 'POST' && sub === 'edit') return json(await QS.edit(env, user, body));

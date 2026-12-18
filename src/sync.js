@@ -909,6 +909,7 @@ export async function runScheduled(rawEnv) {
   if (new Date().getUTCHours() === 3 && new Date().getUTCMinutes() < 2) await attempt('Tidy usage', async () => (await import('./usage.js')).tidy(env));
   // Quotes from Quoter: every 10 minutes, or every run while a check of every quote is going through them.
   if (env.SCALEPAD_API_KEY) await attempt('Quotes from Quoter', async () => (await import('./quotestatus.js')).pullFromQuoter(env, { calls: 10 }));
+  await attempt('Quote items in Jira', async () => (await import('./quote-jira.js')).run(env, { calls: 16 }));
   // The finance cash flow spreadsheet's Quoted Orders tab, from the quote status (only sent when it's changed).
   if (env.GOOGLE_SERVICE_ACCOUNT) await attempt('Cash flow sheet', async () => (await import('./cashflow.js')).run(env));
   // Quoter's contacts, for the quote builder to offer: once a day, a few pages a run.

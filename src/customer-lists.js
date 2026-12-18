@@ -9,7 +9,7 @@
 // Snags and Sub-Snags belong to orders, so they are never moved. Quotes are read
 // from Jira here; PSCs come from the PSC sync. Every move is written to the audit
 // log with the parent it had before, so it can be traced and put back.
-import { jira, searchPage } from './jira.js';
+import { jira, searchPage, moveViaAdmin } from './jira.js';
 import { customerFilter } from './jobs.js';
 import { getState, setState, raiseAlert, londonDate } from './sync.js';
 
@@ -246,13 +246,15 @@ async function setListStatus(env, b, l) {
     throw err;
   }
   const t = (data.transitions || []).find((x) => String(x.to?.name || x.name).toLowerCase() === l.want.toLowerCase());
-  if (!t) {
+  // No way there in the regular flow: through Admin.
+  const viaAdmin = t ? null : await moveViaAdmin((p, i) => b.call(p, i), l.issue_key, (x) => String(x.to?.name || x.name).toLowerCase() === l.want.toLowerCase(), { offered: data.transitions || [] }).catch(() => null);
+  if (!t && !viaAdmin) {
     // Remembered so it isn't asked again until the list or what's under it changes.
     await env.DB.prepare('UPDATE customer_lists SET status_error = ?, checked_at = ? WHERE project_key = ? AND kind = ?')
       .bind(`${l.want}: no way to move ${l.issue_key} from "${l.status}" to "${l.want}" in Jira`, now, l.project_key, l.kind).run();
     return false;
   }
-  await b.call(`/rest/api/3/issue/${encodeURIComponent(l.issue_key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: t.id } }) });
+  if (t) await b.call(`/rest/api/3/issue/${encodeURIComponent(l.issue_key)}/transitions`, { method: 'POST', body: JSON.stringify({ transition: { id: t.id } }) });
   await env.DB.prepare('UPDATE customer_lists SET status = ?, status_error = NULL, checked_at = ? WHERE project_key = ? AND kind = ?')
     .bind(l.want, now, l.project_key, l.kind).run();
   return true;

@@ -1,6 +1,6 @@
 // Obsolescence surveys: the equipment library, the client list from Jira,
 // the survey itself, and the sales review that follows it.
-import { jira, jiraFetch, searchJql, issueKeyOf } from './jira.js';
+import { jira, jiraFetch, searchJql, issueKeyOf, moveViaAdmin } from './jira.js';
 import { raiseAlert, londonDate, getState, setState } from './sync.js';
 import { LIBRARY_SEED, LIBRARY_VERSION } from './obs-library.js';
 import { buildSurveyPdf } from './obs-pdf.js';
@@ -451,7 +451,10 @@ async function transitionTo(env, issueKey, statusName) {
   try {
     const { transitions } = await jira(env, `/rest/api/3/issue/${issueKey}/transitions`);
     const transition = (transitions || []).find((t) => (t.to?.name || t.name) === statusName);
-    if (!transition) return `"${statusName}" was not available on ${issueKey}`;
+    if (!transition) {
+      if (await moveViaAdmin((p, i) => jira(env, p, i), issueKey, (t) => (t.to?.name || t.name) === statusName, { offered: transitions || [] })) return null;
+      return `"${statusName}" was not available on ${issueKey}`;
+    }
     await jira(env, `/rest/api/3/issue/${issueKey}/transitions`, {
       method: 'POST', body: JSON.stringify({ transition: { id: transition.id } }),
     });
