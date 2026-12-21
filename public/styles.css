@@ -4490,15 +4490,35 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .retired-table td:last-child { text-align: right; }
 
 /* Portal documentation (Customer tile) and job files (Jobs documents) */
-.psc-chip.muted-chip { background: transparent; color: var(--muted); border: 1px solid var(--border); }
-.pdoc-bar { justify-content: space-between; align-items: center; margin: 0 0 .6rem; }
-.pdoc-job { border: 1px solid var(--border); border-radius: 12px; padding: .55rem .8rem; margin-bottom: .55rem; }
-.pdoc-job > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: baseline; }
-.pdoc-count { margin-left: auto; }
-.pdoc-list { list-style: none; margin: .5rem 0 0; padding: 0; }
-.pdoc-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem) 7.5rem; gap: .6rem; align-items: center; padding: .4rem 0; border-top: 1px solid var(--border); }
+.psc-chip.muted-chip { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+.pdoc-bar { justify-content: space-between; align-items: center; margin: 0 0 .8rem; }
+.pdoc-job { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: .8rem; overflow: hidden; }
+.pdoc-job > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center; padding: .7rem 1rem; background: var(--tint); }
+.pdoc-job > summary::-webkit-details-marker { display: none; }
+.pdoc-job > summary::before { content: ''; width: .5rem; height: .5rem; border-right: 2px solid var(--blue-deep); border-bottom: 2px solid var(--blue-deep); transform: rotate(-45deg); transition: transform .15s; flex: none; }
+.pdoc-job[open] > summary::before { transform: rotate(45deg); }
+.pdoc-job[open] > summary { border-bottom: 1px solid var(--line); }
+.pdoc-job.done > summary { background: transparent; }
+.pdoc-job-title { font-size: 1.05rem; }
+.pdoc-job-count { margin-left: auto; }
+.pdoc-on { color: var(--ok, #1F7A4D); }
+.pdoc-group { padding: .55rem 1rem .4rem 1.6rem; }
+.pdoc-group + .pdoc-group { border-top: 1px solid var(--line); }
+.pdoc-group-head { display: flex; gap: .5rem; align-items: baseline; font-size: .92rem; margin-bottom: .2rem; }
+.pdoc-group-head .muted { margin-left: auto; }
+.pdoc-group-name { font-weight: 700; }
+.pdoc-group.order .pdoc-group-name { color: var(--blue-deep); }
+.pdoc-list { list-style: none; margin: 0 0 0 .35rem; padding: 0 0 0 .9rem; border-left: 2px solid var(--line); }
+.pdoc-row { display: grid; grid-template-columns: 3rem minmax(0, 1fr) minmax(12rem, 17rem) 7.5rem; gap: .6rem; align-items: center; padding: .4rem 0; border-top: 1px dashed var(--line); font-size: .95rem; }
+.pdoc-row:first-child { border-top: 0; }
+.pdoc-row.on .pdoc-type { background: #dcf3e6; color: #135c3b; }
+:where(:root[data-theme="dark"]) .pdoc-row.on .pdoc-type { background: #163a28; color: #8fe0b2; }
+.pdoc-type { justify-self: start; font-size: .68rem; font-weight: 800; letter-spacing: .03em; padding: .2rem .4rem; border-radius: 6px; background: var(--tint); color: var(--blue-deep); }
+.pdoc-type.hub { background: var(--blue-deep); color: #fff; }
+.pdoc-name { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; }
+.pdoc-name small { font-size: .82rem; }
 .pdoc-row .psc-chip { justify-self: end; }
-.pdoc-name { overflow-wrap: anywhere; }
 .pdoc-kind select { width: 100%; }
-.pdoc-none { margin: .4rem 0 0; }
-@media (max-width: 760px) { .pdoc-row { grid-template-columns: 1fr; } .pdoc-row .psc-chip { justify-self: start; } }
+.pdoc-none { margin: .6rem 1rem; }
+.docs-files .pdoc-list { margin: .3rem 0 0; }
+@media (max-width: 760px) { .pdoc-row { grid-template-columns: 3rem minmax(0, 1fr); } .pdoc-kind, .pdoc-row .psc-chip { grid-column: 2; justify-self: start; } }

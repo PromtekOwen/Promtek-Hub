@@ -120,6 +120,15 @@ export async function documentation(env, k, { forPortal = false } = {}) {
   const { results: docs } = await env.DB.prepare(`SELECT i.id, i.doc_type, i.status, i.version, i.finished_at, i.file_name, i.attachments, c.category_key, c.epic_key, c.summary
     FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE c.category_key LIKE ? ORDER BY i.finished_at DESC`).bind(`${k}-%`).all();
   const { results: files } = await env.DB.prepare('SELECT * FROM job_files WHERE project_key = ? AND gone = 0 ORDER BY created_at DESC').bind(k).all().catch(() => ({ results: [] }));
+  // What each item is, to group a job's documents under the order and each of its categories, as Jobs does.
+  const info = new Map();
+  if (!forPortal) for (const i of await itemsOf(env, orders)) if (i.issue_key) info.set(i.issue_key, i);
+  const partName = (type) => String(type || '').replace(/^category\s*-\s*/i, '').trim() || 'Item';
+  const groupOf = (o, key) => {
+    if (!key || key === o.issue_key) return { key: o.issue_key, name: 'The order', type: 'order', order: 0 };
+    const i = info.get(key);
+    return { key, name: i ? `${partName(i.issuetype)}${i.summary ? `: ${i.summary}` : ''}` : key, type: /^category/i.test(i?.issuetype || '') ? 'category' : 'item', order: 1 };
+  };
   const jobs = orders.map((o) => {
     const hub = docs.filter((d) => d.epic_key === o.issue_key && d.category_key.startsWith(`${k}-`))
       .filter((d) => !forPortal || (d.version > 0 && json(d.attachments, []).length && shown(d.doc_type)))
@@ -138,8 +147,18 @@ export async function documentation(env, k, { forPortal = false } = {}) {
           name: f.file_name, date: String(f.created_at || '').slice(0, 10) || null, where: f.issue_key, size: f.size, author: forPortal ? null : f.author,
           setBy: forPortal ? null : f.set_by, files: [{ path: `file/${f.attachment_id}`, kind: (String(f.file_name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'File').toUpperCase() }] };
       });
+    let groups;
+    if (!forPortal) {
+      const by = new Map();
+      for (const x of [...hub, ...jira]) {
+        const g = groupOf(o, x.source === 'hub' ? x.where : files.find((f) => f.attachment_id === x.id)?.category_key);
+        if (!by.has(g.key)) by.set(g.key, { ...g, items: [] });
+        by.get(g.key).items.push(x);
+      }
+      groups = [...by.values()].sort((a, b) => a.order - b.order || String(a.key).localeCompare(String(b.key), 'en', { numeric: true }));
+    }
     return { key: o.issue_key, title: o.summary, done: o.status_cat === 'done', status: o.status, started: o.created || null, finished: o.status_cat === 'done' ? o.done_at || null : null,
-      docs: hub, files: jira };
+      docs: hub, files: jira, ...(groups ? { groups } : {}) };
   });
   return { jobs: forPortal ? jobs.filter((j) => j.docs.length || j.files.length) : jobs, kinds: forPortal ? undefined : all.filter((t) => t.active) };
 }

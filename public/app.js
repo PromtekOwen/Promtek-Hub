@@ -5177,7 +5177,7 @@ function custPortalHtml(d) {
 function jobFileKindSelect(f, kinds, attr) {
   const groups = [...new Set(kinds.map((t) => t.group))];
   return `<select ${attr}="${esc(f.id)}" aria-label="Kind of document for ${esc(f.name)}"><option value="">Not set: not shown</option>
-    ${groups.map((g) => `<optgroup label="${esc(g)}">${kinds.filter((t) => t.group === g).map((t) => `<option value="${esc(t.id)}"${f.kind === t.id ? ' selected' : ''}>${esc(t.name)}${t.audience === 'customer' ? ' (for the customer)' : ' (internal)'}</option>`).join('')}</optgroup>`).join('')}</select>`;
+    ${groups.map((g) => `<optgroup label="${esc(g)}">${kinds.filter((t) => t.group === g).map((t) => `<option value="${esc(t.id)}"${f.kind === t.id ? ' selected' : ''}>${esc(t.name)}${/^other-/.test(t.id) ? (t.audience === 'customer' ? ' (for the customer)' : '') : t.audience === 'customer' ? ' (for the customer)' : ' (internal)'}</option>`).join('')}</optgroup>`).join('')}</select>`;
 }
 const portalChip = (on) => (on ? '<span class="psc-chip ok">On the portal</span>' : '<span class="psc-chip muted-chip">Not shown</span>');
 function custPortalDocsHtml(d) {
@@ -5189,14 +5189,25 @@ function custPortalDocsHtml(d) {
   const when = (v) => (v ? fullDate(String(v).slice(0, 10)) : '');
   const jira = (k) => `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>`;
   const shown = p.jobs.reduce((n, j) => n + j.docs.filter((x) => x.onPortal).length + j.files.filter((x) => x.onPortal).length, 0);
+  const fileType = (name) => (String(name || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'file').toUpperCase();
+  const row = (x) => (x.source === 'hub'
+    ? `<li class="pdoc-row${x.onPortal ? ' on' : ''}"><span class="pdoc-type hub" title="Made in Jobs">DOC</span>
+        <span class="pdoc-name"><strong>${esc(x.name)}</strong><small class="muted">${x.issued ? `Version ${n(x.version)}, ${esc(when(x.date))}` : 'Not issued yet'} · made in Jobs</small></span>
+        <span class="pdoc-kind muted">${esc(DOC_AUDIENCE[x.audience] || '')}</span>${portalChip(x.onPortal)}</li>`
+    : `<li class="pdoc-row${x.onPortal ? ' on' : ''}"><span class="pdoc-type">${esc(fileType(x.name))}</span>
+        <span class="pdoc-name"><span>${esc(x.name)}</span><small class="muted">${esc(when(x.date))}${x.author ? `, ${esc(x.author)}` : ''}${x.where ? ` · ${jira(x.where)}` : ''}</small></span>
+        <span class="pdoc-kind">${p.canSet ? jobFileKindSelect(x, p.kinds, 'data-pdoc-kind') : esc(x.kindName || 'Not set')}</span>${portalChip(x.onPortal)}</li>`);
   const job = (j) => {
-    const docs = j.docs.map((x) => `<li class="pdoc-row"><span class="pdoc-name"><strong>${esc(x.name)}</strong> <span class="muted">${x.issued ? `version ${n(x.version)}, ${esc(when(x.date))}` : 'not issued yet'} · ${jira(x.where)}</span></span>
-        <span class="pdoc-kind muted">Made in Jobs · ${esc(DOC_AUDIENCE[x.audience] || '')}</span>${portalChip(x.onPortal)}</li>`).join('');
-    const files = j.files.map((x) => `<li class="pdoc-row"><span class="pdoc-name">${esc(x.name)} <span class="muted">${esc(when(x.date))}${x.author ? `, ${esc(x.author)}` : ''} · ${jira(x.where)}</span></span>
-        <span class="pdoc-kind">${p.canSet ? jobFileKindSelect(x, p.kinds, 'data-pdoc-kind') : esc(x.kindName || 'Not set')}</span>${portalChip(x.onPortal)}</li>`).join('');
-    return `<details class="pdoc-job"${j.done ? '' : ' open'}><summary><strong>${esc(j.title || j.key)}</strong> <span class="muted">${esc(j.key)} · ${j.done ? `finished ${esc(when(j.finished))}` : esc(j.status || 'in progress')}</span>
-        <span class="muted pdoc-count">${n(j.docs.length + j.files.length)} item${j.docs.length + j.files.length === 1 ? '' : 's'}</span></summary>
-      ${docs || files ? `<ul class="pdoc-list">${docs}${files}</ul>` : '<p class="muted pdoc-none">No documents or files on this job yet.</p>'}</details>`;
+    const items = j.docs.length + j.files.length;
+    const on = j.docs.filter((x) => x.onPortal).length + j.files.filter((x) => x.onPortal).length;
+    const groups = (j.groups || []).map((g) => `<div class="pdoc-group ${g.type}">
+        <div class="pdoc-group-head"><span class="pdoc-group-name">${esc(g.name)}</span> ${jira(g.key)}<span class="muted">${n(g.items.length)}</span></div>
+        <ul class="pdoc-list">${g.items.map(row).join('')}</ul></div>`).join('');
+    return `<details class="pdoc-job${j.done ? ' done' : ''}"${j.done ? '' : ' open'}>
+      <summary><span class="pdoc-job-title"><strong>${esc(j.title || j.key)}</strong> ${jira(j.key)}</span>
+        <span class="psc-chip ${j.done ? 'ok' : 'info'}">${j.done ? `Finished ${esc(when(j.finished))}` : esc(j.status || 'In progress')}</span>
+        <span class="pdoc-job-count muted">${n(items)} item${items === 1 ? '' : 's'}${items ? ` · <strong class="${on ? 'pdoc-on' : ''}">${n(on)} on the portal</strong>` : ''}</span></summary>
+      ${groups || '<p class="muted pdoc-none">No documents or files on this job yet.</p>'}</details>`;
   };
   const body = `${p.readError ? `<p class="warn-text">Jira's files couldn't all be read just now (${esc(p.readError)}); showing those last read.</p>` : ''}
     <div class="row pdoc-bar"><span class="muted">${n(shown)} on the portal${p.readAt ? ` · files read from Jira ${esc(agoText(new Date(p.readAt).toISOString()))}` : ''}</span>
@@ -21503,7 +21514,7 @@ function docsCatHtml() {
   const jf = d.files;
   const filesCard = jf ? `<section class="card docs-files"><h2>Files in Jira</h2>
       <p class="muted">Files attached to ${esc(c.key)} and its sub-tasks. Give each its kind of document: those For the customer show on the customer's portal, under this job.</p>
-      ${jf.files.length ? `<ul class="pdoc-list">${jf.files.map((f) => `<li class="pdoc-row"><span class="pdoc-name">${esc(f.name)} <span class="muted">${esc(f.date ? fullDate(f.date) : '')}${f.author ? `, ${esc(f.author)}` : ''} · ${esc(f.where)}</span></span>
+      ${jf.files.length ? `<ul class="pdoc-list">${jf.files.map((f) => `<li class="pdoc-row${f.onPortal ? ' on' : ''}"><span class="pdoc-type">${esc((String(f.name || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'file').toUpperCase())}</span><span class="pdoc-name"><span>${esc(f.name)}</span><small class="muted">${esc(f.date ? fullDate(f.date) : '')}${f.author ? `, ${esc(f.author)}` : ''} · ${esc(f.where)}</small></span>
         <span class="pdoc-kind">${jobFileKindSelect(f, jf.kinds, 'data-jfile-kind')}</span>${portalChip(f.onPortal)}</li>`).join('')}</ul>` : '<p class="muted" style="margin:0">No files attached in Jira.</p>'}</section>` : '';
   return `${docsCatCard()}${chooser}${other}${filesCard}`;
   function docsCatCard() { return `<section class="card"><h2>Documents</h2>
