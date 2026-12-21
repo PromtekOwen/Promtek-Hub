@@ -152,11 +152,15 @@ export async function saveUsual(env, viewer, { types }) {
     const t = all.find((x) => x.id === String(row.id));
     if (!t || t.deleted) continue;
     const next = { ...t, template: null, disciplines: t.fileOnly ? [] : DISCIPLINES.filter((d) => (row.disciplines || []).includes(d)), active: Boolean(row.active),
-      multiplier: Math.min(3, Math.max(1, Number(row.multiplier) || t.multiplier)) };
-    if (JSON.stringify([next.disciplines, next.active, next.multiplier]) === JSON.stringify([t.disciplines, t.active, t.multiplier])) continue;
+      multiplier: Math.min(3, Math.max(1, Number(row.multiplier) || t.multiplier)),
+      audience: row.audience === 'internal' ? 'internal' : row.audience === 'customer' ? 'customer' : t.audience };
+    if (JSON.stringify([next.disciplines, next.active, next.multiplier, next.audience]) === JSON.stringify([t.disciplines, t.active, t.multiplier, t.audience])) continue;
     await upsertType(env, viewer, next, now);
-    changes.push({ label: t.name, before: `${t.active ? 'In use' : 'Not in use'}, usual on ${t.disciplines.map((d) => DISCIPLINE_NAMES[d]).join(', ') || 'none'}, ${t.multiplier}x XP`,
-      after: `${next.active ? 'In use' : 'Not in use'}, usual on ${next.disciplines.map((d) => DISCIPLINE_NAMES[d]).join(', ') || 'none'}, ${next.multiplier}x XP` });
+    // Customer portals keep their page for a minute: dropped so a change of who it's for shows at once.
+    if (next.audience !== t.audience) await env.DB.prepare("DELETE FROM sync_state WHERE key LIKE 'portal_page:%'").run().catch(() => {});
+    const who = (a) => (a === 'internal' ? 'internal' : 'for the customer');
+    changes.push({ label: t.name, before: `${t.active ? 'In use' : 'Not in use'}, ${who(t.audience)}, usual on ${t.disciplines.map((d) => DISCIPLINE_NAMES[d]).join(', ') || 'none'}, ${t.multiplier}x XP`,
+      after: `${next.active ? 'In use' : 'Not in use'}, ${who(next.audience)}, usual on ${next.disciplines.map((d) => DISCIPLINE_NAMES[d]).join(', ') || 'none'}, ${next.multiplier}x XP` });
   }
   if (changes.length) await record(env, viewer, { area: 'Jobs', action: 'Changed which job documents are usual', subjectType: 'setting', subjectId: 'doc-types', label: 'Job documents', changes }).catch(() => {});
   return { ok: true, changed: changes.length };

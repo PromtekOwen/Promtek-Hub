@@ -79,7 +79,7 @@ function openPanel(owner, kind, items) {
   const searchable = kind === 'select' && items.length > 8;
   panel.innerHTML = `${searchable ? '<div class="dd-search"><input type="search" placeholder="Type to filter" autocomplete="off" aria-label="Filter the list"></div>' : ''}<div class="dd-list"></div>`;
   document.body.appendChild(panel);
-  open = { owner, panel, kind, items, active: -1, search: kind === 'input' ? owner.value : '' };
+  open = { owner, panel, kind, items, active: -1, search: kind === 'input' ? owner.value : '', mark: markOf(owner) };
   owner.setAttribute('aria-expanded', 'true');
   owner.classList.add('dd-open');
   renderRows();
@@ -169,6 +169,29 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// The page is often drawn again while a list is open (a save finishing, data arriving). The list stays
+// open on the field's new copy, found by what marks it out (its id, name or data- attributes); only if
+// there's no single match does it close.
+function markOf(el) {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  const attrs = [...el.attributes].filter((a) => a.name.startsWith('data-') || a.name === 'name' || a.name === 'aria-label')
+    .filter((a) => !['data-suggest'].includes(a.name));
+  if (!attrs.length) return null;
+  return `${el.tagName.toLowerCase()}${attrs.map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join('')}`;
+}
+function reattach() {
+  if (!open) return;
+  const mark = open.mark;
+  const found = mark ? document.querySelectorAll(mark) : [];
+  const next = found.length === 1 ? found[0] : null;
+  if (!next || next.disabled) { close(); return; }
+  open.owner = next;
+  next.setAttribute('aria-expanded', 'true');
+  next.classList.add('dd-open');
+  if (!open.panel.contains(document.activeElement)) next.focus({ preventScroll: true });
+  place(open.panel, next);
+}
+
 // ---------- fields with suggestions ----------
 
 // The browser's own suggestion list is switched off; the hub shows its own.
@@ -222,7 +245,7 @@ new MutationObserver((changes) => {
     for (const node of c.addedNodes) if (node.nodeType === 1) adoptAll(node);
     if (c.type === 'attributes' && c.target.matches?.('input[list]')) adopt(c.target);
   }
-  if (open && !open.owner.isConnected) close();
+  if (open && !open.owner.isConnected) reattach();
 }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['list'] });
 adoptAll(document);
 

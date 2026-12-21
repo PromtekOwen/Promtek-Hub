@@ -11,6 +11,8 @@
   let busy = false;
   let pscType = null;
   let tab = location.hash === '#documentation' ? 'docs' : 'overview';
+  const docOpen = (() => { try { return new Set(JSON.parse(localStorage.getItem('promtek-portal-docs-open') || '[]')); } catch { return new Set(); } })();
+  const keepDocOpen = () => { try { localStorage.setItem('promtek-portal-docs-open', JSON.stringify([...docOpen].slice(-200))); } catch { /* not kept */ } };
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const day = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
@@ -61,13 +63,15 @@
   function documentationHtml(d) {
     const jobs = d.documentation || [];
     if (!jobs.length) return section('Documentation', '<p class="pt-empty">No documents yet. Documents for your jobs appear here as they\'re issued.</p>');
-    const job = (j) => `<article class="pt-card pt-job pt-doc-job${j.done ? ' done' : ''}">
-        <div class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div>
-        <span class="pt-chip stage">${j.done ? 'Complete' : 'In progress'}</span></div>
-        ${docsHtml(j.documents)}</article>`;
+    // Each job folds away, shut to start with, so the list is short; those opened stay open on this device.
+    const job = (j) => `<details class="pt-card pt-job pt-doc-job${j.done ? ' done' : ''}" data-doc-job="${esc(j.key)}"${docOpen.has(j.key) ? ' open' : ''}>
+        <summary class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div>
+        <span class="pt-doc-job-side"><span class="pt-count">${j.documents.length} document${j.documents.length === 1 ? '' : 's'}</span><span class="pt-chip stage">${j.done ? 'Complete' : 'In progress'}</span></span></summary>
+        ${docsHtml(j.documents)}</details>`;
     const active = jobs.filter((j) => !j.done);
     const done = jobs.filter((j) => j.done);
-    return `${active.length ? section('Jobs in progress', active.map(job).join('')) : ''}${done.length ? section('Finished in the last year', done.map(job).join('')) : ''}`;
+    const tools = jobs.length > 1 ? `<div class="pt-doc-tools"><button class="pt-link" data-doc-all="open">Open all</button><button class="pt-link" data-doc-all="shut">Close all</button></div>` : '';
+    return `${tools}${active.length ? section('Jobs in progress', active.map(job).join('')) : ''}${done.length ? section('Finished in the last year', done.map(job).join('')) : ''}`;
   }
 
   function jobHtml(j) {
@@ -210,7 +214,19 @@
     }
   }
 
+  document.addEventListener('toggle', (e) => {
+    const d = e.target;
+    if (!d.matches?.('[data-doc-job]')) return;
+    if (d.open) docOpen.add(d.dataset.docJob); else docOpen.delete(d.dataset.docJob);
+    keepDocOpen();
+  }, true);
   document.addEventListener('click', (e) => {
+    const all = e.target.closest('[data-doc-all]');
+    if (all) {
+      const open = all.dataset.docAll === 'open';
+      for (const d of main.querySelectorAll('[data-doc-job]')) d.open = open;
+      return;
+    }
     const t = e.target.closest('[data-tab]');
     if (t) {
       tab = t.dataset.tab === 'docs' ? 'docs' : 'overview';

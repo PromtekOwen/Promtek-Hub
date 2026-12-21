@@ -161,3 +161,13 @@ h1, h2, h3, h4 { line-height: 1.2; }
 .pt-tab[aria-selected="true"] { color: var(--blue-deep); border-bottom-color: var(--blue); }
 .pt-tab:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
 .pt-doc-job .pt-docs { margin-top: .6rem; }
+/* Documentation: each job folds away */
+.pt-doc-job > summary { cursor: pointer; list-style: none; }
+.pt-doc-job > summary::-webkit-details-marker { display: none; }
+.pt-doc-job > summary > div { position: relative; padding-left: 1.4rem; }
+.pt-doc-job > summary > div::before { content: ''; position: absolute; left: .1rem; top: .55rem; width: .5rem; height: .5rem; border-right: 2px solid var(--blue-deep); border-bottom: 2px solid var(--blue-deep); transform: rotate(-45deg); transition: transform .15s; }
+.pt-doc-job[open] > summary > div::before { transform: rotate(45deg); }
+.pt-doc-job > summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; border-radius: 8px; }
+.pt-doc-job-side { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.pt-doc-job:not([open]) > summary { margin-bottom: 0; }
+.pt-doc-tools { display: flex; gap: 1rem; justify-content: flex-end; margin: .75rem 0 -.5rem; }
