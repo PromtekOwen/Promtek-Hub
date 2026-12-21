@@ -1912,3 +1912,27 @@ This is only needed if you want to change code and try it before committing.
 5. Run `npm run dev` and open the address it prints. `DEV_EMAIL` stands in for the Google sign-in locally, and only works on your computer.
 
 **Dates.** Every date in the hub shows its year (for example 19 Nov 2026), so something from last month can't be mistaken for something from years ago. Days of the week on the weekly charts and birthdays are the exceptions.
+
+## Part 38: The monthly archive in Jira
+
+Each customer project has four archive items, kept in Jira's archive:
+
+| Issue type | Summary | What goes under it |
+| --- | --- | --- |
+| Quote List | KEY - Closed Quotes | Finished quotes |
+| Service | KEY - Complete Service Contract Jobs | Finished service requests |
+| PSC & Snag List | KEY - Resolved PSC & Snags | Finished Incidents, Further Investigations, PSCs, Problems and Changes |
+| Legacy Reference Tasks | (any; the only one in the project) | Finished orders (Epics) |
+
+On the 1st of each month the hub takes them all out of the archive, moves every finished item under its archive item, and archives them again in the order Quotes, Service, PSC, Epics. It works a part at a time over a few minutes, so no run makes too many calls to Jira.
+
+1. Run `schema-120.sql` in the D1 console.
+2. In Jira, take every project's archive items out of the archive (archived items can't be searched for, so the hub can only find them while they're out).
+3. In the hub, open **Admin → Monthly archive in Jira** and click **Find the archive items**. Check the counts, and the list of projects missing some. The keys are kept from then on.
+4. Click **Run the archive now** to do the first run, which moves everything finished, however old, and puts the items back in the archive. After that, each run only looks at items finished since a week before the last run.
+
+Notes:
+- The Jira account the hub uses needs to be a Jira admin to archive and unarchive (Jira Premium or Enterprise).
+- The live Quote List, PSC & Snag List and Service items are told apart from the archive items by their summaries, so the hub never mistakes an archive item for the live list, and never pulls finished items back out of an archive item. A finished item that's reopened goes back under the live list.
+- If a run stops part way, Admin shows where and why, and an alert is sent. Archive items may still be out of the archive: fix the problem and run it again.
+- A new customer's archive items are found by clicking **Find the archive items** again while they're out of the archive.

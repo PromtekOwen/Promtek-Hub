@@ -20,6 +20,8 @@ export const LISTS = {
   service: { type: 'Service', label: 'Service item' },
 };
 // Which list each kind of service item belongs under. Snags and Sub-Snags stay with their orders.
+// The monthly archive items share these issue types; their summaries tell them apart (see archive-lists.js).
+export const isArchiveSummary = (s) => /closed quotes|resolved psc|complete service contract jobs/i.test(String(s || ''));
 export const PSC_HOME = { Incident: 'pscs', 'Further Investigation': 'pscs', PSC: 'pscs', Problem: 'pscs', Change: 'pscs', 'Service Request': 'service' };
 
 const RUN_EVERY_MS = 10 * 60 * 1000;
@@ -67,6 +69,7 @@ export async function readLists(env, b) {
     for (const i of data.issues || []) {
       const kind = kinds.find(([, l]) => l.type.toLowerCase() === String(i.fields?.issuetype?.name || '').toLowerCase())?.[0];
       const project = i.fields?.project?.key || i.key.split('-')[0];
+      if (isArchiveSummary(i.fields?.summary)) continue;
       if (kind && !found.has(`${project}|${kind}`)) found.set(`${project}|${kind}`, { project, kind, id: String(i.id), key: i.key, status: i.fields?.status?.name || null });
     }
     token = data.nextPageToken || null;
@@ -160,27 +163,30 @@ export async function missingLists(env) {
 export async function movesNeeded(env) {
   const since = (await getState(env, 'lists_since')) || new Date().toISOString();
   const { results: quotes } = await env.DB.prepare(
-    `SELECT q.issue_key, q.project_key, q.parent_key, l.issue_key AS target FROM jira_quotes q
+    `SELECT q.issue_key, q.project_key, q.parent_key, q.done, l.issue_key AS target FROM jira_quotes q
        JOIN customer_lists l ON l.project_key = q.project_key AND l.kind = 'quotes'
       WHERE (q.parent_key IS NULL OR q.parent_key != l.issue_key) AND (q.done = 0 OR q.created_at >= ?)`
   ).bind(since).all();
   const types = Object.keys(PSC_HOME);
   const { results: pscs } = await env.DB.prepare(
-    `SELECT p.issue_key, p.project_key, p.parent_key, p.issuetype, l.issue_key AS pscs_list, s.issue_key AS service_item FROM psc_items p
+    `SELECT p.issue_key, p.project_key, p.parent_key, p.issuetype, p.done, l.issue_key AS pscs_list, s.issue_key AS service_item FROM psc_items p
        LEFT JOIN customer_lists l ON l.project_key = p.project_key AND l.kind = 'pscs'
        LEFT JOIN customer_lists s ON s.project_key = p.project_key AND s.kind = 'service'
       WHERE p.issuetype IN (${types.map(() => '?').join(',')}) AND (p.done = 0 OR p.created_at >= ?)`
   ).bind(...types, since).all();
-  const moves = quotes.map((q) => ({ key: q.issue_key, project: q.project_key, kind: 'quotes', from: q.parent_key, to: q.target }));
+  const moves = quotes.map((q) => ({ key: q.issue_key, project: q.project_key, kind: 'quotes', from: q.parent_key, to: q.target, done: !!q.done }));
   for (const p of pscs) {
     const kind = PSC_HOME[p.issuetype];
     const to = kind === 'service' ? p.service_item : p.pscs_list;
-    if (to && p.parent_key !== to) moves.push({ key: p.issue_key, project: p.project_key, kind, from: p.parent_key, to });
+    if (to && p.parent_key !== to) moves.push({ key: p.issue_key, project: p.project_key, kind, from: p.parent_key, to, done: !!p.done });
   }
+  // Finished items under an archive item stay there (one reopened goes back to the live list).
+  const { results: archived } = await env.DB.prepare('SELECT issue_key FROM archive_lists').all().catch(() => ({ results: [] }));
+  const archive = new Set(archived.map((a) => a.issue_key));
   // Leave alone anything Jira has refused often enough.
   const { results: stuck } = await env.DB.prepare('SELECT issue_key, to_parent FROM list_moves WHERE status = ? AND tries >= ?').bind('failed', MAX_TRIES).all();
   const skip = new Set(stuck.map((s) => `${s.issue_key}|${s.to_parent}`));
-  return moves.filter((m) => !skip.has(`${m.key}|${m.to}`));
+  return moves.filter((m) => !skip.has(`${m.key}|${m.to}`) && !(m.done && archive.has(m.from)));
 }
 
 // Jira's "does not exist or you do not have permission": the hub's account sees everything, so it's been deleted.

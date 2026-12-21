@@ -4478,3 +4478,10 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 :root.compact .list li.job-cat { grid-template-columns: minmax(16rem, 1fr) auto 6rem 9.5rem auto; }
 :root.compact .cat-foot-actions { flex-wrap: nowrap; white-space: nowrap; }
 :root.compact .job-cat-foot .sub { font-size: .9rem; }
+
+/* The monthly archive card in Admin */
+.card.arch .jq-bar [data-arch="refresh"] { margin-left: auto; }
+.arch-run { border-top: 1px solid var(--border); margin-top: .6rem; padding-top: .6rem; }
+.arch-run p { margin: .25rem 0; }
+.arch-failed { margin: .3rem 0 0 1.1rem; font-size: .9em; }
+.arch-none summary { cursor: pointer; }

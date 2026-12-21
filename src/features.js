@@ -356,4 +356,5 @@ export const FEATURES = [
   f('admin', 'usage', 'How often each tile is used'),
   f('admin', 'xprates', 'XP rates on Jira items'),
   f('admin', 'viewas', 'View the hub as someone else'),
+  f('admin', 'archive', 'The monthly archive in Jira: on the 1st, finished quotes, service requests, PSCs and orders move under their archive items, which go back into the archive', '2026-11-28'),
 ];

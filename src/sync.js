@@ -831,7 +831,7 @@ export async function snapshotWeek(env, weekStart) {
 // made) hands over to the one after, so quiet jobs never waste a run.
 const RECONCILE_EVERY_MS = 10 * 60 * 1000;
 const RECONCILE_RECENT_MS = 3 * 60 * 1000;
-const SLOTS = ['orders', 'categories', 'elo', 'bitbucket', 'mes', 'mes-sync', 'stage-split', 'stage-types', 'tracker', 'hourly-scan', 'hourly-jobs', 'hourly-quotes', 'contracts', 'psc', 'ims', 'staff', 'lists', 'wip', 'wip-history', 'invoice-history', 'capacity', 'customers', 'assets', 'alerts'];
+const SLOTS = ['orders', 'categories', 'elo', 'bitbucket', 'mes', 'mes-sync', 'stage-split', 'stage-types', 'tracker', 'hourly-scan', 'hourly-jobs', 'hourly-quotes', 'contracts', 'psc', 'ims', 'staff', 'lists', 'archive', 'wip', 'wip-history', 'invoice-history', 'capacity', 'customers', 'assets', 'alerts'];
 
 export async function runScheduled(rawEnv) {
   if (!(await getState(rawEnv, 'ledger_start'))) return;
@@ -1035,6 +1035,11 @@ export async function runScheduled(rawEnv) {
       const r = await attempt('Jira lists', async () => (await import('./customer-lists.js')).run(env));
       return r?.idle ? { idle: true } : r;
     },
+    // The monthly archive: starts itself on the 1st, then carries on a part at a time.
+    archive: async () => {
+      const r = await attempt('Monthly archive', async () => (await import('./archive-lists.js')).step(env));
+      return r?.idle ? { idle: true } : r;
+    },
     contracts: async () => {
       await attempt('Contract set-ups', async () => (await import('./contractsetup.js')).processPending(env));
       await attempt('Quote month reminders', async () => (await import('./quotestatus.js')).remindLeads(env));
@@ -1099,5 +1104,5 @@ const SLOT_NAMES = {
   orders: 'Job backfill', categories: 'Finished categories', elo: 'ELO ratings', bitbucket: 'Bitbucket', mes: 'Condor Dev tickets',
   'mes-sync': 'Condor Dev to Jira', 'stage-split': 'Stage estimates', 'stage-types': 'Stage types', tracker: 'Timer stretches',
   'hourly-scan': 'Hourly: profiles and reminders', 'hourly-jobs': 'Hourly: estimates and disputes', 'hourly-quotes': 'Hourly: quotes and chart',
-  contracts: 'Service contracts', psc: 'PSC items', ims: 'IMS', staff: 'Staff involved', lists: 'Customer lists', wip: 'WIP full read', 'wip-history': 'WIP history from Jira', 'invoice-history': 'Invoice history', capacity: 'Capacity', customers: 'Customers', assets: 'Asset register', alerts: 'Alert email',
+  contracts: 'Service contracts', psc: 'PSC items', ims: 'IMS', staff: 'Staff involved', lists: 'Customer lists', archive: 'Monthly archive', wip: 'WIP full read', 'wip-history': 'WIP history from Jira', 'invoice-history': 'Invoice history', capacity: 'Capacity', customers: 'Customers', assets: 'Asset register', alerts: 'Alert email',
 };

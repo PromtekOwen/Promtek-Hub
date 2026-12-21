@@ -904,6 +904,7 @@ const pages = {
         me.user.groups?.includes('developer') ? api('/api/admin/reads').catch(() => null) : null,
         api(`/api/admin/usage?days=${usageDays}`).catch(() => null), api('/api/admin/xp-backdate').catch(() => null), api('/api/admin/access').catch(() => null),
         api('/api/admin/jira-queue').catch((err) => ({ error: err.message }))]);
+      archiveData = await api('/api/admin/archive').catch((err) => ({ error: err.message }));
       peopleCache = peopleData;
       if (personEdit) return personEditHtml();
       const s = data.state;
@@ -912,6 +913,7 @@ const pages = {
       return `
         ${s.last_error ? `<div class="card notice error" style="margin-bottom:1rem"><p><strong>Last sync problem</strong></p><p>${esc(s.last_error)}</p></div>` : ''}
         ${jiraQueueHtml(queue)}
+        ${archiveHtml(archiveData)}
         <div class="card">
           <dl class="state">
             <dt>Ledger started</dt><dd>${esc(s.ledger_start || 'Not started')}</dd>
@@ -11348,7 +11350,7 @@ document.addEventListener('change', (e) => {
   if (e.target.matches('[data-jq-all], [data-jq-pick]')) jqPicked(box);
 });
 document.addEventListener('toggle', (e) => {
-  if (e.target.matches?.('details.card.jq')) { try { localStorage.setItem('jq-open', e.target.open ? '1' : '0'); } catch { /* storage unavailable */ } }
+  if (e.target.matches?.('details.card.jq:not(.arch)')) { try { localStorage.setItem('jq-open', e.target.open ? '1' : '0'); } catch { /* storage unavailable */ } }
 }, true);
 document.addEventListener('click', async (e) => {
   const b = e.target.closest?.('[data-jq], [data-jq-bulk], [data-action="jq-refresh"]');
@@ -11372,8 +11374,61 @@ document.addEventListener('click', async (e) => {
       toast(`${action === 'drop' ? 'Dropped' : 'Tried again on the next run:'} ${r.done} change${r.done === 1 ? '' : 's'}${r.failed ? `; ${r.failed} couldn't be` : ''}`);
     }
     jqData = await api('/api/admin/jira-queue').catch((err) => ({ error: err.message }));
-    const cur = document.querySelector('.card.jq');
+    const cur = document.querySelector('.card.jq:not(.arch)');
     if (cur) cur.outerHTML = jiraQueueHtml(jqData);
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
+// ---------- the monthly archive ----------
+
+let archiveData = null;
+function archiveHtml(a) {
+  if (!a) return '';
+  const shell = (summary, body) => `<details class="card jq arch"><summary><h2 class="jq-title">Monthly archive in Jira</h2>${summary}</summary>${body}</details>`;
+  if (a.error) return shell('', `<p class="bad">${esc(a.error)}</p>`);
+  if (!a.ready) return shell('', '<p class="bad">Run schema-120.sql in the D1 console first.</p>');
+  const link = (k) => `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>`;
+  const r = a.run;
+  const going = r && !['done', 'failed'].includes(r.stage);
+  const when = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const total = Object.values(a.counts).reduce((x, y) => x + y, 0);
+  const summary = going ? `<span class="jq-counts"><span class="psc-chip info">Working: ${esc(r.stageText)}</span></span>`
+    : r ? `<span class="jq-counts muted">Last done ${esc(when(r.finishedAt || r.startedAt))}${r.stage === 'failed' ? ' · <span class="psc-chip bad">stopped</span>' : r.failed || r.errors?.length ? ' · <span class="psc-chip warn">with problems</span>' : ''}</span>`
+    : `<span class="jq-counts muted">${total ? 'Not run yet' : 'No archive items known yet'}</span>`;
+  const m = a.moves || {};
+  const runBox = r ? `<div class="arch-run">
+      <p><strong>${going ? 'Working' : r.stage === 'failed' ? 'Stopped' : 'Last run'}</strong>: ${esc(when(r.startedAt))}, started by ${esc(r.by)}${going ? ` · now ${esc(r.stageText)}` : ''}</p>
+      <p>${r.unarchived || 0} taken out of the archive · ${m.moved || 0} moved under their archive items${m.pending ? ` · ${m.pending} still to move` : ''}${m.failed ? ` · <span class="bad">${m.failed} couldn't be moved</span>` : ''}${Object.keys(r.archived || {}).length ? ` · put back: ${Object.keys(r.archived).map((k) => esc(a.labels[k])).join(', ')}` : ''}</p>
+      ${r.lastError && r.stage !== 'done' ? `<p class="bad">${esc(r.lastError)}</p>` : ''}
+      ${(r.errors || []).map((e) => `<p class="bad">${esc(e)}</p>`).join('')}
+      ${(m.failedList || []).length ? `<ul class="arch-failed">${m.failedList.map((f) => `<li>${link(f.issue_key)} under ${link(f.to_key)}: ${esc(f.error || '')}</li>`).join('')}</ul>` : ''}
+    </div>` : '';
+  return shell(summary, `
+    <p class="help">On the 1st of each month the hub takes every project's archive items out of the archive, moves everything finished under them (quotes under Closed Quotes, service requests under Complete Service Contract Jobs, PSCs under Resolved PSC &amp; Snags, orders under the Legacy Reference Tasks item), then archives them again in the order Quotes, Service, PSC, Epics.</p>
+    <p>Known archive items: ${['quotes', 'service', 'pscs', 'epics'].map((k) => `${a.counts[k]} ${esc(a.labels[k])}`).join(' · ')}, across ${a.projects} project${a.projects === 1 ? '' : 's'}${a.foundAt ? ` · last looked ${esc(when(a.foundAt))}` : ''}.</p>
+    ${a.missing.length ? `<p class="warn-text">Some archive items not found: ${a.missing.map((p) => `${esc(p.key)} (${p.lacking.map((k) => esc(a.labels[k])).join(', ')})`).join('; ')}</p>` : ''}
+    ${a.none.length && total ? `<details class="arch-none"><summary>${a.none.length} customer project${a.none.length === 1 ? '' : 's'} with no archive items found</summary><p class="muted">${a.none.map((p) => esc(p.key)).join(', ')}</p></details>` : ''}
+    <p class="muted">Archived items can't be searched for in Jira. To find them, take them out of the archive in Jira first, then use Find the archive items. Keys found before are kept.</p>
+    <div class="jq-bar">
+      <button class="btn secondary" data-arch="find"${going ? ' disabled' : ''}>Find the archive items</button>
+      <button class="btn" data-arch="run"${going || !total ? ' disabled' : ''}>Run the archive now</button>
+      <button class="btn secondary small" data-arch="refresh">Refresh</button>
+    </div>
+    ${runBox}`);
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-arch]');
+  if (!b) return;
+  e.preventDefault();
+  const what = b.dataset.arch;
+  if (what === 'run' && !confirm('Take every archive item out of the archive, move everything finished under them, and archive them again? It carries on by itself over the next few minutes.')) return;
+  b.disabled = true;
+  try {
+    if (what === 'find') { const r = await api('/api/admin/archive/find', { method: 'POST', body: '{}' }); toast(`${r.found} archive item${r.found === 1 ? '' : 's'} found in Jira`); }
+    if (what === 'run') { await api('/api/admin/archive/run', { method: 'POST', body: '{}' }); toast('Started'); }
+    archiveData = await api('/api/admin/archive').catch((err) => ({ error: err.message }));
+    const cur = document.querySelector('.card.arch');
+    if (cur) { const open = cur.open; cur.outerHTML = archiveHtml(archiveData); const now = document.querySelector('.card.arch'); if (now) now.open = open || what !== 'refresh'; }
   } catch (err) { toast(err.message); b.disabled = false; }
 });
 

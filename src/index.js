@@ -1718,6 +1718,19 @@ async function route(request, env, url, user) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
 
     if (method === 'GET' && pathname === '/api/admin/overview') return json(await adminOverview(env));
+    if (pathname === '/api/admin/archive' && method === 'GET') return json(await (await import('./archive-lists.js')).status(env));
+    if (pathname === '/api/admin/archive/find' && method === 'POST') {
+      const r = await (await import('./archive-lists.js')).findItems(env);
+      await Audit.record(env, user, { area: 'Admin', action: 'Found the archive items in Jira', subjectType: 'archive', subjectId: 'find', label: `${r.found} found` }).catch(() => {});
+      return json(r);
+    }
+    if (pathname === '/api/admin/archive/run' && method === 'POST') {
+      const A = await import('./archive-lists.js');
+      const run = await A.start(env, { by: user.employee?.name || user.email });
+      await Audit.record(env, user, { area: 'Admin', action: 'Started the monthly archive', subjectType: 'archive', subjectId: run.id, label: run.month }).catch(() => {});
+      await A.step(env).catch((err) => console.error('Archive', err));
+      return json(await A.status(env));
+    }
     if (pathname === '/api/admin/jira-queue' && method === 'GET') return json(await (await import('./jiraqueue.js')).list(env, user));
     if (pathname === '/api/admin/jira-queue/act' && method === 'POST') {
       const JQ = await import('./jiraqueue.js');
