@@ -408,7 +408,8 @@ function oaFor(setup, q, p, settings, epicKey) {
 // An item's fields in Jira: under its parent, with the order's key and its development item's key in its summary.
 function itemFields(x, parent, { project, settings, country, keys = {}, epicKey }) {
   const f = { project: { key: project }, issuetype: { id: x.type }, parent: { key: parent },
-    summary: clip(x.summary.replace('{order}', epicKey).replace(/\{(dev\d+)\}/, (_, r) => keys[r] || r), 250) };
+    // A download made alongside its development item is named after it once both have keys.
+    summary: clip(x.summary.replace('{order}', epicKey).replace(/\{(dev\d+)\} - /, (_, r) => (keys[r] ? `${keys[r]} - ` : '')), 250) };
   if (x.description) f.description = adf(x.description);
   if (x.team) f[F.team] = [{ id: x.team }];
   if (x.share != null) f[F.share] = x.share;
@@ -504,9 +505,9 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
     // 4. The categories, then what's under each, then each software line's download (named after its development item).
     const keys = steps.keys || {};
     const fieldsOf = (x, parent) => itemFields(x, parent, { project, settings, country: setup.country, keys, epicKey: key });
-    const LABEL = { categories: 'categories', items: 'invoice and other items under the Epic', phases: 'phases under the categories', downloads: 'Download Phases' };
+    const LABEL = { downloadsLeft: 'Download Phases', invoices: 'invoicing milestones', categories: 'categories', items: 'other items under the Epic', phases: 'phases under the categories' };
     const makeGroup = async (stepName, wanted) => {
-      if (steps[stepName] || !wanted.length) { if (!steps[stepName]) { steps[stepName] = now(); note(`No ${LABEL[stepName]} needed`); await save(); } return; }
+      if (steps[stepName] || !wanted.length) { if (!steps[stepName]) { steps[stepName] = now(); if (stepName !== 'downloadsLeft') note(`No ${LABEL[stepName]} needed`); await save(); } return; }
       // Cut off last time: what's there under each parent already isn't made again.
       let todo = wanted.filter((w) => !keys[w.x.role]);
       if (steps[`${stepName}Try`] && todo.length) {
@@ -515,7 +516,8 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
         for (const par of parents) there.push(...(await childrenOf(b, par)).map((c) => ({ ...c, parent: par })));
         todo = todo.filter((w) => {
           const s = fieldsOf(w.x, w.parent).summary;
-          const hit = there.find((c) => c.parent === w.parent && c.type === w.x.type && c.summary === s && !Object.values(keys).includes(c.key));
+          const bare = s.replace(/^[A-Z][A-Z0-9_]*-\d+ - (?=Download Phase$)/, '');
+          const hit = there.find((c) => c.parent === w.parent && c.type === w.x.type && (c.summary === s || c.summary === bare) && !Object.values(keys).includes(c.key));
           if (hit) keys[w.x.role] = hit.key;
           return !hit;
         });
@@ -530,10 +532,28 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
       }
       steps[stepName] = now(); steps.keys = keys; note(`Made ${todo.length} ${LABEL[stepName]}`); await save();
     };
+    // The invoicing milestones first, then the categories, then the rest under the Epic.
+    const billing = (x) => x.invoice || x.tokens;
+    if (steps.items && !steps.invoices) steps.invoices = steps.items;   // an order begun before the milestones came first
+    await makeGroup('invoices', p.items.filter(billing).map((x) => ({ x, parent: key })));
     await makeGroup('categories', p.categories.map((c) => ({ x: c, parent: key })));
-    await makeGroup('items', p.items.map((x) => ({ x, parent: key })));
-    await makeGroup('phases', p.categories.flatMap((c) => c.children.filter((x) => !x.after).map((x) => ({ x, parent: keys[c.role] }))).filter((w) => w.parent));
-    await makeGroup('downloads', p.categories.flatMap((c) => c.children.filter((x) => x.after).map((x) => ({ x, parent: keys[c.role] }))).filter((w) => w.parent));
+    await makeGroup('items', p.items.filter((x) => !billing(x)).map((x) => ({ x, parent: key })));
+    // Each category's phases in order, a software development item followed by its own download.
+    if (steps.downloads && !steps.phases) steps.phases = steps.downloads;
+    await makeGroup('phases', p.categories.flatMap((c) => c.children.filter((x) => !steps.downloads || !x.after).map((x) => ({ x, parent: keys[c.role] }))).filter((w) => w.parent));
+    // An order begun when downloads were made after all the developments: any still missing are made now.
+    if (!steps.downloads) await makeGroup('downloadsLeft', p.categories.flatMap((c) => c.children.filter((x) => x.after && !keys[x.role]).map((x) => ({ x, parent: keys[c.role] }))).filter((w) => w.parent));
+    // Then each download named after its development item.
+    if (!steps.downloads) {
+      const renamed = new Set(steps.renamed || []);
+      for (const c of p.categories) {
+        for (const x of c.children.filter((y) => y.after && keys[y.role] && keys[y.after] && !renamed.has(y.role))) {
+          await b.call(`/rest/api/3/issue/${keys[x.role]}`, { method: 'PUT', body: JSON.stringify({ fields: { summary: `${keys[x.after]} - Download Phase` } }) });
+          renamed.add(x.role); steps.renamed = [...renamed]; await save();
+        }
+      }
+      steps.downloads = now(); note(renamed.size ? `Named ${renamed.size} Download Phase${renamed.size === 1 ? '' : 's'} after their development items` : 'No Download Phases to name'); await save();
+    }
     // 5. The Order Acknowledgement, on the invoice item invoiced with it (the order itself if there's none).
     if (!steps.oa) {
       const bytes = await oaFor(setup, q, p, { signature }, key);
@@ -722,8 +742,10 @@ export async function fix(env, viewer, input = {}) {
   const addSoftware = async (parent, names) => {
     const from = Object.keys(keys).filter((k) => /^dev\d+$/.test(k)).length + 100;
     const items = softwareItems(names, from);
-    await create(items.filter((x) => !x.after), parent);
-    await create(items.filter((x) => x.after), parent);
+    await create(items, parent);
+    for (const x of items.filter((y) => y.after && keys[y.role] && keys[y.after])) {
+      await b.call(`/rest/api/3/issue/${keys[x.role]}`, { method: 'PUT', body: JSON.stringify({ fields: { summary: `${keys[x.after]} - Download Phase` } }) });
+    }
   };
   const kind = String(input.kind || '');
   let what;

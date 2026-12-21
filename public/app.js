@@ -22284,10 +22284,10 @@ function ordersHtml() {
   </section>`;
 }
 // How far an order has got: a bar over its steps, the step it's on, and what it's done so far, newest last.
-const ORD_STEPS = [['epic', 'the Epic'], ['drive', 'the Drive folders'], ['description', 'the description'], ['link', 'the link to its quote'], ['categories', 'the categories'],
-  ['items', 'the items under the Epic'], ['phases', 'the phases'], ['downloads', 'the Download Phases'], ['oa', 'the Order Acknowledgement'], ['quotePdf', 'the quote PDF'], ['teamAlert', 'checking its team']];
+const ORD_STEPS = [['epic', 'the Epic'], ['drive', 'the Drive folders'], ['description', 'the description'], ['link', 'the link to its quote'], ['invoices', 'the invoicing milestones'],
+  ['categories', 'the categories'], ['items', 'the other items under the Epic'], ['phases', 'the phases'], ['downloads', 'naming the Download Phases'], ['oa', 'the Order Acknowledgement'], ['quotePdf', 'the quote PDF'], ['teamAlert', 'checking its team']];
 function ordProgressHtml(r) {
-  const stepsText = (st) => Object.entries({ Epic: st.epic, Drive: st.drive, Description: st.description, 'Quote link': st.link, Categories: st.categories, Items: st.items,
+  const stepsText = (st) => Object.entries({ Epic: st.epic, Drive: st.drive, Description: st.description, 'Quote link': st.link, Invoicing: st.invoices, Categories: st.categories, Items: st.items,
     Phases: st.phases, Downloads: st.downloads, 'Order Acknowledgement': st.oa, 'Quote PDF': st.quotePdf })
     .map(([k, v]) => `<span class="ord-step ${!v ? 'todo' : String(v).startsWith('skipped') ? 'skip' : 'done'}" title="${esc(String(v || 'Not yet'))}">${esc(k)}</span>`).join('');
   const st = r.steps || {};
