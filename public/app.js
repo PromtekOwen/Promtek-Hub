@@ -5179,6 +5179,69 @@ function jobFileKindSelect(f, kinds, attr) {
   return `<select ${attr}="${esc(f.id)}" aria-label="Kind of document for ${esc(f.name)}"><option value="">Not set: not shown</option>
     ${groups.map((g) => `<optgroup label="${esc(g)}">${kinds.filter((t) => t.group === g).map((t) => `<option value="${esc(t.id)}"${f.kind === t.id ? ' selected' : ''}>${esc(t.name)}${/^other-/.test(t.id) ? (t.audience === 'customer' ? ' (for the customer)' : '') : t.audience === 'customer' ? ' (for the customer)' : ' (internal)'}</option>`).join('')}</optgroup>`).join('')}</select>`;
 }
+// A document's name, which can be changed for the portal, with Preview and Rename.
+let pdocRenaming = null;     // 'hub:12' or 'jira:10034' while its name is being changed
+const PDOC_API = { customers: { file: '/api/customers/portal/file', name: '/api/customers/portal/file-name' }, jobs: { file: '/api/jobs/file', name: '/api/jobs/file-name' } };
+function pdocNameHtml(o) {
+  const ref = `${o.source}:${o.id}`;
+  if (pdocRenaming === ref) {
+    return `<span class="pdoc-name pdoc-renaming"><input type="text" maxlength="150" value="${esc(o.renamed ? o.shown : '')}" placeholder="${esc(o.original || o.shown)}" data-pdoc-name-input="${esc(ref)}" aria-label="Name on the customer portal">
+      <span class="pdoc-acts"><button class="btn small" data-pdoc-name-save="${esc(ref)}" data-api="${o.api}">Save</button><button class="btn secondary small" data-pdoc-name-cancel="1">Cancel</button>
+      <small class="muted">The name it has on the customer portal. Leave it empty for its own name.</small></span></span>`;
+  }
+  const canPreview = o.preview?.id;
+  return `<span class="pdoc-name">${o.bold ? `<strong>${esc(o.shown)}</strong>` : `<span>${esc(o.shown)}</span>`}
+    <small class="muted">${o.renamed ? `<span class="pdoc-was">Renamed from ${esc(o.original)}</span> · ` : ''}${o.meta}</small>
+    <span class="pdoc-acts">${canPreview ? `<button class="linklike" data-pdoc-preview="${esc(o.preview.id)}" data-mime="${esc(o.preview.mime || '')}" data-name="${esc(o.original || o.shown)}" data-api="${o.api}">Preview</button>` : ''}
+      <button class="linklike" data-pdoc-rename="${esc(ref)}">Rename</button></span></span>`;
+}
+// Opens a document over the page: PDFs, pictures and text shown, anything else offered to download.
+function pdocPreview(api, id, name, mime) {
+  const url = `${PDOC_API[api].file}?id=${encodeURIComponent(id)}`;
+  const ext = (String(name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || '').toLowerCase();
+  const kind = /pdf/i.test(mime) || ext === 'pdf' ? 'pdf' : /^image\//i.test(mime) || ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) ? 'image' : /^text\/plain/i.test(mime) || ext === 'txt' ? 'pdf' : 'other';
+  const dlg = document.createElement('dialog');
+  dlg.className = 'pdoc-preview';
+  dlg.setAttribute('aria-label', name);
+  dlg.innerHTML = `<div class="pdoc-preview-head"><strong>${esc(name)}</strong><span class="pdoc-preview-acts"><a class="btn secondary small" href="${url}" download="${esc(name)}">Download</a><button class="btn small" data-pdoc-preview-close="1">Close</button></span></div>
+    <div class="pdoc-preview-body">${kind === 'pdf' ? `<iframe src="${url}" title="${esc(name)}"></iframe>` : kind === 'image' ? `<img src="${url}" alt="${esc(name)}">`
+      : `<div class="pdoc-preview-none"><p>${esc(ext ? ext.toUpperCase() : 'This')} files can't be shown in the browser.</p><a class="btn" href="${url}" download="${esc(name)}">Download it</a></div>`}</div>`;
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg || e.target.closest('[data-pdoc-preview-close]')) dlg.close(); });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+document.addEventListener('click', async (e) => {
+  const pv = e.target.closest('[data-pdoc-preview]');
+  if (pv) { e.preventDefault(); pdocPreview(pv.dataset.api, pv.dataset.pdocPreview, pv.dataset.name, pv.dataset.mime); return; }
+  const rn = e.target.closest('[data-pdoc-rename]');
+  if (rn) { e.preventDefault(); pdocRenaming = rn.dataset.pdocRename; await render(); view.querySelector(`[data-pdoc-name-input="${CSS.escape(pdocRenaming)}"]`)?.focus(); return; }
+  if (e.target.closest('[data-pdoc-name-cancel]')) { e.preventDefault(); pdocRenaming = null; render(); return; }
+  const sv = e.target.closest('[data-pdoc-name-save]');
+  if (sv) { e.preventDefault(); await pdocSaveName(sv); }
+});
+document.addEventListener('keydown', async (e) => {
+  const input = e.target.closest?.('[data-pdoc-name-input]');
+  if (!input) return;
+  if (e.key === 'Escape') { e.preventDefault(); pdocRenaming = null; render(); }
+  if (e.key === 'Enter') { e.preventDefault(); await pdocSaveName(input.closest('.pdoc-renaming').querySelector('[data-pdoc-name-save]')); }
+});
+async function pdocSaveName(btn) {
+  const ref = btn.dataset.pdocNameSave;
+  const [source, id] = [ref.slice(0, ref.indexOf(':')), ref.slice(ref.indexOf(':') + 1)];
+  const name = view.querySelector(`[data-pdoc-name-input="${CSS.escape(ref)}"]`)?.value || '';
+  btn.disabled = true;
+  try {
+    const r = await api(PDOC_API[btn.dataset.api].name, { method: 'POST', body: JSON.stringify({ source, id, name }) });
+    // Put right in what's held, so the list doesn't need reading again.
+    for (const j of custPortalDocs?.jobs || []) for (const x of [...j.docs, ...j.files]) if (x.source === source && String(x.id) === id) x.displayName = r.displayName;
+    for (const f of docsCat?.files?.files || []) if (source === 'jira' && String(f.id) === id) f.displayName = r.displayName;
+    for (const x of docsCat?.docs || []) if (source === 'hub' && x.item && String(x.item.id) === id) x.item.portalName = r.displayName;
+    pdocRenaming = null;
+    toast(r.displayName ? 'Renamed for the portal' : 'Back to its own name');
+    render();
+  } catch (err) { toast(err.message); btn.disabled = false; }
+}
 const portalChip = (on) => (on ? '<span class="psc-chip ok">On the portal</span>' : '<span class="psc-chip muted-chip">Not shown</span>');
 function custPortalDocsHtml(d) {
   const p = custPortalDocs;
@@ -5192,10 +5255,12 @@ function custPortalDocsHtml(d) {
   const fileType = (name) => (String(name || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'file').toUpperCase();
   const row = (x) => (x.source === 'hub'
     ? `<li class="pdoc-row${x.onPortal ? ' on' : ''}"><span class="pdoc-type hub" title="Made in Jobs">DOC</span>
-        <span class="pdoc-name"><strong>${esc(x.name)}</strong><small class="muted">${x.issued ? `Version ${n(x.version)}, ${esc(when(x.date))}` : 'Not issued yet'} · made in Jobs</small></span>
+        ${pdocNameHtml({ source: 'hub', id: x.id, shown: x.displayName || x.name, original: x.displayName ? x.name : null, renamed: Boolean(x.displayName), bold: true,
+          meta: `${x.issued ? `Version ${n(x.version)}, ${esc(when(x.date))}` : 'Not issued yet'} · made in Jobs`, preview: x.issued && x.attachment ? { id: x.attachment, mime: 'application/pdf' } : null, api: 'customers' })}
         <span class="pdoc-kind muted">${esc(DOC_AUDIENCE[x.audience] || '')}</span>${portalChip(x.onPortal)}</li>`
     : `<li class="pdoc-row${x.onPortal ? ' on' : ''}"><span class="pdoc-type">${esc(fileType(x.name))}</span>
-        <span class="pdoc-name"><span>${esc(x.name)}</span><small class="muted">${esc(when(x.date))}${x.author ? `, ${esc(x.author)}` : ''}${x.where ? ` · ${jira(x.where)}` : ''}</small></span>
+        ${pdocNameHtml({ source: 'jira', id: x.id, shown: x.displayName || x.name, original: x.displayName ? x.name : null, renamed: Boolean(x.displayName),
+          meta: `${esc(when(x.date))}${x.author ? `, ${esc(x.author)}` : ''}${x.where ? ` · ${jira(x.where)}` : ''}`, preview: { id: x.id, mime: x.mime }, api: 'customers' })}
         <span class="pdoc-kind">${p.canSet ? jobFileKindSelect(x, p.kinds, 'data-pdoc-kind') : esc(x.kindName || 'Not set')}</span>${portalChip(x.onPortal)}</li>`);
   const job = (j) => {
     const items = j.docs.length + j.files.length;
@@ -21514,7 +21579,8 @@ function docsCatHtml() {
   const jf = d.files;
   const filesCard = jf ? `<section class="card docs-files"><h2>Files in Jira</h2>
       <p class="muted">Files attached to ${esc(c.key)} and its sub-tasks. Give each its kind of document: those For the customer show on the customer's portal, under this job.</p>
-      ${jf.files.length ? `<ul class="pdoc-list">${jf.files.map((f) => `<li class="pdoc-row${f.onPortal ? ' on' : ''}"><span class="pdoc-type">${esc((String(f.name || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'file').toUpperCase())}</span><span class="pdoc-name"><span>${esc(f.name)}</span><small class="muted">${esc(f.date ? fullDate(f.date) : '')}${f.author ? `, ${esc(f.author)}` : ''} · ${esc(f.where)}</small></span>
+      ${jf.files.length ? `<ul class="pdoc-list">${jf.files.map((f) => `<li class="pdoc-row${f.onPortal ? ' on' : ''}"><span class="pdoc-type">${esc((String(f.name || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'file').toUpperCase())}</span>${pdocNameHtml({ source: 'jira', id: f.id, shown: f.displayName || f.name, original: f.displayName ? f.name : null, renamed: Boolean(f.displayName),
+          meta: `${esc(f.date ? fullDate(f.date) : '')}${f.author ? `, ${esc(f.author)}` : ''} · ${esc(f.where)}`, preview: { id: f.id, mime: f.mime }, api: 'jobs' })}
         <span class="pdoc-kind">${jobFileKindSelect(f, jf.kinds, 'data-jfile-kind')}</span>${portalChip(f.onPortal)}</li>`).join('')}</ul>` : '<p class="muted" style="margin:0">No files attached in Jira.</p>'}</section>` : '';
   return `${docsCatCard()}${chooser}${other}${filesCard}`;
   function docsCatCard() { return `<section class="card"><h2>Documents</h2>
@@ -22039,9 +22105,9 @@ function settingsJobsHtml() {
   const disc = L.disciplines;
   const groups = [...new Set(L.types.map((t) => t.group))];
   const row = (t) => `<tr class="${t.active ? '' : 'off'}" data-js-row="${esc(t.id)}">
-      <td><strong>${esc(t.name)}</strong> ${t.custom ? '<span class="docs-aud">Made here</span>' : ''}<div class="muted docs-lib-secs">${esc(DOC_AUDIENCE[t.audience])} · ${n(t.finished)} issued · ${docsAvg(t.avgSeconds)} on average</div></td>
+      <td><strong>${esc(t.name)}</strong> ${t.custom ? '<span class="docs-aud">Made here</span>' : ''}${t.fileOnly ? '<span class="docs-aud">Attached files only</span>' : ''}<div class="muted docs-lib-secs">${esc(DOC_AUDIENCE[t.audience])}${t.fileOnly ? ' · given to files attached in Jira, not written in the hub' : ` · ${n(t.finished)} issued · ${docsAvg(t.avgSeconds)} on average`}</div></td>
       <td class="js-c"><input type="checkbox" data-js-active${t.active ? ' checked' : ''} aria-label="${esc(t.name)} in use"></td>
-      ${Object.keys(disc).map((d) => `<td class="js-c"><input type="checkbox" data-js-disc="${d}"${t.disciplines.includes(d) ? ' checked' : ''}${t.active ? '' : ' disabled'} aria-label="${esc(t.name)} usual on ${esc(disc[d])}"></td>`).join('')}
+      ${Object.keys(disc).map((d) => `<td class="js-c"><input type="checkbox" data-js-disc="${d}"${t.disciplines.includes(d) ? ' checked' : ''}${t.active && !t.fileOnly ? '' : ' disabled'} aria-label="${esc(t.name)} usual on ${esc(disc[d])}"></td>`).join('')}
       <td class="js-c"><input type="number" min="1" max="3" step="0.05" value="${esc(String(t.multiplier))}" data-js-mult aria-label="${esc(t.name)} XP rate"></td>
       <td class="js-act"><button class="linklike" data-js-edit="${esc(t.id)}">${t.custom ? 'Change' : 'Details'}</button>
         <button class="linklike" data-js-copy="${esc(t.id)}">Copy</button>

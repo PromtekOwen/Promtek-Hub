@@ -365,6 +365,18 @@ export const LIBRARY = [
     ],
   },
 
+  // ---------- commercial ----------
+  // Kinds for files attached to a job, not written in the hub (fileOnly). The Order Acknowledgement is to be laid
+  // out like the service contract documents when it's made in the hub; for now it's attached as a file.
+  {
+    id: 'order-ack', name: 'Order Acknowledgement', group: 'Commercial', audience: 'customer', disciplines: [], fileOnly: true, style: 'contract',
+    title: 'Order Acknowledgement', intro: '', header: [], sections: [],
+  },
+  // Taken from Xero, so never made in the hub. Internal to start with: the portal shows no money.
+  {
+    id: 'invoice', name: 'Invoice', group: 'Commercial', audience: 'internal', disciplines: [], fileOnly: true,
+    title: 'Invoice', intro: '', header: [], sections: [],
+  },
   // ---------- any ----------
   {
     id: 'lessons', name: 'Lessons Learned', group: 'Internal', audience: 'internal', disciplines: [],

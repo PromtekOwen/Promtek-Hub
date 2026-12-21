@@ -361,4 +361,6 @@ export const FEATURES = [
   f('customers', 'portaldocs', 'Customer portals have a Documentation tab: each job in progress or finished in the last year, with its documents for the customer', '2026-11-28'),
   f('customers', 'portalfiles', 'Portal documentation in a customer: every job\'s documents and Jira files, and which show on the portal', '2026-11-28'),
   f('jobs', 'filekinds', 'Files attached in Jira to a category can be given a kind of document; For the customer ones show on the customer\'s portal', '2026-11-28'),
+  f('customers', 'docpreview', 'Job documents and files can be previewed in the hub, and renamed for the customer portal', '2026-11-28'),
+  f('jobs', 'filekinds2', 'Order Acknowledgement and Invoice are kinds of document for files attached in Jira', '2026-11-28'),
 ];

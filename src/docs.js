@@ -47,7 +47,7 @@ export async function library(env, { all = false } = {}) {
     return {
       id: t.id, name: s?.name || t.name, group: s?.grp || t.group, audience: s?.audience || t.audience,
       disciplines: s?.disciplines ? json(s.disciplines, t.disciplines) : t.disciplines,
-      multiplier: s?.multiplier ?? DEFAULT_MULTIPLIER, active: s ? Boolean(s.active) && !s.deleted : true, deleted: Boolean(s?.deleted), custom: false,
+      multiplier: s?.multiplier ?? DEFAULT_MULTIPLIER, active: s ? Boolean(s.active) && !s.deleted : true, deleted: Boolean(s?.deleted), custom: false, fileOnly: Boolean(t.fileOnly),
       template: { title: t.title, intro: t.intro, header: t.header || [], sections: t.sections, landscape: Boolean(t.landscape), spreadsheet: Boolean(t.spreadsheet) },
     };
   });
@@ -76,7 +76,7 @@ export async function libraryView(env, viewer) {
   const d = new Map(done.map((r) => [r.doc_type, r.n]));
   return {
     deleted: types.filter((x) => x.deleted).map((x) => ({ id: x.id, name: x.name, custom: x.custom })),
-    types: types.filter((x) => !x.deleted).map((x) => ({ id: x.id, name: x.name, group: x.group, audience: x.audience, disciplines: x.disciplines, multiplier: x.multiplier, active: x.active, custom: x.custom,
+    types: types.filter((x) => !x.deleted).map((x) => ({ id: x.id, name: x.name, group: x.group, audience: x.audience, disciplines: x.disciplines, multiplier: x.multiplier, active: x.active, custom: x.custom, fileOnly: x.fileOnly,
       sections: x.custom ? x.sectionNames : x.template.sections.map((s) => s.title), finished: d.get(x.id) || 0, onJobs: jobs.get(x.id) || 0,
       avgSeconds: t.get(x.id)?.docs ? Math.round(t.get(x.id).seconds / t.get(x.id).docs) : null })),
     disciplines: DISCIPLINE_NAMES, canEdit: canLibrary(viewer), builder: BUILDER, from: await getState(env, 'docs_from'),
@@ -291,7 +291,7 @@ export async function forCategory(env, viewer, categoryId) {
   return {
     category: { id: c.category_id, key: c.category_key, summary: c.summary, epicKey: c.epic_key, order: c.order_summary, customer: c.customer, discipline: c.discipline,
       disciplineName: DISCIPLINE_NAMES[c.discipline] || null, done: Boolean(c.done), setUp: Boolean(c.set_up) },
-    docs, library: types.filter((t) => t.active).map((t) => ({ id: t.id, name: t.name, group: t.group, audience: t.audience, usual: t.disciplines.includes(c.discipline) })),
+    docs, library: types.filter((t) => t.active && !t.fileOnly).map((t) => ({ id: t.id, name: t.name, group: t.group, audience: t.audience, usual: t.disciplines.includes(c.discipline) })),
     canNeeds: canNeeds(viewer),
     // Files attached in Jira to the category and its sub-tasks, each given a kind (For the customer ones show on the portal).
     files: await (await import('./job-files.js')).forCategory(env, c.category_key).catch(() => null),
@@ -302,7 +302,7 @@ export async function setNeeds(env, viewer, { categoryId, types }) {
   mustSee(viewer);
   if (!canNeeds(viewer)) throw refuse('Team leads choose which documents a job needs.', 403);
   const c = await categoryRow(env, viewer, categoryId);
-  const known = new Set((await library(env, { all: true })).map((t) => t.id));
+  const known = new Set((await library(env, { all: true })).filter((t) => !t.fileOnly).map((t) => t.id));
   const want = [...new Set((types || []).map(String))].filter((t) => known.has(t));
   const { results: before } = await env.DB.prepare('SELECT doc_type FROM doc_needs WHERE category_id = ?').bind(c.category_id).all();
   const now = new Date().toISOString();
@@ -366,6 +366,7 @@ export async function open(env, viewer, { categoryId, type, id }) {
   const types = await library(env, { all: true });
   const t = types.find((x) => x.id === (d ? d.doc_type : type));
   if (!t) throw refuse('That isn\'t a document in the list.');
+  if (t.fileOnly && !d) throw refuse(`${t.name} isn't written in the hub: attach it in Jira and give the file that kind.`);
   if (!d) {
     d = await env.DB.prepare('SELECT * FROM doc_items WHERE category_id = ? AND doc_type = ?').bind(c.category_id, t.id).first();
     if (!d) {

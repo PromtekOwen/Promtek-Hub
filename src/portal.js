@@ -336,8 +336,11 @@ async function shape(env, k, show, raw) {
     if (raw.live) await JF.refresh(env, k, { maxCalls: 6 }).catch((err) => console.warn(`Portal files for ${k}:`, err.message));
     out.documentation = (await JF.documentation(env, k, { forPortal: true })).jobs.map((j) => ({
       key: j.key, title: clean(j.title), done: j.done, started: j.started, finished: j.finished,
-      documents: [...j.docs.map((d) => ({ name: d.name, version: d.version, date: d.date, part: clean(d.part), files: d.files })),
-        ...j.files.map((f) => ({ name: f.kindName && f.kind !== 'other-customer' ? f.kindName : f.name, file: f.kindName && f.kind !== 'other-customer' ? f.name : null, date: f.date, files: f.files }))],
+      documents: [...j.docs.map((d) => ({ name: d.displayName || d.name, version: d.version, date: d.date, part: d.displayName ? d.name : clean(d.part), files: d.files })),
+        ...j.files.map((f) => {
+          const kind = f.kindName && f.kind !== 'other-customer' ? f.kindName : null;
+          return { name: f.displayName || kind || f.name, file: f.displayName ? kind : kind ? f.name : null, date: f.date, files: f.files };
+        })],
     }));
   }
   const docs = [];
@@ -425,7 +428,7 @@ export async function viewed(env, portal, request) {
 
 export async function document(env, portal, request, id, n = 0) {
   if (!sectionsOf(portal).documents) throw refuse('Not found.', 404);
-  const d = await env.DB.prepare(`SELECT i.id, i.doc_type, i.version, i.file_name, i.attachments, c.category_key FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE i.id = ?`).bind(Number(id) || 0).first();
+  const d = await env.DB.prepare(`SELECT i.id, i.doc_type, i.version, i.file_name, i.attachments, i.portal_name, c.category_key FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE i.id = ?`).bind(Number(id) || 0).first();
   if (!d || !d.category_key.startsWith(`${portal.project_key}-`)) throw refuse('Not found.', 404);
   const { library } = await import('./docs.js');
   const t = (await library(env, { all: true })).find((x) => x.id === d.doc_type);
@@ -434,7 +437,7 @@ export async function document(env, portal, request, id, n = 0) {
   if (!att) throw refuse('Not found.', 404);
   const res = await jiraFetch(env, `/rest/api/3/attachment/content/${encodeURIComponent(att)}`, { headers: { Accept: '*/*' } });
   if (!res.ok) throw refuse('That document can\'t be fetched just now. Try again shortly.', 502);
-  const base = String(d.file_name || `${t.name}.pdf`).replace(/\.pdf$/i, '');
+  const base = String(d.portal_name || d.file_name || `${t.name}.pdf`).replace(/\.pdf$/i, '');
   const name = Number(n) ? `${base}.xlsx` : `${base}.pdf`;
   await note(env, portal, 'download', request, { detail: `${t.name} v${d.version}`, key: d.category_key });
   return new Response(res.body, { headers: {

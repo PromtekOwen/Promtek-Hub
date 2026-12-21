@@ -1959,3 +1959,11 @@ The customer portal has two tabs: **Overview** (as before) and **Documentation**
 3. The same files show under **Files in Jira** on a category's documents in Jobs, with the same drop-down.
 
 Jira's files are read when the list is looked at (Customer tile, a category's documents, or the portal), at most every ten minutes for each customer; **Read again from Jira** reads them now. A file taken off in Jira drops off the list. The "Documentation tab" tick under What it shows switches the tab off for a customer.
+
+## Part 41: Previews, portal names, and two more kinds of document
+
+Run `schema-123.sql` in the D1 console.
+
+- **Preview**: in a customer's Portal documentation, and in Files in Jira on a category's documents, each document and file has **Preview**. PDFs, pictures and text open over the page; anything else (spreadsheets, Word files) offers a download.
+- **Rename**: **Rename** sets the name a document or file has on the customer's portal (and the name it downloads as there). It doesn't change the file in Jira. Leave the name empty to go back to its own.
+- **Order Acknowledgement** and **Invoice** are now kinds of document, under Commercial, for files attached in Jira. They aren't written in the hub, so they can't be ticked as needed on a category or started there. Order Acknowledgement is For the customer. Invoice is Internal to start with, since the portal shows no money; change it in the Jobs settings cog (Details) if invoices should show on portals.

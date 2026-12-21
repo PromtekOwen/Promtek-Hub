@@ -117,7 +117,7 @@ export async function documentation(env, k, { forPortal = false } = {}) {
   const kindBy = new Map(all.map((t) => [t.id, t]));
   const shown = (id) => kindBy.get(id)?.audience === 'customer';
   const orders = await jobsOf(env, k);
-  const { results: docs } = await env.DB.prepare(`SELECT i.id, i.doc_type, i.status, i.version, i.finished_at, i.file_name, i.attachments, c.category_key, c.epic_key, c.summary
+  const { results: docs } = await env.DB.prepare(`SELECT i.id, i.doc_type, i.status, i.version, i.finished_at, i.file_name, i.attachments, i.portal_name, c.category_key, c.epic_key, c.summary
     FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE c.category_key LIKE ? ORDER BY i.finished_at DESC`).bind(`${k}-%`).all();
   const { results: files } = await env.DB.prepare('SELECT * FROM job_files WHERE project_key = ? AND gone = 0 ORDER BY created_at DESC').bind(k).all().catch(() => ({ results: [] }));
   // What each item is, to group a job's documents under the order and each of its categories, as Jobs does.
@@ -135,7 +135,8 @@ export async function documentation(env, k, { forPortal = false } = {}) {
       .map((d) => {
         const t = kindBy.get(d.doc_type);
         const n = json(d.attachments, []).length;
-        return { source: 'hub', id: d.id, kind: d.doc_type, name: t?.name || d.doc_type, audience: t?.audience || 'customer', onPortal: shown(d.doc_type) && d.version > 0 && n > 0,
+        return { source: 'hub', id: d.id, kind: d.doc_type, name: t?.name || d.doc_type, displayName: d.portal_name || null, audience: t?.audience || 'customer', onPortal: shown(d.doc_type) && d.version > 0 && n > 0,
+          attachment: json(d.attachments, [])[0] || null,
           issued: d.version > 0, version: d.version, date: String(d.finished_at || '').slice(0, 10) || null, where: d.category_key, part: d.summary || null,
           files: Array.from({ length: n }, (_, i) => ({ path: `doc/${d.id}/${i}`, kind: i === 0 ? 'PDF' : 'Spreadsheet' })) };
       });
@@ -143,7 +144,7 @@ export async function documentation(env, k, { forPortal = false } = {}) {
       .filter((f) => !forPortal || shown(f.doc_type))
       .map((f) => {
         const t = kindBy.get(f.doc_type);
-        return { source: 'jira', id: f.attachment_id, kind: f.doc_type || null, kindName: t?.name || null, audience: t?.audience || null, onPortal: shown(f.doc_type),
+        return { source: 'jira', id: f.attachment_id, kind: f.doc_type || null, kindName: t?.name || null, displayName: f.display_name || null, audience: t?.audience || null, onPortal: shown(f.doc_type), mime: f.mime || null,
           name: f.file_name, date: String(f.created_at || '').slice(0, 10) || null, where: f.issue_key, size: f.size, author: forPortal ? null : f.author,
           setBy: forPortal ? null : f.set_by, files: [{ path: `file/${f.attachment_id}`, kind: (String(f.file_name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'File').toUpperCase() }] };
       });
@@ -182,7 +183,7 @@ export async function forCategory(env, categoryKey) {
   const kindBy = new Map(all.map((t) => [t.id, t]));
   const { results } = await env.DB.prepare('SELECT * FROM job_files WHERE category_key = ? AND gone = 0 ORDER BY created_at DESC').bind(categoryKey).all().catch(() => ({ results: [] }));
   return {
-    files: results.map((f) => ({ id: f.attachment_id, name: f.file_name, where: f.issue_key, date: String(f.created_at || '').slice(0, 10) || null, author: f.author,
+    files: results.map((f) => ({ id: f.attachment_id, name: f.file_name, displayName: f.display_name || null, mime: f.mime || null, where: f.issue_key, date: String(f.created_at || '').slice(0, 10) || null, author: f.author,
       kind: f.doc_type || null, onPortal: kindBy.get(f.doc_type)?.audience === 'customer' })),
     kinds: all.filter((t) => t.active),
   };
@@ -214,5 +215,56 @@ export async function portalFile(env, k, attachmentId) {
   if (t?.audience !== 'customer') throw refuse('Not found.', 404);
   const res = await jiraFetch(env, `/rest/api/3/attachment/content/${encodeURIComponent(f.attachment_id)}`, { headers: { Accept: '*/*' } });
   if (!res.ok) throw refuse('That document can\'t be fetched just now. Try again shortly.', 502);
-  return { body: res.body, name: f.file_name, mime: f.mime || 'application/octet-stream', kind: t.name, key: f.issue_key };
+  const ext = String(f.file_name || '').match(/\.[a-z0-9]{2,5}$/i)?.[0] || '';
+  const name = f.display_name ? (f.display_name.toLowerCase().endsWith(ext.toLowerCase()) ? f.display_name : `${f.display_name}${ext}`) : f.file_name;
+  return { body: res.body, name, mime: f.mime || 'application/octet-stream', kind: t.name, key: f.issue_key };
+}
+
+// ---------- previews and names ----------
+
+// A job's file, or one of the hub's documents, from Jira, to look at in the hub.
+export async function content(env, viewer, id) {
+  if (!canSetKind(viewer)) throw refuse('Only those on Jobs, or who look after customer portals, can see these.', 403);
+  const att = String(id || '');
+  if (!/^\d{1,12}$/.test(att)) throw refuse('That isn\'t a file.');
+  let f = await env.DB.prepare('SELECT file_name, mime FROM job_files WHERE attachment_id = ?').bind(att).first().catch(() => null);
+  if (!f) {
+    const d = await env.DB.prepare('SELECT file_name, attachments FROM doc_items WHERE attachments LIKE ?').bind(`%"${att}"%`).first().catch(() => null);
+    if (d) {
+      const n = json(d.attachments, []).map(String).indexOf(att);
+      f = { file_name: n > 0 ? String(d.file_name || 'document.pdf').replace(/\.pdf$/i, '.xlsx') : d.file_name || 'document.pdf', mime: n > 0 ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf' };
+    }
+  }
+  if (!f) throw refuse('That file isn\'t on a job the hub knows of.', 404);
+  const res = await jiraFetch(env, `/rest/api/3/attachment/content/${encodeURIComponent(att)}`, { headers: { Accept: '*/*' } });
+  if (!res.ok) throw refuse('Jira didn\'t give the file just now. Try again shortly.', 502);
+  const mime = f.mime || res.headers.get('content-type') || 'application/octet-stream';
+  const viewable = /^(application\/pdf|image\/(png|jpe?g|gif|webp)|text\/plain)$/i.test(mime);
+  return new Response(res.body, { headers: {
+    'content-type': viewable ? mime : 'application/octet-stream',
+    'content-disposition': `${viewable ? 'inline' : 'attachment'}; filename="${String(f.file_name || 'file').replace(/[^\w .()-]/g, '_')}"`,
+    'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'content-security-policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'",
+  } });
+}
+
+// The name a document or file goes by on the customer's portal (none: its own).
+export async function setName(env, viewer, { source, id, name }) {
+  if (!canSetKind(viewer)) throw refuse('Only those on Jobs, or who look after customer portals, can do that.', 403);
+  const clean = String(name ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || null;
+  let project; let label;
+  if (source === 'hub') {
+    const d = await env.DB.prepare('SELECT i.id, i.portal_name, c.category_key FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE i.id = ?').bind(Number(id) || 0).first();
+    if (!d) throw refuse('That document isn\'t in the hub.', 404);
+    await env.DB.prepare('UPDATE doc_items SET portal_name = ? WHERE id = ?').bind(clean, d.id).run();
+    project = d.category_key.split('-')[0]; label = `${d.category_key}: ${d.portal_name || 'document'}`;
+  } else {
+    const f = await env.DB.prepare('SELECT * FROM job_files WHERE attachment_id = ?').bind(String(id || '')).first().catch(() => null);
+    if (!f) throw refuse('That file isn\'t on a job the hub knows of.', 404);
+    await env.DB.prepare('UPDATE job_files SET display_name = ? WHERE attachment_id = ?').bind(clean, f.attachment_id).run();
+    project = f.project_key; label = `${f.issue_key}: ${f.file_name}`;
+  }
+  await env.DB.prepare('DELETE FROM sync_state WHERE key = ?').bind(`portal_page:${project}`).run().catch(() => {});
+  const { record } = await import('./audit.js');
+  await record(env, viewer, { area: 'Jobs', action: 'Renamed a document for the customer portal', subjectType: 'jira', subjectId: String(id), label, changes: [{ label: 'Name on the portal', before: '', after: clean || 'its own name' }] }).catch(() => {});
+  return { ok: true, displayName: clean };
 }
