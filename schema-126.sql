@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS order_setups (id INTEGER PRIMARY KEY AUTOINCREMENT, quoter_id TEXT NOT NULL, quote_number TEXT, customer TEXT, country TEXT, project_key TEXT, quote TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at TEXT, epic_key TEXT, test INTEGER NOT NULL DEFAULT 0, accepted_on TEXT, created_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, done_at TEXT);
+CREATE INDEX IF NOT EXISTS order_setups_quoter ON order_setups (quoter_id, test);
+CREATE INDEX IF NOT EXISTS order_setups_status ON order_setups (status);

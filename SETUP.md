@@ -1986,3 +1986,27 @@ Every file given a kind, and every document finished in the hub, tells the hub w
 
 - **Jobs settings cog**: each kind of document shows **Found on**, with how many of each. Where three or more turn up under one kind of category (and that's at least a quarter of them), **Tick where it's usually found** ticks those categories' Usual on boxes; Save to keep it.
 - **Suggestions**: a file with no kind shows **Likely …: use it** under its drop-down when at least three files on the same kind of item (or under the same kind of category) were given a kind, and most were given the same one. Hover it to see how many.
+
+## Part 44: Orders from Quoter (in place of the Zaps)
+
+Run `schema-126.sql` in the D1 console, then deploy.
+
+When a quote that isn't a service contract is accepted (or ordered) in Quoter, the hub sets the order up in Jira:
+- **The Epic** in the customer's project, with the address, the one-off total (without recurring), PO (Awaiting PO if none), contact, email, phone, quote number, invoicing entity (UK or South Africa, from the project's category) and Promtek Team (Projects or Service from the Quoter template; Condor counts as Projects). With neither, it has no team and team leads and Management get "Project without Team".
+- **Drive**: the customer's folder in the main projects folder, the order's folder (its key) and a folder for each kind of work, with "Documentation Drive:" and the link in the Epic's description.
+- **Categories from each line's Type**: Hardware (Purchase Order, Configuration & Testing and Dispatch; Design and Build too when there's a panel or enclosure), Software (a development item and a download for each sprint line), Condor (development and download), Site Visit (Commissioning and/or Training visits).
+- **Under the Epic**: an Invoice item for each invoicing line (UK to Nicola Beech, South Africa to Karen Vosloo, changeable), Paid with tokens, Research and Development, a Customer Task for each Customer Action line, and the Documentation Check Phase.
+- **Attached**: the Order Acknowledgement (UK or South Africa layout) on the invoice item invoiced with it, or the Epic; and the quote PDF on the Epic. It's linked to its quote item.
+
+Not done here, as the hub already does them: moving the quote item to Quote Accepted, difficulty and hours (from the quote number), XP rates, and which documents each category needs.
+
+1. Open the Jobs settings (cog), **Orders from Quoter**. It starts **switched off**: accepted quotes are held there, and each can be made with **Create in Jira**.
+2. **See what the sample quote makes** shows the plan without touching Jira. **Test run in UKST** makes it all in UKST (titled TEST). Any held quote has **Test it in UKST** too.
+3. Check **Settings**: who invoice items are assigned to in each country (pick Karen Vosloo for South Africa if she isn't picked already), the reporter, the main projects folder in Drive, the text above the Drive link, and the words in each line's Type that make each kind of work.
+
+**Which customer**: the quote number's key when it's a project's key. Otherwise the likeliest customer from what the key looks like (STWEED for STW, a customer's initials) and what the quote says: the customer's name, the contact's email domain and the address's postcode, against each project's name, contacts and sites. When it isn't sure, the order waits with **Choose…**, the likeliest first with why. A choice is remembered for that quote number's key next time (listed in Settings).
+
+**Fix** (on any order with an Epic): adds what the quote missed. A missing category comes with its phases (Hardware: Purchase Order, Configuration & Testing and Dispatch, with Design and Build for a panel; Software: a development item and download for each line given; Condor: development and download; Site Visit: Commissioning and/or Training), development items under the Software category, an invoicing milestone (with the Order Acknowledgement attached if it's invoiced with it), a Customer Task, Research and Development, the Documentation Check Phase, or the Order Acknowledgement attached again. Each fix is listed under the order.
+4. When happy, switch the Zaps off and click **Switch on**.
+
+A run that stops carries on where it left off (Retry, or by itself on the next sync); after three failures admins are told. A quote the hub can't match to a project waits for **Choose…** under Project.

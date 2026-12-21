@@ -291,3 +291,14 @@ export async function jobFolder(env, key) {
   if (!env.GOOGLE_SERVICE_ACCOUNT) return null;
   return folderId(env, key, key, null);
 }
+
+// A new order's folders (orders from Quoter): the customer's folder in the main projects folder, the order's
+// own inside it (named by its key), and one for each kind of work, all made where they're missing.
+export async function orderFolders(env, { root, customer, epicKey, subfolders = [] }) {
+  if (!env.GOOGLE_SERVICE_ACCOUNT || !root) return null;
+  const name = String(customer || '').trim() || epicKey.split('-')[0];
+  const cust = await folderId(env, `customer:${root}:${name}`, name, root, { create: true });
+  const epic = await folderId(env, epicKey, epicKey, cust, { create: true });
+  for (const sub of [...new Set(subfolders.filter(Boolean))]) await folderId(env, `${epicKey}/${sub}`, sub, epic, { create: true });
+  return { id: epic, link: `https://drive.google.com/drive/folders/${epic}` };
+}

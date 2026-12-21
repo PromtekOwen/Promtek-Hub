@@ -144,6 +144,21 @@ export async function webhook(request, env, ctx = null) {
       console.error('Contract from Quoter:', err);
       await logHook(env, false, `Accepted service contract couldn't be queued: ${err.message}`, String(q.id));
     }
+    // Any other accepted quote: the order set up in Jira (held for a person while it's switched off).
+    try {
+      const OS = await import('./order-setup.js');
+      const o = await OS.fromQuoter(env, q);
+      if (o && !o.already) {
+        await logHook(env, true, `Accepted order ${q.number || q.id}: ${o.queued ? 'setting it up in Jira' : o.status === 'held' ? 'held, as orders from Quoter are switched off' : o.status === 'duplicate' ? 'set up already under its number' : 'waiting for its customer to be chosen'}`, String(q.id));
+        if (o.queued) {
+          const work = OS.runSetup(env, o.setup).catch((err) => console.error('Order set-up:', err));
+          if (ctx?.waitUntil) ctx.waitUntil(work); else await work;
+        }
+      }
+    } catch (err) {
+      console.error('Order from Quoter:', err);
+      await logHook(env, false, `Accepted order couldn't be queued: ${err.message}`, String(q.id));
+    }
   } catch (err) {
     console.error('Quoter webhook:', err);
     await logHook(env, false, `Couldn't save it: ${err.message}`, String(q.id));

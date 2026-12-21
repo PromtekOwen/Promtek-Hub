@@ -22148,7 +22148,8 @@ let jsOpenField = null;    // the field open for changing, as "section.field"
 let jsData = null;         // the kinds of document and Drive filing, while the settings are open
 
 async function jobsSettingsLoad() {
-  jsData = { docs: await api('/api/docs/library').catch((err) => ({ error: err.message })), drive: await api('/api/docs/drive').catch(() => null) };
+  jsData = { docs: await api('/api/docs/library').catch((err) => ({ error: err.message })), drive: await api('/api/docs/drive').catch(() => null),
+    orders: await api('/api/jobs/orders').catch((err) => ({ error: err.message })) };
 }
 
 function settingsJobsHtml() {
@@ -22177,8 +22178,187 @@ function settingsJobsHtml() {
       <div class="row docs-lib-go"><button class="btn" data-js-save-usual="1">Save</button><button class="btn secondary" data-js-new="1">Make a new document</button></div>
       ${L.deleted?.length ? `<details class="js-deleted"><summary>Deleted (${n(L.deleted.length)})</summary><ul class="doc-files">${L.deleted.map((d) => `<li>${esc(d.name)}
         <button class="linklike" data-js-restore="${esc(d.id)}">Bring back</button></li>`).join('')}</ul></details>` : ''}
-    </section>${docsDriveHtml()}`;
+    </section>${docsDriveHtml()}${ordersHtml()}`;
 }
+
+// ---------- orders from Quoter ----------
+
+let ordersView = { preview: null, previewFor: null, settings: false };
+const ORDER_STATUS = { held: ['warn', 'Held: switched off'], queued: ['info', 'Waiting its turn'], working: ['info', 'Being set up'], failed: ['bad', 'Stopped'],
+  done: ['ok', 'Set up'], 'needs-project': ['warn', 'Choose its customer'], duplicate: ['warn', 'Set up already under its number'], cancelled: ['muted-chip', 'Cancelled'] };
+function ordersHtml() {
+  const O = jsData.orders;
+  if (!O) return '';
+  if (O.error) return `<section class="card"><h2>Orders from Quoter</h2><p class="bad">${esc(O.error)}</p></section>`;
+  if (!O.ready) return '<section class="card"><h2>Orders from Quoter</h2><p class="bad">Run schema-126.sql in the D1 console first.</p></section>';
+  const S = O.settings;
+  const jira = (k) => (k ? `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : '');
+  const when = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+  const stepsText = (st) => Object.entries({ Epic: st.epic, Drive: st.drive, Description: st.description, 'Quote link': st.link, Categories: st.categories, Items: st.items,
+    Phases: st.phases, Downloads: st.downloads, 'Order Acknowledgement': st.oa, 'Quote PDF': st.quotePdf })
+    .map(([k, v]) => `<span class="ord-step ${!v ? 'todo' : String(v).startsWith('skipped') ? 'skip' : 'done'}" title="${esc(String(v || 'Not yet'))}">${esc(k)}</span>`).join('');
+  // Likeliest first, with why, then every customer.
+  const projectPick = (r) => {
+    const likely = O.matches?.[r.id]?.candidates || [];
+    return `<select data-ord-project="${r.id}" aria-label="Customer project"><option value="">Choose…</option>
+      ${likely.length ? `<optgroup label="Likely">${likely.map((c) => `<option value="${esc(c.key)}">${esc(c.key)} ${esc(c.name)} (${esc(c.why.join(', '))})</option>`).join('')}</optgroup><optgroup label="Every customer">` : ''}
+      ${O.projects.map((p) => `<option value="${esc(p.key)}">${esc(p.key)} ${esc(p.name)}</option>`).join('')}${likely.length ? '</optgroup>' : ''}</select>`;
+  };
+  const fixBox = (r) => {
+    const f = ordersView.fix;
+    if (!f || f.id !== r.id) return '';
+    const k = f.kind || 'category';
+    const cat = f.category || 'hardware';
+    const fields = k === 'category' ? `<label>Category<select data-ord-fix-f="category">${Object.entries(O.categoryKinds).map(([v, l]) => `<option value="${v}"${v === cat ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+        ${cat === 'hardware' ? '<label class="inline-check"><input type="checkbox" data-ord-fix-f="panel"> With a panel or enclosure: Design and Build too</label><label>Hardware for its Purchase Order Phase (optional)<textarea data-ord-fix-f="list" rows="3"></textarea></label>' : ''}
+        ${cat === 'software' ? '<label>Its development items, one a line (each gets a Download Phase)<textarea data-ord-fix-f="sprints" rows="4"></textarea></label>' : ''}
+        ${cat === 'condor' ? '<label>What\'s quoted, for its description (optional)<textarea data-ord-fix-f="list" rows="3"></textarea></label>' : ''}
+        ${cat === 'siteVisit' ? '<label class="inline-check"><input type="checkbox" data-ord-fix-f="commissioning" checked> Commissioning Site Visit</label><label class="inline-check"><input type="checkbox" data-ord-fix-f="training"> Training Site Visit</label>' : ''}`
+      : k === 'devItems' ? '<label>Development items, one a line (each gets a Download Phase)<textarea data-ord-fix-f="sprints" rows="4"></textarea></label><label>Under (leave empty for the order\'s Software category)<input data-ord-fix-f="parent" placeholder="e.g. ABC-123"></label>'
+      : k === 'invoice' ? '<div class="doc-grid"><label>Percentage<input type="number" min="1" max="100" step="0.5" data-ord-fix-f="pct"></label><label>Invoiced on<input data-ord-fix-f="text" placeholder="e.g. Invoiced on Delivery"></label></div><label class="inline-check"><input type="checkbox" data-ord-fix-f="oa"> Invoiced with the Order Acknowledgement: attach it to this one</label>'
+      : k === 'customerTask' ? '<label>What the customer needs to do<input data-ord-fix-f="summary"></label>'
+      : k === 'oa' ? `<label>Attach it to<input data-ord-fix-f="on" placeholder="${esc(r.steps?.oaOn || r.epic_key)}"></label>`
+      : '<p class="muted">Added under the order.</p>';
+    return `<tr class="ord-fix-row"><td colspan="5"><div class="ord-fix">
+      <label>What's missing<select data-ord-fix-kind>${Object.entries(O.fixKinds).map(([v, l]) => `<option value="${v}"${v === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      ${fields}
+      <div class="row"><button class="btn" data-ord-fix-go="${r.id}">Add it to ${esc(r.epic_key)}</button><button class="btn secondary" data-ord-fix="${r.id}">Close</button></div>
+      ${(r.steps?.fixes || []).length ? `<ul class="muted ord-fixes">${r.steps.fixes.map((x) => `<li>${esc(when(x.at))}, ${esc(x.by)}: ${esc(x.what)}</li>`).join('')}</ul>` : ''}
+    </div></td></tr>`;
+  };
+  const row = (r) => {
+    const [chip, label] = ORDER_STATUS[r.status] || ['info', r.status];
+    const acts = O.canSet ? [
+      r.epic_key ? `<button class="btn secondary small" data-ord-fix="${r.id}">Fix</button>` : '',
+      ['held', 'needs-project', 'failed', 'queued'].includes(r.status) && r.project_key ? `<button class="btn small" data-ord-act="${r.status === 'failed' ? 'retry' : 'create'}" data-id="${r.id}">${r.status === 'failed' ? 'Retry' : 'Create in Jira'}</button>` : '',
+      `<button class="linklike" data-ord-preview="${r.id}">See what it makes</button>`,
+      !r.test ? `<button class="linklike" data-ord-test="${r.id}">Test it in ${esc(S.testProject)}</button>` : '',
+      !['done', 'cancelled'].includes(r.status) ? `<button class="linklike danger" data-ord-act="cancel" data-id="${r.id}">Cancel</button>` : '',
+    ].filter(Boolean).join(' ') : '';
+    return `<tr class="ord-row ${r.status}"><td>${esc(when(r.created_at))}${r.test ? ' <span class="docs-aud">Test</span>' : ''}</td>
+      <td>${r.quote_number ? jira(r.quote_number) : esc(r.quoter_id)}<div class="muted">${esc(r.customer || '')}</div></td>
+      <td>${r.status === 'needs-project' && O.canSet ? projectPick(r) : esc(r.project_key || '')}${r.country === 'sa' ? ' <span class="docs-aud">SA</span>' : ''}</td>
+      <td><span class="psc-chip ${chip}">${esc(label)}</span>${r.epic_key ? ` ${jira(r.epic_key)}` : ''}${r.error ? `<div class="bad ord-err">${esc(r.error)}</div>` : ''}
+        ${Object.keys(r.steps || {}).length ? `<div class="ord-steps">${stepsText(r.steps)}</div>` : ''}</td>
+      <td class="ord-acts">${acts}</td></tr>${fixBox(r)}`;
+  };
+  const pv = ordersView.preview;
+  const previewBox = pv ? `<div class="ord-preview card">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(pv.error ? 'Couldn\'t work it out' : `What ${pv.quote?.number || 'the quote'} makes in ${pv.project || 'its project'}`)}</h3><button class="btn secondary small" data-ord-preview-close="1">Close</button></div>
+      ${pv.error ? `<p class="bad">${esc(pv.error)}</p>` : `
+      <p class="muted">${esc(pv.quote.title)} · ${esc(pv.quote.customer || '')} · total £${n(pv.quote.total)} (one-off, without recurring) · PO ${esc(pv.quote.po)} · Quoter template ${esc(pv.quote.template || 'none')}</p>
+      <p>Team: <strong>${pv.team ? (pv.team === 'projects' ? 'Projects' : 'Service') : 'None'}</strong></p>
+      ${pv.warnings.length ? `<ul class="warn-text">${pv.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      <ul class="ord-tree"><li><strong>Epic</strong>: ${esc(pv.quote.title)}
+        <ul>${pv.categories.map((c) => `<li><strong>${esc(c.typeName)}</strong>: ${esc(c.summary)}<ul>${c.children.map((x) => `<li>${esc(x.typeName)}: ${esc(x.summary)}</li>`).join('')}</ul></li>`).join('')}
+        ${pv.items.map((x) => `<li><strong>${esc(x.typeName)}</strong>: ${esc(x.summary)}${x.oa ? ' <span class="docs-aud">Order Acknowledgement attached</span>' : ''}</li>`).join('')}</ul></li></ul>
+      ${pv.oaOn ? '' : '<p class="muted">The Order Acknowledgement goes on the Epic, as no invoice line is invoiced with it.</p>'}
+      ${pv.unused.length ? `<details><summary>${n(pv.unused.length)} line${pv.unused.length === 1 ? '' : 's'} that make nothing of their own</summary><ul class="muted">${pv.unused.map((u) => `<li>${esc(u)}</li>`).join('')}</ul></details>` : ''}`}
+    </div>` : '';
+  const pick = (attr, value) => `<select data-ord-set="${attr}"><option value="">Nobody</option>${O.people.map((p) => `<option value="${esc(p.account_id)}"${p.account_id === value ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}
+      ${value && !O.people.some((p) => p.account_id === value) ? `<option value="${esc(value)}" selected>Jira account ${esc(value)}</option>` : ''}</select>`;
+  const settings = O.canSet && ordersView.settings ? `<div class="ord-settings">
+      <div class="doc-grid">
+        <label>Invoice items assigned to (UK)${pick('assignees.uk', S.assignees.uk)}</label>
+        <label>Invoice items assigned to (South Africa)${pick('assignees.sa', S.assignees.sa)}</label>
+        <label>Paid with tokens items assigned to${pick('tokenAssignee', S.tokenAssignee)}</label>
+        <label>Reporter on everything made${pick('reporter', S.reporter)}</label>
+        <label>Main projects folder in Drive (its link or id)<input data-ord-set="driveRoot" value="${esc(S.driveRoot)}"></label>
+        <label>Test project<input data-ord-set="testProject" value="${esc(S.testProject)}" maxlength="20"></label>
+      </div>
+      <label>On each order, above its Drive link<textarea data-ord-set="intro" rows="3">${esc(S.intro)}</textarea></label>
+      <label>Quote numbers matched to a project before (learnt as customers are chosen; one a line, QUOTEKEY=PROJECTKEY)<textarea data-ord-set="aliases" rows="3">${esc(S.aliases)}</textarea></label>
+      <fieldset class="docs-lib-disc"><legend>What each line makes: words in its Type (or name), separated by commas</legend>
+        <div class="doc-grid">${Object.entries(O.ruleNames).map(([k, label]) => `<label>${esc(label)}<input data-ord-set="rules.${k}" value="${esc(S.rules[k])}"></label>`).join('')}</div></fieldset>
+      <div class="row"><button class="btn" data-ord-save="1">Save</button><button class="btn secondary" data-ord-settings="1">Close</button></div>
+    </div>` : '';
+  return `<section class="card ord-card"><h2>Orders from Quoter</h2>
+    <p class="muted">When a quote that isn't a service contract is accepted in Quoter, the hub sets the order up in Jira: the Epic, its Drive folders, the categories and phases for each kind of work on the quote, an invoice item for each invoicing line, R&amp;D, Customer Tasks and the Documentation Check Phase, with the quote and its Order Acknowledgement attached. Difficulty, hours and XP rates follow from the quote as for any order.</p>
+    <p>${S.on ? '<span class="psc-chip ok">On</span> Accepted quotes are set up straight away.' : '<span class="psc-chip warn">Off</span> Accepted quotes are held below until switched on, or set up one at a time with Create in Jira. Switch the Zaps off when this goes on, so nothing is made twice.'}
+      ${O.drive ? '' : ' <span class="warn-text">Drive isn\'t set up for the hub, so no folders are made.</span>'}</p>
+    <div class="row">${O.canSet ? `<button class="btn${S.on ? ' secondary' : ''}" data-ord-on="${S.on ? '0' : '1'}">${S.on ? 'Switch off' : 'Switch on'}</button>` : ''}
+      <button class="btn secondary" data-ord-preview="sample">See what the sample quote makes</button>
+      ${O.canSet ? `<button class="btn secondary" data-ord-test="sample">Test run in ${esc(S.testProject)}</button><button class="btn secondary" data-ord-settings="1">${ordersView.settings ? 'Hide settings' : 'Settings'}</button>` : ''}</div>
+    ${settings}${previewBox}
+    ${O.setups.length ? `<div class="table-wrap"><table class="ord-table"><thead><tr><th>Received</th><th>Quote</th><th>Project</th><th>Where it's got to</th><th></th></tr></thead><tbody>${O.setups.map(row).join('')}</tbody></table></div>`
+      : '<p class="muted">No accepted quotes yet.</p>'}
+  </section>`;
+}
+async function ordersReload() { jsData.orders = await api('/api/jobs/orders').catch((err) => ({ error: err.message })); }
+async function ordersClick(event) {
+  const t = (sel) => event.target.closest(sel);
+  let b;
+  if ((b = t('[data-ord-fix]'))) {
+    const id = Number(b.dataset.ordFix);
+    ordersView.fix = ordersView.fix?.id === id ? null : { id, kind: 'category', category: 'hardware' };
+    render(); return true;
+  }
+  if ((b = t('[data-ord-fix-go]'))) {
+    const box = b.closest('.ord-fix');
+    const body = { id: Number(b.dataset.ordFixGo), kind: ordersView.fix.kind };
+    for (const el of box.querySelectorAll('[data-ord-fix-f]')) body[el.dataset.ordFixF] = el.type === 'checkbox' ? el.checked : el.value;
+    b.disabled = true;
+    try { const r = await api('/api/jobs/orders/fix', { method: 'POST', body: JSON.stringify(body) }); toast(`Added: ${r.what}`); await ordersReload(); render(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = t('[data-ord-settings]'))) { ordersView.settings = !ordersView.settings; render(); return true; }
+  if ((b = t('[data-ord-preview-close]'))) { ordersView.preview = null; render(); return true; }
+  if ((b = t('[data-ord-preview]'))) {
+    const id = b.dataset.ordPreview === 'sample' ? '' : b.dataset.ordPreview;
+    ordersView.preview = await api(`/api/jobs/orders/preview${id ? `?id=${encodeURIComponent(id)}` : ''}`).catch((err) => ({ error: err.message }));
+    await render(); view.querySelector('.ord-preview')?.scrollIntoView({ block: 'nearest' }); return true;
+  }
+  if ((b = t('[data-ord-on]'))) {
+    const on = b.dataset.ordOn === '1';
+    if (on && !confirm('Switch on orders from Quoter? Every accepted quote will be set up in Jira straight away. Make sure the Zaps are switched off first.')) return true;
+    b.disabled = true;
+    try { await api('/api/jobs/orders/settings', { method: 'POST', body: JSON.stringify({ on }) }); toast(on ? 'Switched on' : 'Switched off'); await ordersReload(); render(); } catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = t('[data-ord-test]'))) {
+    const id = b.dataset.ordTest === 'sample' ? null : Number(b.dataset.ordTest);
+    if (!confirm(`Set ${id ? 'this quote' : 'the sample quote'} up in ${jsData.orders.settings.testProject} in Jira, start to finish?`)) return true;
+    b.disabled = true; b.textContent = 'Setting it up…';
+    try { const r = await api('/api/jobs/orders/test', { method: 'POST', body: JSON.stringify({ id }) }); toast(r.status === 'done' ? `Made ${r.epic_key}` : r.error || `It got to: ${r.status}`); await ordersReload(); render(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = t('[data-ord-act]'))) {
+    const action = b.dataset.ordAct;
+    if (action === 'cancel' && !confirm('Cancel this order? Nothing more is made for it in Jira.')) return true;
+    if (action === 'create' && !confirm('Set this order up in Jira now?')) return true;
+    b.disabled = true;
+    try { const r = await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id: Number(b.dataset.id), action }) }); toast(r.status === 'done' ? `Made ${r.epic_key}` : r.error || 'Done'); await ordersReload(); render(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  if ((b = t('[data-ord-save]'))) {
+    const body = { assignees: {}, rules: {} };
+    for (const el of view.querySelectorAll('[data-ord-set]')) {
+      const [a, k] = el.dataset.ordSet.split('.');
+      if (k) body[a][k] = el.value; else body[a] = el.value;
+    }
+    b.disabled = true;
+    try { await api('/api/jobs/orders/settings', { method: 'POST', body: JSON.stringify(body) }); toast('Saved'); ordersView.settings = false; await ordersReload(); render(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
+  return false;
+}
+view.addEventListener('change', (event) => {
+  const k = event.target.closest?.('[data-ord-fix-kind]');
+  if (k && ordersView.fix) { ordersView.fix.kind = k.value; render(); return; }
+  const c = event.target.closest?.('.ord-fix [data-ord-fix-f="category"]');
+  if (c && ordersView.fix) { ordersView.fix.category = c.value; render(); }
+});
+view.addEventListener('change', async (event) => {
+  const sel = event.target.closest?.('[data-ord-project]');
+  if (!sel || !sel.value) return;
+  sel.disabled = true;
+  try { await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id: Number(sel.dataset.ordProject), action: 'project', projectKey: sel.value }) }); toast('Customer chosen'); await ordersReload(); render(); }
+  catch (err) { toast(err.message); sel.disabled = false; }
+});
 
 // ---------- the builder ----------
 
@@ -22382,6 +22562,7 @@ async function jsChange(event) {
 }
 
 async function jobsSettingsClick(event) {
+  if (event.target.closest?.('.ord-card') && await ordersClick(event)) return true;
   const t = (s) => event.target.closest(s);
   let b;
   const L = jsData?.docs;

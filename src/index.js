@@ -1206,6 +1206,16 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/jobs/subtasks') return json(await Disputes.subtasksOf(env, url.searchParams.get('keys')));
     if (method === 'GET' && pathname === '/api/jobs/transitions') return json(await Disputes.transitionsOf(env, url.searchParams.get('key'), user));
     if (method === 'POST' && pathname === '/api/jobs/transition') return json(await Disputes.transition(env, user, body));
+    // Orders from Quoter, set up in Jira (the Jobs settings).
+    if (pathname.startsWith('/api/jobs/orders')) {
+      const OS = await import('./order-setup.js');
+      if (method === 'GET' && pathname === '/api/jobs/orders') return json(await OS.overview(env, user));
+      if (method === 'GET' && pathname === '/api/jobs/orders/preview') return json(await OS.preview(env, user, { id: url.searchParams.get('id') }));
+      if (method === 'POST' && pathname === '/api/jobs/orders/settings') return json(await OS.saveSettings(env, user, body));
+      if (method === 'POST' && pathname === '/api/jobs/orders/test') return json(await OS.test(env, user, body));
+      if (method === 'POST' && pathname === '/api/jobs/orders/act') return json(await OS.act(env, user, body));
+      if (method === 'POST' && pathname === '/api/jobs/orders/fix') return json(await OS.fix(env, user, body));
+    }
     if (method === 'POST' && pathname === '/api/jobs/sub-assignee') return json(await Disputes.setSubAssignee(env, user, body));
     // A job file's kind of document: For the customer kinds show on the customer's portal.
     if (method === 'POST' && pathname === '/api/jobs/file-kind') return json(await (await import('./job-files.js')).setKind(env, user, body));

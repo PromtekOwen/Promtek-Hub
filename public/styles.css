@@ -4545,3 +4545,28 @@ dialog.pdoc-preview::backdrop { background: rgba(10, 20, 30, .6); }
 .docs-lib-seen { font-size: .85rem; margin-top: .15rem; }
 .docs-lib-n { display: inline-block; min-width: 1.3rem; text-align: center; border-radius: 99px; background: var(--tint); color: var(--blue-deep); font-weight: 700; font-size: .75rem; padding: 0 .35rem; }
 .js-table select.js-vis { min-width: 10.5rem; }
+
+/* Orders from Quoter (Jobs settings) */
+.ord-table td { vertical-align: top; }
+.ord-table { width: 100%; }
+.ord-table select { width: 100%; max-width: 15rem; }
+.ord-table .ord-acts { width: 11rem; }
+.ord-table .ord-acts { display: table-cell; }
+.ord-table .ord-acts > * { display: block; margin: 0 0 .35rem auto; text-align: right; }
+.ord-table td:nth-child(4) { min-width: 12rem; }
+.ord-err { font-size: .85rem; margin-top: .25rem; max-width: 34rem; overflow-wrap: anywhere; }
+.ord-steps { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .35rem; }
+.ord-step { font-size: .72rem; padding: .05rem .45rem; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.ord-step.done { background: #dcf3e6; color: #135c3b; border-color: transparent; }
+:where(:root[data-theme="dark"]) .ord-step.done { background: #163a28; color: #8fe0b2; }
+.ord-step.skip { border-style: dashed; color: var(--muted); text-decoration: line-through; }
+.ord-preview { margin: 1rem 0; border: 1px solid var(--line); box-shadow: none; }
+.ord-tree, .ord-tree ul { margin: .3rem 0 .3rem 1.1rem; padding: 0; }
+.ord-tree li { margin: .15rem 0; }
+.ord-settings { border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem; margin: .8rem 0; }
+.ord-settings textarea { width: 100%; }
+.ord-row.done td { opacity: .85; }
+.ord-fix { border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem; display: grid; gap: .6rem; max-width: 46rem; }
+.ord-fix textarea { width: 100%; }
+.ord-fixes { margin: 0; padding-left: 1.1rem; font-size: .85rem; }
+.ord-fix-row td { border-top: 0; }

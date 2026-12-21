@@ -208,7 +208,7 @@ export async function renewal(env, viewer, contractKey) {
 
 // Which Jira project a quote is for: the draft's, the quote number's own key (contract quotes were
 // numbered with the customer's key), the contracts' organisation matches, then the project's name.
-async function projectFor(env, quote, draft) {
+export async function projectFor(env, quote, draft) {
   if (draft?.project_key) return draft.project_key;
   const list = await customerProjects(env).catch(() => []);
   const prefix = String(quote.number || '').toUpperCase().match(/^([A-Z][A-Z0-9]*)-\d+/)?.[1];
