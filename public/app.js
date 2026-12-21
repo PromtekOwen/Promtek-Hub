@@ -22169,17 +22169,21 @@ function jsBuilderHtml() {
   const check = (path, label) => `<label class="inline-check"><input type="checkbox" data-jsb="${esc(path)}"${docGet(b, path) ? ' checked' : ''}> ${esc(label)}</label>`;
   const details = `<section class="card"><h2>${b.id ? (fixed ? esc(b.name) : `Change ${esc(b.name)}`) : 'A new document'}</h2>
       ${fixed ? '<p class="muted">The hub\'s own documents keep their fields. To change those, make a copy and change that instead.</p>' : ''}
-      <div class="doc-grid">${v('name', 'Name')}${v('group', 'Group', { placeholder: 'Design, Software, Site…' })}
+      <div class="doc-grid">${v('name', 'Name')}${jsGroupHtml(b)}
         <label>Who it's for<select data-jsb="audience"><option value="customer"${b.audience !== 'internal' ? ' selected' : ''}>For the customer</option><option value="internal"${b.audience === 'internal' ? ' selected' : ''}>Internal</option></select></label>
-        ${v('multiplier', 'XP rate on its time', { type: 'number' })}</div>
-      <fieldset class="docs-lib-disc"><legend>Usual on</legend>${Object.entries(B.disciplines).map(([k, d]) => `<label class="inline-check"><input type="checkbox" data-jsb-disc="${k}"${b.disciplines.includes(k) ? ' checked' : ''}> ${esc(d)} categories</label>`).join('')}</fieldset>
-      ${fixed ? '' : `<div class="doc-grid">${v('template.title', 'Title on the document', { placeholder: b.name || 'The name' })}${v('template.intro', 'Line under the title', { placeholder: 'What the document is for', cls: 'wide' })}</div>
+        ${b.fileOnly ? '' : v('multiplier', 'XP rate on its time', { type: 'number' })}</div>
+      ${fixed ? '' : `<fieldset class="docs-lib-disc"><legend>How it's made</legend>
+        <label class="inline-check"><input type="radio" name="jsb-made" data-jsb-made="written"${b.fileOnly ? '' : ' checked'}> Written in the hub, from its template below</label>
+        <label class="inline-check"><input type="radio" name="jsb-made" data-jsb-made="files"${b.fileOnly ? ' checked' : ''}> Attached files only: given to files attached in Jira (like Invoice), not written in the hub</label></fieldset>`}
+      ${b.fileOnly ? '' : `<fieldset class="docs-lib-disc"><legend>Usual on</legend>${Object.entries(B.disciplines).map(([k, d]) => `<label class="inline-check"><input type="checkbox" data-jsb-disc="${k}"${b.disciplines.includes(k) ? ' checked' : ''}> ${esc(d)} categories</label>`).join('')}</fieldset>`}
+      ${fixed || b.fileOnly ? '' : `<div class="doc-grid">${v('template.title', 'Title on the document', { placeholder: b.name || 'The name' })}${v('template.intro', 'Line under the title', { placeholder: 'What the document is for', cls: 'wide' })}</div>
       <fieldset class="docs-lib-disc"><legend>Details at the top</legend><span class="muted">Always: the date, Promtek's order number, the order and the customer.</span>
         ${Object.entries(B.header).map(([k, h]) => `<label class="inline-check"><input type="checkbox" data-jsb-head="${k}"${t.header.includes(k) ? ' checked' : ''}> ${esc(h.label)}</label>`).join('')}</fieldset>
       <fieldset class="docs-lib-disc"><legend>Layout</legend>${check('template.landscape', 'Landscape pages, for wide tables')}${check('template.spreadsheet', 'Its tables as a spreadsheet too')}</fieldset>`}
     </section>`;
   if (fixed) return `${details}<div class="row js-bar"><button class="btn" data-jsb-save="1">Save</button><button class="btn secondary" data-jsb-preview="1">See the template</button>
       <button class="btn secondary" data-js-copy="${esc(b.id)}">Make a copy to change its fields</button><button class="btn secondary" data-jsb-cancel="1">Back</button></div>`;
+  if (b.fileOnly) return `${details}<div class="row js-bar"><button class="btn" data-jsb-save="1">${b.id ? 'Save' : 'Add it'}</button><button class="btn secondary" data-jsb-cancel="1">Cancel</button></div>`;
   const sections = t.sections.map((sec, si) => `<section class="card js-sec">
       <div class="js-sec-head"><span class="js-sec-no">${si + 1}</span><input class="js-sec-title" data-jsb="template.sections.${si}.title" value="${esc(sec.title)}" placeholder="Section heading">
         <span class="js-tools">${si ? `<button class="icon-btn" data-jsb-move="template.sections" data-i="${si}" data-d="-1" aria-label="Move up">↑</button>` : ''}${si < t.sections.length - 1 ? `<button class="icon-btn" data-jsb-move="template.sections" data-i="${si}" data-d="1" aria-label="Move down">↓</button>` : ''}
@@ -22189,6 +22193,17 @@ function jsBuilderHtml() {
   return `${details}${sections}
     <div class="row js-bar"><button class="btn secondary" data-jsb-addsec="1">Add a section</button></div>
     <div class="row js-bar"><button class="btn" data-jsb-save="1">${b.id ? 'Save' : 'Add it'}</button><button class="btn secondary" data-jsb-preview="1">See the template</button><button class="btn secondary" data-jsb-cancel="1">Cancel</button></div>`;
+}
+
+// The group: one of those there are already, or a new one typed in.
+function jsGroupHtml(b) {
+  const groups = [...new Set((jsData.docs.types || []).map((t) => t.group).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+  const known = b.group && groups.some((g) => g.toLowerCase() === String(b.group).toLowerCase());
+  const typing = b.newGroup || (b.group && !known);
+  return `<label>Group<select data-jsb-group><option value=""${!b.group && !typing ? ' selected' : ''} disabled>Choose a group…</option>
+      ${groups.map((g) => `<option${known && g.toLowerCase() === String(b.group).toLowerCase() ? ' selected' : ''}>${esc(g)}</option>`).join('')}
+      <option value="__new"${typing ? ' selected' : ''}>A new group…</option></select></label>
+    ${typing ? `<label>New group<input type="text" data-jsb="group" value="${esc(b.group || '')}" maxlength="40" placeholder="e.g. Commercial" data-jsb-group-new></label>` : ''}`;
 }
 
 function jsAddButtons(path, { inner = false } = {}) {
@@ -22286,6 +22301,14 @@ function jsInput(event) {
 async function jsChange(event) {
   if (!jsBuild) return false;
   const el = event.target;
+  if (el.dataset.jsbGroup !== undefined) {
+    if (el.value === '__new') { jsBuild.newGroup = true; jsBuild.group = ''; }
+    else { jsBuild.newGroup = false; jsBuild.group = el.value; }
+    await render();
+    if (jsBuild?.newGroup) view.querySelector('[data-jsb-group-new]')?.focus();
+    return true;
+  }
+  if (el.dataset.jsbMade !== undefined) { jsBuild.fileOnly = el.dataset.jsbMade === 'files'; render(); return true; }
   if (el.dataset.jsbAdd !== undefined) {
     if (!el.value) return true;
     const list = docGet(jsBuild, el.dataset.jsbAdd);
@@ -22374,8 +22397,9 @@ async function jobsSettingsClick(event) {
   if ((b = t('[data-jsb-save]'))) {
     b.disabled = true;
     const x = jsBuild;
-    const body = { id: x.id, name: x.name, group: x.group, audience: x.audience, disciplines: x.disciplines, multiplier: Number(x.multiplier), active: x.active,
-      ...(x.custom ? { template: jsTemplateOut() } : {}) };
+    if (!String(x.group || '').trim()) { toast('Choose a group, or type a new one.'); b.disabled = false; return true; }
+    const body = { id: x.id, name: x.name, group: String(x.group).trim(), audience: x.audience, disciplines: x.disciplines, multiplier: Number(x.multiplier), active: x.active,
+      ...(x.custom ? { fileOnly: Boolean(x.fileOnly), ...(x.fileOnly ? {} : { template: jsTemplateOut() }) } : {}) };
     try { await api('/api/docs/type', { method: 'POST', body: JSON.stringify(body) }); toast('Saved'); jsBuild = null; jsOpenField = null; await jobsSettingsLoad(); window.scrollTo(0, 0); render(); }
     catch (err) { toast(err.message); b.disabled = false; }
     return true;

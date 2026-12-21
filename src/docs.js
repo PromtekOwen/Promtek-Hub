@@ -56,7 +56,8 @@ export async function library(env, { all = false } = {}) {
     const built = json(s.template, null);
     const template = built?.sections?.length ? built : { ...customTemplate({ name: s.name, intro: s.intro, sections }), landscape: false, spreadsheet: false };
     out.push({ id: s.id, name: s.name, group: s.grp || 'Other', audience: s.audience || 'customer', disciplines: json(s.disciplines, []),
-      multiplier: s.multiplier ?? DEFAULT_MULTIPLIER, active: Boolean(s.active) && !s.deleted, deleted: Boolean(s.deleted), custom: true, sectionNames: template.sections.map((x) => x.title), template });
+      multiplier: s.multiplier ?? DEFAULT_MULTIPLIER, active: Boolean(s.active) && !s.deleted, deleted: Boolean(s.deleted), custom: true, fileOnly: Boolean(s.file_only),
+      sectionNames: s.file_only ? [] : template.sections.map((x) => x.title), template });
   }
   // Deleted ones are only kept for documents already written with them.
   return all ? out : out.filter((t) => t.active);
@@ -86,13 +87,14 @@ export async function libraryView(env, viewer) {
 const noLibrary = () => refuse('Only admins, team leads, Management and developers can change the kinds of job document.', 403);
 
 async function upsertType(env, viewer, t, now) {
-  await env.DB.prepare(`INSERT INTO doc_types (id, name, grp, audience, disciplines, multiplier, active, deleted, custom, intro, sections, template, updated_at, updated_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
+  // file_only is set only for the hub's made-up kinds (a built-in one's comes from its definition).
+  await env.DB.prepare(`INSERT INTO doc_types (id, name, grp, audience, disciplines, multiplier, active, deleted, custom, intro, sections, template, file_only, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, grp = excluded.grp, audience = excluded.audience, disciplines = excluded.disciplines,
       multiplier = excluded.multiplier, active = excluded.active, deleted = excluded.deleted, template = COALESCE(excluded.template, doc_types.template),
-      updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
+      file_only = excluded.file_only, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
     .bind(t.id, t.name, t.group, t.audience, JSON.stringify(t.disciplines), t.multiplier, t.active ? 1 : 0, t.deleted ? 1 : 0, t.custom ? 1 : 0,
-      t.custom && t.template ? JSON.stringify(t.template) : null, now, nameOf(viewer)).run();
+      t.custom && t.template ? JSON.stringify(t.template) : null, t.custom && t.fileOnly ? 1 : 0, now, nameOf(viewer)).run();
 }
 
 // One kind of document, everything about it, for the builder.
@@ -101,7 +103,7 @@ export async function typeDef(env, viewer, id) {
   const t = (await library(env, { all: true })).find((x) => x.id === String(id));
   if (!t) throw refuse('That kind of document has gone.', 404);
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM doc_items WHERE doc_type = ?').bind(t.id).first();
-  return { id: t.id, name: t.name, group: t.group, audience: t.audience, disciplines: t.disciplines, multiplier: t.multiplier, active: t.active, deleted: t.deleted, custom: t.custom, used: n, template: t.template };
+  return { id: t.id, name: t.name, group: t.group, audience: t.audience, disciplines: t.disciplines, multiplier: t.multiplier, active: t.active, deleted: t.deleted, custom: t.custom, fileOnly: Boolean(t.fileOnly), used: n, template: t.template };
 }
 
 // A kind of document: its name, who it's for, where it's usual and its XP rate; for one made
@@ -120,13 +122,15 @@ export async function saveType(env, viewer, input) {
     if (types.some((t) => t.id === id)) id = `${id}-${Date.now().toString(36)}`;
   }
   const custom = existing ? existing.custom : true;
-  const template = custom && input.template ? cleanTemplate(input.template, name) : null;
-  if (custom && !existing && !template) throw refuse('Add at least one section with a field in it.');
+  // Attached files only: a kind for files in Jira, with no template, never written in the hub.
+  const fileOnly = custom ? Boolean(input.fileOnly ?? existing?.fileOnly) : Boolean(existing?.fileOnly);
+  const template = custom && !fileOnly && input.template ? cleanTemplate(input.template, name) : null;
+  if (custom && !fileOnly && !template && !(existing && !existing.fileOnly)) throw refuse('Add at least one section with a field in it.');
   await upsertType(env, viewer, {
-    id, name, custom, template,
+    id, name, custom, template, fileOnly,
     group: clip(input.group || existing?.group || 'Other', 40).trim() || 'Other',
     audience: input.audience === 'internal' ? 'internal' : input.audience === 'customer' ? 'customer' : existing?.audience || 'customer',
-    disciplines: DISCIPLINES.filter((d) => (input.disciplines ?? existing?.disciplines ?? []).includes(d)),
+    disciplines: fileOnly ? [] : DISCIPLINES.filter((d) => (input.disciplines ?? existing?.disciplines ?? []).includes(d)),
     multiplier: Math.min(3, Math.max(1, Number(input.multiplier ?? existing?.multiplier) || DEFAULT_MULTIPLIER)),
     active: input.active === undefined ? existing?.active ?? true : Boolean(input.active),
     deleted: Boolean(existing?.deleted),
@@ -144,7 +148,7 @@ export async function saveUsual(env, viewer, { types }) {
   for (const row of Array.isArray(types) ? types : []) {
     const t = all.find((x) => x.id === String(row.id));
     if (!t || t.deleted) continue;
-    const next = { ...t, template: null, disciplines: DISCIPLINES.filter((d) => (row.disciplines || []).includes(d)), active: Boolean(row.active),
+    const next = { ...t, template: null, disciplines: t.fileOnly ? [] : DISCIPLINES.filter((d) => (row.disciplines || []).includes(d)), active: Boolean(row.active),
       multiplier: Math.min(3, Math.max(1, Number(row.multiplier) || t.multiplier)) };
     if (JSON.stringify([next.disciplines, next.active, next.multiplier]) === JSON.stringify([t.disciplines, t.active, t.multiplier])) continue;
     await upsertType(env, viewer, next, now);

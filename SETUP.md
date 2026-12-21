@@ -1967,3 +1967,13 @@ Run `schema-123.sql` in the D1 console.
 - **Preview**: in a customer's Portal documentation, and in Files in Jira on a category's documents, each document and file has **Preview**. PDFs, pictures and text open over the page; anything else (spreadsheets, Word files) offers a download.
 - **Rename**: **Rename** sets the name a document or file has on the customer's portal (and the name it downloads as there). It doesn't change the file in Jira. Leave the name empty to go back to its own.
 - **Order Acknowledgement** and **Invoice** are now kinds of document, under Commercial, for files attached in Jira. They aren't written in the hub, so they can't be ticked as needed on a category or started there. Order Acknowledgement is For the customer. Invoice is Internal to start with, since the portal shows no money; change it in the Jobs settings cog (Details) if invoices should show on portals.
+
+## Part 42: Attached-files-only documents, and picking a group
+
+Run `schema-124.sql` in the D1 console.
+
+In the Jobs settings cog, **Make a new document** now asks **How it's made**:
+- **Written in the hub, from its template below** (as before), or
+- **Attached files only**: a kind given to files attached in Jira, like Invoice and Order Acknowledgement. It has no template, isn't ticked as needed on categories, and can't be started in the hub.
+
+**Group** is a drop-down of the groups there are already, with **A new group…** to type one.
