@@ -4544,3 +4544,4 @@ dialog.pdoc-preview::backdrop { background: rgba(10, 20, 30, .6); }
 .pdoc-suggest { align-self: flex-start; font-size: .82rem; }
 .docs-lib-seen { font-size: .85rem; margin-top: .15rem; }
 .docs-lib-n { display: inline-block; min-width: 1.3rem; text-align: center; border-radius: 99px; background: var(--tint); color: var(--blue-deep); font-weight: 700; font-size: .75rem; padding: 0 .35rem; }
+.js-table select.js-vis { min-width: 10.5rem; }

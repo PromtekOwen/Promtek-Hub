@@ -22162,17 +22162,17 @@ function settingsJobsHtml() {
         ${t.seen ? `<div class="muted docs-lib-seen">Found on: ${t.seen.places.map((p) => `${esc(p.label)} <span class="docs-lib-n">${n(p.n)}</span>`).join(', ')}
           ${!t.fileOnly && t.seen.usualOn.length && t.seen.usualOn.some((d) => !t.disciplines.includes(d)) ? ` <button class="linklike" data-js-learnt="${esc(t.seen.usualOn.join(','))}">Tick where it's usually found</button>` : ''}</div>` : ''}</td>
       <td class="js-c"><input type="checkbox" data-js-active${t.active ? ' checked' : ''} aria-label="${esc(t.name)} in use"></td>
-      <td class="js-c"><input type="checkbox" data-js-customer${t.audience === 'customer' ? ' checked' : ''} aria-label="${esc(t.name)} for the customer (shown on portals); unticked: internal" title="Ticked: for the customer, shown on customer portals. Unticked: internal."></td>
       ${Object.keys(disc).map((d) => `<td class="js-c"><input type="checkbox" data-js-disc="${d}"${t.disciplines.includes(d) ? ' checked' : ''}${t.active && !t.fileOnly ? '' : ' disabled'} aria-label="${esc(t.name)} usual on ${esc(disc[d])}"></td>`).join('')}
       <td class="js-c"><input type="number" min="1" max="3" step="0.05" value="${esc(String(t.multiplier))}" data-js-mult aria-label="${esc(t.name)} XP rate"></td>
+      <td class="js-c"><select data-js-customer class="js-vis" aria-label="${esc(t.name)}: who it's for"><option value="customer"${t.audience === 'customer' ? ' selected' : ''}>For the customer</option><option value="internal"${t.audience === 'internal' ? ' selected' : ''}>Internal</option></select></td>
       <td class="js-act"><button class="linklike" data-js-edit="${esc(t.id)}">${t.custom ? 'Change' : 'Details'}</button>
         <button class="linklike" data-js-copy="${esc(t.id)}">Copy</button>
         <button class="linklike danger" data-js-remove="${esc(t.id)}">Delete</button></td></tr>`;
   return `<section class="card"><h2>Job documents</h2>
-      <p class="muted">Which documents there are, and which are ticked to start with on each kind of category (team leads can still change them on each job). Untick <strong>In use</strong> to take one off the list. <strong>For the customer</strong> ones show on customer portals; unticked ones are internal.
+      <p class="muted">Which documents there are, and which are ticked to start with on each kind of category (team leads can still change them on each job). Untick <strong>In use</strong> to take one off the list. <strong>Visibility</strong>: For the customer ones show on customer portals; Internal ones don't.
         Time logged against a document earns its XP rate.</p>
-      <div class="doc-tw"><table class="doc-lib js-table"><thead><tr><th>Document</th><th class="js-c">In use</th><th class="js-c">For the<br>customer</th>
-        ${Object.values(disc).map((d) => `<th class="js-c">Usual on<br>${esc(d)}</th>`).join('')}<th class="js-c">XP rate</th><th></th></tr></thead>
+      <div class="doc-tw"><table class="doc-lib js-table"><thead><tr><th>Document</th><th class="js-c">In use</th>
+        ${Object.values(disc).map((d) => `<th class="js-c">Usual on<br>${esc(d)}</th>`).join('')}<th class="js-c">XP rate</th><th class="js-c">Visibility</th><th></th></tr></thead>
         ${groups.map((g) => `<tbody><tr class="js-group"><th colspan="${Object.keys(disc).length + 5}">${esc(g)}</th></tr>${L.types.filter((t) => t.group === g).map(row).join('')}</tbody>`).join('')}</table></div>
       <div class="row docs-lib-go"><button class="btn" data-js-save-usual="1">Save</button><button class="btn secondary" data-js-new="1">Make a new document</button></div>
       ${L.deleted?.length ? `<details class="js-deleted"><summary>Deleted (${n(L.deleted.length)})</summary><ul class="doc-files">${L.deleted.map((d) => `<li>${esc(d.name)}
@@ -22390,7 +22390,7 @@ async function jobsSettingsClick(event) {
   if (t('[data-js-save-usual]')) {
     const types = [...view.querySelectorAll('[data-js-row]')].map((r) => ({ id: r.dataset.jsRow, active: r.querySelector('[data-js-active]').checked,
       multiplier: Number(r.querySelector('[data-js-mult]').value), disciplines: [...r.querySelectorAll('[data-js-disc]:checked')].map((x) => x.dataset.jsDisc),
-      audience: r.querySelector('[data-js-customer]')?.checked ? 'customer' : 'internal' }));
+      audience: r.querySelector('[data-js-customer]')?.value === 'internal' ? 'internal' : 'customer' }));
     try { const r = await api('/api/docs/usual', { method: 'POST', body: JSON.stringify({ types }) }); toast(r.changed ? 'Saved' : 'Nothing had changed'); await jobsSettingsLoad(); render(); }
     catch (err) { toast(err.message); }
     return true;
