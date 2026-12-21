@@ -1044,7 +1044,6 @@ export async function runScheduled(rawEnv) {
     },
     contracts: async () => {
       await attempt('Contract set-ups', async () => (await import('./contractsetup.js')).processPending(env));
-      await attempt('Orders from Quoter', async () => (await import('./order-setup.js')).processPending(env));
       await attempt('Quote month reminders', async () => (await import('./quotestatus.js')).remindLeads(env));
       const r = await attempt('Service contracts', async () => (await import('./contracts.js')).run(env));
       return r?.idle ? { idle: true } : r;
@@ -1084,11 +1083,23 @@ export async function runScheduled(rawEnv) {
   };
 
   let pointer = Number(await getState(env, 'slot_pointer')) || 0;
+  // An order from Quoter being set up goes ahead of everything else, a part each run, until it's made.
+  let ordered = false;
+  try {
+    const waiting = await env.DB.prepare(`SELECT 1 AS n FROM order_setups WHERE status = 'queued' OR (status = 'working' AND updated_at < ?)
+        OR (status = 'failed' AND attempts < 6 AND (next_at IS NULL OR next_at <= ?)) LIMIT 1`).bind(new Date(Date.now() - 60_000).toISOString(), new Date().toISOString()).first();
+    if (waiting?.n) {
+      current = 'Orders from Quoter';
+      await attempt('Orders from Quoter', async () => (await import('./order-setup.js')).processPending(env));
+      current = 'Scheduler';
+      ordered = true;
+    }
+  } catch { /* table not made yet: the rotation as usual */ }
   // A monthly archive under way goes ahead of the others every couple of minutes, so it doesn't wait its turn.
-  let archived = false;
+  let archived = ordered;
   try {
     const run = JSON.parse((await getState(env, 'archive_run')) || 'null');
-    if (run && !['done', 'failed'].includes(run.stage) && Date.now() - Number((await getState(env, 'archive_step_at')) || 0) > 2 * 60_000) {
+    if (!archived && run && !['done', 'failed'].includes(run.stage) && Date.now() - Number((await getState(env, 'archive_step_at')) || 0) > 2 * 60_000) {
       current = SLOT_NAMES.archive;
       await jobs.archive();
       current = 'Scheduler';

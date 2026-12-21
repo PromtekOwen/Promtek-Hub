@@ -294,11 +294,19 @@ export async function jobFolder(env, key) {
 
 // A new order's folders (orders from Quoter): the customer's folder in the main projects folder, the order's
 // own inside it (named by its key), and one for each kind of work, all made where they're missing.
-export async function orderFolders(env, { root, customer, epicKey, subfolders = [] }) {
+// Each folder found or made is remembered, so a run cut short carries on where it stopped. tick(n) is told
+// before each folder that needs Google (finding it, and making it if it's missing), to keep within a run's calls.
+export async function orderFolders(env, { root, customer, epicKey, subfolders = [], tick = () => {} }) {
   if (!env.GOOGLE_SERVICE_ACCOUNT || !root) return null;
   const name = String(customer || '').trim() || epicKey.split('-')[0];
-  const cust = await folderId(env, `customer:${root}:${name}`, name, root, { create: true });
-  const epic = await folderId(env, epicKey, epicKey, cust, { create: true });
-  for (const sub of [...new Set(subfolders.filter(Boolean))]) await folderId(env, `${epicKey}/${sub}`, sub, epic, { create: true });
+  const one = async (path, folder, parent) => {
+    const saved = await env.DB.prepare('SELECT folder_id FROM drive_folders WHERE path = ?').bind(path).first().catch(() => null);
+    if (saved?.folder_id) return saved.folder_id;
+    tick(tokenCache && tokenCache.until > Date.now() ? 2 : 3);
+    return folderId(env, path, folder, parent, { create: true });
+  };
+  const cust = await one(`customer:${root}:${name}`, name, root);
+  const epic = await one(epicKey, epicKey, cust);
+  for (const sub of [...new Set(subfolders.filter(Boolean))]) await one(`${epicKey}/${sub}`, sub, epic);
   return { id: epic, link: `https://drive.google.com/drive/folders/${epic}` };
 }

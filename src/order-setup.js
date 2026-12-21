@@ -53,7 +53,9 @@ export const RULE_NAMES = {
 };
 const WON = ['accepted', 'ordered', 'won'];
 const STATE = 'order_setup_settings';
-const RUN_CALLS = 30;
+// A run's outside calls (Jira and Google), kept well inside a Worker's limit alongside the database's own;
+// the rest carries on in the next run, which follows straight on.
+const RUN_CALLS = 12;
 const MAX_ATTEMPTS = 6;
 const now = () => new Date().toISOString();
 const json = (s, d) => { try { return s ? JSON.parse(s) : d; } catch { return d; } };
@@ -353,6 +355,8 @@ function budget(env, max) {
   const over = () => Object.assign(new Error('Stopped for now: it carries on at the next sync.'), { outOfCalls: true });
   return {
     get calls() { return calls; },
+    left: () => max - calls,
+    tick(n = 1) { if (calls + n > max && calls > 0) throw over(); calls += n; },
     async call(path, init) { if (++calls > max) throw over(); return jira(env, path, init); },
     async raw(path, init) { if (++calls > max) throw over(); return jiraFetch(env, path, init); },
   };
@@ -417,6 +421,10 @@ function itemFields(x, parent, { project, settings, country, keys = {}, epicKey 
 export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
   const setup = await env.DB.prepare('SELECT * FROM order_setups WHERE id = ?').bind(Number(id)).first();
   if (!setup || !['queued', 'failed', 'working'].includes(setup.status)) return setup;
+  // Taken by one run at a time; one left Being set up by a run that died is taken again after a minute.
+  const claim = await env.DB.prepare(`UPDATE order_setups SET status = 'working', updated_at = ? WHERE id = ?
+      AND (status IN ('queued', 'failed') OR (status = 'working' AND updated_at < ?))`).bind(now(), setup.id, new Date(Date.now() - 60_000).toISOString()).run();
+  if (!claim.meta?.changes) return setup;
   const q = json(setup.quote, {});
   const steps = json(setup.steps, {});
   const settings = await loadSettings(env);
@@ -428,11 +436,14 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
     await env.DB.prepare(`UPDATE order_setups SET ${sets}steps = ?, updated_at = ? WHERE id = ?`).bind(...Object.values(fields), JSON.stringify(steps), now(), setup.id).run();
     Object.assign(setup, fields);
   };
+  // A running log of what's been done, for the page to show as it happens.
+  const note = (text) => { steps.log = [...(steps.log || []), { at: now(), text: String(text).slice(0, 300) }].slice(-60); };
   const p = plan(q, settings);
   const project = setup.project_key;
   const test = Boolean(setup.test);
   try {
-    await save({ status: 'working', error: null });
+    if (!steps.log?.length) note(`Started${test ? ' (a test)' : ''}: ${q.number} for ${setup.customer || project}`);
+    await save({ error: null });
     // 1. The Epic. A try cut off after asking Jira looks for the one it made before making another.
     if (!setup.epic_key) {
       if (steps.creating) {
@@ -453,7 +464,7 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
         };
         Object.keys(fields).forEach((k) => fields[k] === undefined && delete fields[k]);
         const made = await b.call('/rest/api/3/issue', { method: 'POST', body: JSON.stringify({ fields }) });
-        steps.epic = now();
+        steps.epic = now(); note(`Made the Epic ${made.key} in ${project}`);
         await save({ epic_key: made.key });
       }
     }
@@ -465,17 +476,18 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
         const projects = await customerProjects(env).catch(() => []);
         const name = projects.find((x) => x.key === project)?.name || setup.customer || project;
         const DF = await import('./drive-filing.js');
-        const f = await DF.orderFolders(env, { root: settings.driveRoot, customer: name, epicKey: key, subfolders: p.categories.map((c) => c.folder) });
+        const f = await DF.orderFolders(env, { root: settings.driveRoot, customer: name, epicKey: key, subfolders: p.categories.map((c) => c.folder), tick: (n) => b.tick(n) });
         link = f?.link || null;
       }
       steps.drive = link || 'skipped: Drive isn\'t set up for the hub';
+      note(link ? 'Made the Drive folders' : 'No Drive folders: Drive isn\'t set up for the hub');
       await save();
     }
     if (!steps.description) {
       const link = String(steps.drive).startsWith('http') ? steps.drive : null;
       const text = [settings.intro, link ? `Documentation Drive: ${link}` : ''].filter(Boolean).join('\n\n');
       if (text) await b.call(`/rest/api/3/issue/${key}`, { method: 'PUT', body: JSON.stringify({ fields: { description: adf(text) } }) });
-      steps.description = now(); await save();
+      steps.description = now(); note(link ? 'Wrote the description, with the Drive link' : 'Wrote the description'); await save();
     }
     // 3. Linked to its quote item.
     if (!steps.link) {
@@ -486,13 +498,15 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
           steps.link = now();
         } catch (err) { if (err.outOfCalls) throw err; steps.link = `skipped: ${String(err.message).slice(0, 120)}`; }
       }
+      note(String(steps.link).startsWith('skipped') ? `Not linked to the quote item${steps.link.length > 7 ? `: ${steps.link.slice(9)}` : ' (a test)'}` : `Linked to quote ${q.number}`);
       await save();
     }
     // 4. The categories, then what's under each, then each software line's download (named after its development item).
     const keys = steps.keys || {};
     const fieldsOf = (x, parent) => itemFields(x, parent, { project, settings, country: setup.country, keys, epicKey: key });
+    const LABEL = { categories: 'categories', items: 'invoice and other items under the Epic', phases: 'phases under the categories', downloads: 'Download Phases' };
     const makeGroup = async (stepName, wanted) => {
-      if (steps[stepName] || !wanted.length) { if (!steps[stepName]) { steps[stepName] = now(); await save(); } return; }
+      if (steps[stepName] || !wanted.length) { if (!steps[stepName]) { steps[stepName] = now(); note(`No ${LABEL[stepName]} needed`); await save(); } return; }
       // Cut off last time: what's there under each parent already isn't made again.
       let todo = wanted.filter((w) => !keys[w.x.role]);
       if (steps[`${stepName}Try`] && todo.length) {
@@ -514,7 +528,7 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
         steps.keys = keys; await save();
         throw err;
       }
-      steps[stepName] = now(); steps.keys = keys; await save();
+      steps[stepName] = now(); steps.keys = keys; note(`Made ${todo.length} ${LABEL[stepName]}`); await save();
     };
     await makeGroup('categories', p.categories.map((c) => ({ x: c, parent: key })));
     await makeGroup('items', p.items.map((x) => ({ x, parent: key })));
@@ -525,7 +539,7 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
       const bytes = await oaFor(setup, q, p, { signature }, key);
       const on = (p.oaOn && keys[p.oaOn]) || key;
       await attach(b, on, bytes, `${q.number || key} Order Acknowledgement.pdf`);
-      steps.oa = now(); steps.oaOn = on; await save();
+      steps.oa = now(); steps.oaOn = on; note(`Attached the Order Acknowledgement to ${on}`); await save();
     }
     // 6. The quote as Quoter made it.
     if (!steps.quotePdf) {
@@ -540,6 +554,7 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
           steps.quotePdf = now();
         } catch (err) { if (err.outOfCalls) throw err; steps.quotePdf = `skipped: ${err.message}`; }
       }
+      note(String(steps.quotePdf).startsWith('skipped') ? `Quote PDF not attached: ${steps.quotePdf.slice(9)}` : 'Attached the quote PDF');
       await save();
     }
     // 7. No team: the leads and Management are told, as nobody else will pick it up.
@@ -550,12 +565,14 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
       }
       steps.teamAlert = p.team ? 'not needed' : test ? 'skipped: test' : now(); await save();
     }
+    note('Finished');
     await save({ status: 'done', error: null, done_at: now() });
     return setup;
   } catch (err) {
-    if (err.outOfCalls) { await save({ status: 'queued', error: null }); return setup; }
+    if (err.outOfCalls) { note('Paused to stay within Jira\'s limits: carrying on'); await save({ status: 'queued', error: null }); return setup; }
     const attempts = (setup.attempts || 0) + 1;
     const wait = Math.min(6 * 3600, 600 * 2 ** (attempts - 1));
+    note(`Stopped: ${String(err.message || err).slice(0, 250)}`);
     await save({ status: 'failed', error: String(err.message || err).slice(0, 600), attempts, next_at: new Date(Date.now() + wait * 1000).toISOString() });
     if (attempts === 3 && !test) {
       await alertTeam(env, `order-setup:${setup.id}`, `An order couldn't be set up in Jira: ${setup.quote_number || setup.quoter_id}`,
@@ -580,7 +597,7 @@ async function alertTeam(env, dedupe, subject, body, { leads = false, admins = f
 // From the background sync: anything queued, or failed and due another try.
 export async function processPending(env) {
   const { results } = await env.DB.prepare(`SELECT id FROM order_setups WHERE status = 'queued' OR status = 'working'
-      OR (status = 'failed' AND attempts < ? AND (next_at IS NULL OR next_at <= ?)) ORDER BY id LIMIT 2`).bind(MAX_ATTEMPTS, now()).all().catch(() => ({ results: [] }));
+      OR (status = 'failed' AND attempts < ? AND (next_at IS NULL OR next_at <= ?)) ORDER BY id LIMIT 1`).bind(MAX_ATTEMPTS, now()).all().catch(() => ({ results: [] }));
   for (const r of results) await runSetup(env, r.id);
   return results.length ? { ran: results.length } : { idle: true };
 }
@@ -638,7 +655,7 @@ export async function test(env, viewer, { id = null } = {}) {
     VALUES (?, ?, ?, ?, ?, ?, '{}', 'queued', 0, 1, ?, ?, ?, ?)`)
     .bind(`test-${Date.now()}`, q.number || null, q.customer || null, country, settings.testProject, JSON.stringify({ ...q, pdf: null }), londonDate(), now(), now(), nameOf(viewer)).run();
   const setupId = r.meta?.last_row_id;
-  await runSetup(env, setupId, { calls: 40 });
+  await runSetup(env, setupId);
   return env.DB.prepare('SELECT id, status, error, epic_key, steps FROM order_setups WHERE id = ?').bind(setupId).first();
 }
 
@@ -654,6 +671,11 @@ export async function act(env, viewer, { id, action, projectKey }) {
     await env.DB.prepare('UPDATE order_setups SET project_key = ?, country = ?, status = ?, error = NULL, updated_at = ? WHERE id = ?')
       .bind(p.key, p.region || s.country, settings.on || s.test ? 'queued' : 'held', now(), s.id).run();
     if (!s.test) await learnAlias(env, s.quote_number, p.key);
+  } else if (action === 'continue') {
+    // Another go now, rather than waiting for the next sync: the page calls this until it's done.
+    if (!['queued', 'working'].includes(s.status)) return env.DB.prepare('SELECT id, status, error, epic_key, project_key, steps FROM order_setups WHERE id = ?').bind(s.id).first();
+    await runSetup(env, s.id);
+    return env.DB.prepare('SELECT id, status, error, epic_key, project_key, steps FROM order_setups WHERE id = ?').bind(s.id).first();
   } else if (action === 'create' || action === 'retry') {
     if (!s.project_key) throw bad('Choose its customer first.');
     if (s.status === 'done') throw bad('It\'s been set up already.');
@@ -666,7 +688,7 @@ export async function act(env, viewer, { id, action, projectKey }) {
   const { record } = await import('./audit.js');
   await record(env, viewer, { area: 'Jobs', action: { project: 'Chose the customer for an order from Quoter', create: 'Set up an order from Quoter', retry: 'Retried an order from Quoter', cancel: 'Cancelled an order from Quoter' }[action],
     subjectType: 'order-setup', subjectId: String(s.id), label: s.quote_number || s.quoter_id }).catch(() => {});
-  return env.DB.prepare('SELECT id, status, error, epic_key, project_key FROM order_setups WHERE id = ?').bind(s.id).first();
+  return env.DB.prepare('SELECT id, status, error, epic_key, project_key, steps FROM order_setups WHERE id = ?').bind(s.id).first();
 }
 
 // ---------- fixing an order afterwards ----------
@@ -688,7 +710,7 @@ export async function fix(env, viewer, input = {}) {
   const q = json(s.quote, {});
   const steps = json(s.steps, {});
   const keys = steps.keys || {};
-  const b = budget(env, 40);
+  const b = budget(env, 20);
   const epicKey = s.epic_key;
   const ctx = { project: s.project_key, settings, country: s.country, keys, epicKey };
   const team = (() => { const t = teamOf(q, settings.rules); return t ? OPTIONS.team[t] : null; })();

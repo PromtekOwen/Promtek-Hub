@@ -22150,6 +22150,7 @@ let jsData = null;         // the kinds of document and Drive filing, while the 
 async function jobsSettingsLoad() {
   jsData = { docs: await api('/api/docs/library').catch((err) => ({ error: err.message })), drive: await api('/api/docs/drive').catch(() => null),
     orders: await api('/api/jobs/orders').catch((err) => ({ error: err.message })) };
+  ordWatch();
 }
 
 function settingsJobsHtml() {
@@ -22194,9 +22195,6 @@ function ordersHtml() {
   const S = O.settings;
   const jira = (k) => (k ? `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>` : '');
   const when = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '');
-  const stepsText = (st) => Object.entries({ Epic: st.epic, Drive: st.drive, Description: st.description, 'Quote link': st.link, Categories: st.categories, Items: st.items,
-    Phases: st.phases, Downloads: st.downloads, 'Order Acknowledgement': st.oa, 'Quote PDF': st.quotePdf })
-    .map(([k, v]) => `<span class="ord-step ${!v ? 'todo' : String(v).startsWith('skipped') ? 'skip' : 'done'}" title="${esc(String(v || 'Not yet'))}">${esc(k)}</span>`).join('');
   // Likeliest first, with why, then every customer.
   const projectPick = (r) => {
     const likely = O.matches?.[r.id]?.candidates || [];
@@ -22230,7 +22228,8 @@ function ordersHtml() {
     const [chip, label] = ORDER_STATUS[r.status] || ['info', r.status];
     const acts = O.canSet ? [
       r.epic_key ? `<button class="btn secondary small" data-ord-fix="${r.id}">Fix</button>` : '',
-      ['held', 'needs-project', 'failed', 'queued'].includes(r.status) && r.project_key ? `<button class="btn small" data-ord-act="${r.status === 'failed' ? 'retry' : 'create'}" data-id="${r.id}">${r.status === 'failed' ? 'Retry' : 'Create in Jira'}</button>` : '',
+      ['held', 'needs-project', 'failed'].includes(r.status) && r.project_key ? `<button class="btn small" data-ord-act="${r.status === 'failed' ? 'retry' : 'create'}" data-id="${r.id}">${r.status === 'failed' ? 'Retry' : 'Create in Jira'}</button>` : '',
+      ['queued', 'working'].includes(r.status) ? `<button class="btn small" data-ord-act="continue" data-id="${r.id}">Carry on now</button>` : '',
       `<button class="linklike" data-ord-preview="${r.id}">See what it makes</button>`,
       !r.test ? `<button class="linklike" data-ord-test="${r.id}">Test it in ${esc(S.testProject)}</button>` : '',
       !['done', 'cancelled'].includes(r.status) ? `<button class="linklike danger" data-ord-act="cancel" data-id="${r.id}">Cancel</button>` : '',
@@ -22239,7 +22238,7 @@ function ordersHtml() {
       <td>${r.quote_number ? jira(r.quote_number) : esc(r.quoter_id)}<div class="muted">${esc(r.customer || '')}</div></td>
       <td>${r.status === 'needs-project' && O.canSet ? projectPick(r) : esc(r.project_key || '')}${r.country === 'sa' ? ' <span class="docs-aud">SA</span>' : ''}</td>
       <td><span class="psc-chip ${chip}">${esc(label)}</span>${r.epic_key ? ` ${jira(r.epic_key)}` : ''}${r.error ? `<div class="bad ord-err">${esc(r.error)}</div>` : ''}
-        ${Object.keys(r.steps || {}).length ? `<div class="ord-steps">${stepsText(r.steps)}</div>` : ''}</td>
+        ${ordProgressHtml(r)}</td>
       <td class="ord-acts">${acts}</td></tr>${fixBox(r)}`;
   };
   const pv = ordersView.preview;
@@ -22284,7 +22283,86 @@ function ordersHtml() {
       : '<p class="muted">No accepted quotes yet.</p>'}
   </section>`;
 }
-async function ordersReload() { jsData.orders = await api('/api/jobs/orders').catch((err) => ({ error: err.message })); }
+// How far an order has got: a bar over its steps, the step it's on, and what it's done so far, newest last.
+const ORD_STEPS = [['epic', 'the Epic'], ['drive', 'the Drive folders'], ['description', 'the description'], ['link', 'the link to its quote'], ['categories', 'the categories'],
+  ['items', 'the items under the Epic'], ['phases', 'the phases'], ['downloads', 'the Download Phases'], ['oa', 'the Order Acknowledgement'], ['quotePdf', 'the quote PDF'], ['teamAlert', 'checking its team']];
+function ordProgressHtml(r) {
+  const stepsText = (st) => Object.entries({ Epic: st.epic, Drive: st.drive, Description: st.description, 'Quote link': st.link, Categories: st.categories, Items: st.items,
+    Phases: st.phases, Downloads: st.downloads, 'Order Acknowledgement': st.oa, 'Quote PDF': st.quotePdf })
+    .map(([k, v]) => `<span class="ord-step ${!v ? 'todo' : String(v).startsWith('skipped') ? 'skip' : 'done'}" title="${esc(String(v || 'Not yet'))}">${esc(k)}</span>`).join('');
+  const st = r.steps || {};
+  if (!Object.keys(st).length && !['queued', 'working'].includes(r.status)) return '';
+  const done = ORD_STEPS.filter(([k]) => st[k]).length;
+  const pct = r.status === 'done' ? 100 : Math.round((done / ORD_STEPS.length) * 100);
+  const next = ORD_STEPS.find(([k]) => !st[k]);
+  const live = ['queued', 'working'].includes(r.status);
+  const log = st.log || [];
+  const time = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const feed = (list) => `<ol class="ord-feed">${list.map((l) => `<li class="${/^Stopped/.test(l.text) ? 'bad' : /^Paused/.test(l.text) ? 'muted' : ''}"><time>${esc(time(l.at))}</time> ${esc(l.text)}</li>`).join('')}</ol>`;
+  return `<div class="ord-progress${live ? ' live' : ''} ${r.status}">
+      <div class="ord-bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+      <div class="ord-now">${r.status === 'done' ? 'All done' : live ? `${r.status === 'working' ? 'Working on' : 'Next'}: ${esc(next ? next[1] : 'finishing')}` : r.status === 'failed' && next ? `Stopped at ${esc(next[1])}` : ''} <span class="muted">${done} of ${ORD_STEPS.length} steps</span></div>
+      ${log.length ? (live || r.status === 'failed' ? feed(log.slice(-6)) : `<details class="ord-log"><summary>What it did (${log.length})</summary>${feed(log)}</details>`) : ''}
+      <div class="ord-steps">${stepsText(st)}</div></div>`;
+}
+let ordStatus = new Map();
+let ordPoll = null;
+// While an order's being made, the list follows it every few seconds; one that stops says why straight away.
+function ordWatch() {
+  const O = jsData?.orders;
+  for (const r of O?.setups || []) {
+    const was = ordStatus.get(r.id);
+    if (was && was !== 'failed' && r.status === 'failed') ordErrorPopup(r);
+    ordStatus.set(r.id, r.status);
+  }
+  const busy = (O?.setups || []).some((r) => ['queued', 'working'].includes(r.status));
+  if (busy && !ordPoll) {
+    ordPoll = setInterval(async () => {
+      if (settingsOpen !== '#/jobs' || document.visibilityState !== 'visible') return;
+      if (ordersView.carrying || ordersView.settings || ordersView.fix || document.activeElement?.matches?.('input, textarea')) return;
+      await ordersReload();
+      if (settingsOpen === '#/jobs' && !ordersView.carrying) render();
+    }, 4000);
+  } else if (!busy && ordPoll) { clearInterval(ordPoll); ordPoll = null; }
+}
+function ordErrorPopup(r) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'ord-error-dialog';
+  dlg.innerHTML = `<h2>${esc(r.quote_number || 'An order')} stopped</h2>
+    <p>${esc(r.customer || '')}${r.epic_key ? ` · ${esc(r.epic_key)}` : ''}</p>
+    <p class="bad">${esc(r.error || 'Jira refused part of it.')}</p>
+    <p class="muted">Everything made so far is kept: Retry carries on from where it stopped.</p>
+    <div class="row"><button class="btn" data-ord-err-retry="${r.id}">Retry</button><button class="btn secondary" data-ord-err-close="1">Close</button></div>`;
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-ord-err-close]') || e.target === dlg) dlg.close();
+    const rt = e.target.closest('[data-ord-err-retry]');
+    if (rt) {
+      dlg.close();
+      try { const x = await ordersCarryOn(await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id: Number(rt.dataset.ordErrRetry), action: 'retry' }) })); toast(x?.status === 'done' ? `Made ${x.epic_key}` : 'Carrying on'); }
+      catch (err) { toast(err.message); }
+    }
+  });
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+async function ordersReload() { jsData.orders = await api('/api/jobs/orders').catch((err) => ({ error: err.message })); ordWatch(); }
+// An order is made a part at a time: each part asked for in turn, so it's done in a minute or so rather than over several syncs.
+async function ordersCarryOn(first) {
+  let r = first;
+  ordersView.carrying = true;
+  try {
+    for (let i = 0; i < 25 && r && ['queued', 'working'].includes(r.status); i++) {
+      await ordersReload(); render();
+      const id = r.id;
+      r = await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id, action: 'continue' }) })
+        .catch((err) => ({ id, status: 'failed', error: err.message }));
+    }
+  } finally { ordersView.carrying = false; }
+  await ordersReload(); render();
+  return r;
+}
 async function ordersClick(event) {
   const t = (sel) => event.target.closest(sel);
   let b;
@@ -22320,7 +22398,7 @@ async function ordersClick(event) {
     const id = b.dataset.ordTest === 'sample' ? null : Number(b.dataset.ordTest);
     if (!confirm(`Set ${id ? 'this quote' : 'the sample quote'} up in ${jsData.orders.settings.testProject} in Jira, start to finish?`)) return true;
     b.disabled = true; b.textContent = 'Setting it up…';
-    try { const r = await api('/api/jobs/orders/test', { method: 'POST', body: JSON.stringify({ id }) }); toast(r.status === 'done' ? `Made ${r.epic_key}` : r.error || `It got to: ${r.status}`); await ordersReload(); render(); }
+    try { const r = await ordersCarryOn(await api('/api/jobs/orders/test', { method: 'POST', body: JSON.stringify({ id }) })); toast(r?.status === 'done' ? `Made ${r.epic_key}` : r?.error || 'It carries on in the background'); }
     catch (err) { toast(err.message); b.disabled = false; }
     return true;
   }
@@ -22329,7 +22407,12 @@ async function ordersClick(event) {
     if (action === 'cancel' && !confirm('Cancel this order? Nothing more is made for it in Jira.')) return true;
     if (action === 'create' && !confirm('Set this order up in Jira now?')) return true;
     b.disabled = true;
-    try { const r = await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id: Number(b.dataset.id), action }) }); toast(r.status === 'done' ? `Made ${r.epic_key}` : r.error || 'Done'); await ordersReload(); render(); }
+    try {
+      let r = await api('/api/jobs/orders/act', { method: 'POST', body: JSON.stringify({ id: Number(b.dataset.id), action }) });
+      if (action !== 'cancel') r = await ordersCarryOn(r);
+      toast(r?.status === 'done' ? `Made ${r.epic_key}` : action === 'cancel' ? 'Cancelled' : r?.error || 'It carries on in the background');
+      await ordersReload(); render();
+    }
     catch (err) { toast(err.message); b.disabled = false; }
     return true;
   }

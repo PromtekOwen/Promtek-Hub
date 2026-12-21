@@ -4570,3 +4570,27 @@ dialog.pdoc-preview::backdrop { background: rgba(10, 20, 30, .6); }
 .ord-fix textarea { width: 100%; }
 .ord-fixes { margin: 0; padding-left: 1.1rem; font-size: .85rem; }
 .ord-fix-row td { border-top: 0; }
+.ord-progress { margin-top: .45rem; display: grid; gap: .3rem; max-width: 40rem; }
+.ord-bar { height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.ord-bar span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--blue-deep), var(--blue)); transition: width .4s; }
+.ord-progress.done .ord-bar span { background: #1F7A4D; }
+.ord-progress.failed .ord-bar span { background: var(--danger); }
+.ord-progress.live .ord-bar span { background-image: linear-gradient(90deg, var(--blue-deep), var(--blue), var(--blue-deep)); background-size: 200% 100%; animation: ord-move 1.4s linear infinite; }
+@keyframes ord-move { from { background-position: 200% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .ord-progress.live .ord-bar span { animation: none; } }
+.ord-now { font-size: .88rem; font-weight: 600; }
+.ord-feed { list-style: none; margin: 0; padding: .35rem .6rem; border-left: 2px solid var(--line); font-size: .82rem; display: grid; gap: .15rem; }
+.ord-feed time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: .35rem; }
+.ord-feed li.bad { color: var(--danger); }
+.ord-log summary { cursor: pointer; font-size: .82rem; color: var(--muted); }
+dialog.ord-error-dialog { max-width: 32rem; border: 0; border-radius: 14px; padding: 1.2rem 1.4rem; background: var(--surface); color: var(--ink); box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+dialog.ord-error-dialog::backdrop { background: rgba(10, 20, 30, .55); }
+dialog.ord-error-dialog h2 { margin-top: 0; }
+.ord-table { table-layout: fixed; }
+.ord-table th:nth-child(1) { width: 12.5rem; }
+.ord-table th:nth-child(2) { width: 14rem; }
+.ord-table th:nth-child(3) { width: 12rem; }
+.ord-table th:nth-child(5) { width: 11rem; }
+.ord-table td:nth-child(4) { min-width: 0; }
+.ord-progress { max-width: none; }
+.ord-feed li { overflow-wrap: anywhere; }
