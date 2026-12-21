@@ -55,6 +55,8 @@ export async function handle(request, env, ctx, url) {
     }
     const doc = /^doc\/(\d+)(?:\/(\d))?$/.exec(sub);
     if (doc && method === 'GET') return await P.document(env, portal, request, doc[1], doc[2] || 0);
+    const file = /^file\/(\d+)$/.exec(sub);
+    if (file && method === 'GET') return await P.jiraFile(env, portal, request, file[1]);
     if (method === 'POST') {
       if (fromElsewhere(request, url)) return json({ error: 'That didn\'t come from this page.' }, 403);
       if (sub === 'psc') return json(await P.raisePsc(env, portal, request, await request.formData()));

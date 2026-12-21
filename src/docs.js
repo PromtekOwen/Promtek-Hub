@@ -293,6 +293,8 @@ export async function forCategory(env, viewer, categoryId) {
       disciplineName: DISCIPLINE_NAMES[c.discipline] || null, done: Boolean(c.done), setUp: Boolean(c.set_up) },
     docs, library: types.filter((t) => t.active).map((t) => ({ id: t.id, name: t.name, group: t.group, audience: t.audience, usual: t.disciplines.includes(c.discipline) })),
     canNeeds: canNeeds(viewer),
+    // Files attached in Jira to the category and its sub-tasks, each given a kind (For the customer ones show on the portal).
+    files: await (await import('./job-files.js')).forCategory(env, c.category_key).catch(() => null),
   };
 }
 

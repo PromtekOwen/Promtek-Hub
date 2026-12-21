@@ -358,4 +358,7 @@ export const FEATURES = [
   f('admin', 'viewas', 'View the hub as someone else'),
   f('admin', 'archive', 'The monthly archive in Jira: on the 1st, finished quotes, service requests, PSCs and orders move under their archive items, which go back into the archive', '2026-11-28'),
   f('admin', 'retired', 'Projects deleted or archived in Jira are left out of the whole hub, and any other project can be left out from Admin', '2026-11-28'),
+  f('customers', 'portaldocs', 'Customer portals have a Documentation tab: each job in progress or finished in the last year, with its documents for the customer', '2026-11-28'),
+  f('customers', 'portalfiles', 'Portal documentation in a customer: every job\'s documents and Jira files, and which show on the portal', '2026-11-28'),
+  f('jobs', 'filekinds', 'Files attached in Jira to a category can be given a kind of document; For the customer ones show on the customer\'s portal', '2026-11-28'),
 ];

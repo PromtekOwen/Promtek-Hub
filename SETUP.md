@@ -1947,3 +1947,15 @@ Projects deleted or archived in Jira, and any others an admin chooses (templates
 2. Deploy. They drop out of searches and project lists within five minutes, and their copies are cleared on the next customers read (every 30 minutes).
 
 From then on, each customers read checks any project that has left Jira's live customer projects, or that the hub still holds items for, and adds it if Jira says it's deleted or archived. The list is in **Admin → Projects left out of the hub**. Keys can be added there, and **Bring back** takes one off the list; its items are read again from Jira over the next runs.
+
+## Part 40: Documentation on customer portals
+
+The customer portal has two tabs: **Overview** (as before) and **Documentation**. Documentation lists each job in progress, or finished in the last 12 months, with its documents for the customer:
+- documents made in Jobs (Jobs documentation) whose kind is For the customer, once issued
+- files attached in Jira to the job, its categories or their sub-tasks, once given a kind that's For the customer
+
+1. Run `schema-122.sql` in the D1 console.
+2. In a customer, open **Portal documentation** (under Customer portal). It lists every job with its documents and files, and whether each is on the portal. Give each Jira file its kind of document from the drop-down: the hub's own kinds, or Other document (for the customer) / Other (internal). Files without a kind aren't shown.
+3. The same files show under **Files in Jira** on a category's documents in Jobs, with the same drop-down.
+
+Jira's files are read when the list is looked at (Customer tile, a category's documents, or the portal), at most every ten minutes for each customer; **Read again from Jira** reads them now. A file taken off in Jira drops off the list. The "Documentation tab" tick under What it shows switches the tab off for a customer.

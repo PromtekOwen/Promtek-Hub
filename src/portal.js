@@ -27,7 +27,7 @@ const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, 
 export const SECTIONS = {
   jobs: 'Jobs and their progress',
   invoicing: 'Invoicing milestones (percentages only)',
-  documents: 'Documents for the customer',
+  documents: 'Documentation tab (documents and files for the customer)',
   pscs: 'Support requests (PSCs)',
   quotes: 'Quotes',
   contract: 'Service contract',
@@ -159,7 +159,6 @@ function jobOf(o, items, show, docs) {
     key: o.issue_key, title: clean(o.summary), stage: stageOf(o), done: doneOrder, started: o.created || null, finished: doneOrder ? (o.done_at || null) : null, updated: o.updated || null,
     parts: show.jobs ? parts : [], tasks: show.jobs ? tasks : [],
     invoicing: show.invoicing ? { milestones, invoiced: pct(r.invoiced) ?? 0, paid: pct(r.paid) ?? 0 } : null,
-    documents: docs.filter((d) => d.orderKey === o.issue_key),
   };
 }
 let WIP = null;
@@ -328,21 +327,20 @@ const ACTIVE_CONTRACT = ['in contract', 'requires renewal'];
 
 async function shape(env, k, show, raw) {
   const cust = await customerName(env, k);
-  const out = { customer: cust?.name || k, sections: show, at: nowIso(), live: raw.live, jobs: [], documents: [], pscs: [], quotes: [], contracts: [],
+  const out = { customer: cust?.name || k, sections: show, at: nowIso(), live: raw.live, jobs: [], documentation: [], pscs: [], quotes: [], contracts: [],
     pscChoices: [...(show.raisePsc ? PSC_CHOICES : []), ...(show.raiseCondor ? CONDOR_CHOICES : [])].map(({ type, label, about, mes }) => ({ type, label, about, condor: Boolean(mes) })), quoteAreas: show.requestQuote ? QUOTE_AREAS : [] };
 
-  // Documents for the customer, by the order they're on.
-  let docs = [];
+  // Documentation, job by job, for its own tab: the hub's documents and Jira's files of kinds for the customer.
   if (show.documents) {
-    const { library } = await import('./docs.js');
-    const forCustomer = new Map((await library(env, { all: true })).filter((t) => t.audience === 'customer').map((t) => [t.id, t.name]));
-    const { results } = await env.DB.prepare(`SELECT i.id, i.doc_type, i.version, i.finished_at, i.file_name, i.attachments, c.category_key, c.epic_key, c.summary, c.order_summary
-      FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id WHERE i.version > 0 AND i.attachments IS NOT NULL AND c.category_key LIKE ? ORDER BY i.finished_at DESC`).bind(`${k}-%`).all();
-    docs = results.filter((d) => d.category_key.startsWith(`${k}-`) && forCustomer.has(d.doc_type) && json(d.attachments, []).length).map((d) => ({
-      id: d.id, name: forCustomer.get(d.doc_type), version: d.version, date: String(d.finished_at || '').slice(0, 10) || null, orderKey: d.epic_key || null, part: clean(d.summary),
-      order: clean(d.order_summary), files: json(d.attachments, []).map((_, n) => ({ n, kind: n === 0 ? 'PDF' : 'Spreadsheet' })),
+    const JF = await import('./job-files.js');
+    if (raw.live) await JF.refresh(env, k, { maxCalls: 6 }).catch((err) => console.warn(`Portal files for ${k}:`, err.message));
+    out.documentation = (await JF.documentation(env, k, { forPortal: true })).jobs.map((j) => ({
+      key: j.key, title: clean(j.title), done: j.done, started: j.started, finished: j.finished,
+      documents: [...j.docs.map((d) => ({ name: d.name, version: d.version, date: d.date, part: clean(d.part), files: d.files })),
+        ...j.files.map((f) => ({ name: f.kindName && f.kind !== 'other-customer' ? f.kindName : f.name, file: f.kindName && f.kind !== 'other-customer' ? f.name : null, date: f.date, files: f.files }))],
     }));
   }
+  const docs = [];
   if (show.jobs || show.invoicing) {
     const recent = daysAgo(120).slice(0, 10);
     for (const o of raw.orders.filter((x) => x.status_cat !== 'done' || !x.done_at || x.done_at >= recent)) {
@@ -350,11 +348,6 @@ async function shape(env, k, show, raw) {
     }
     out.jobs.sort((a, b) => Number(a.done) - Number(b.done) || String(b.started || '').localeCompare(String(a.started || '')));
   }
-  if (show.documents) {
-    const onJobs = new Set(out.jobs.map((j) => j.key));
-    out.documents = docs.filter((d) => !onJobs.has(d.orderKey));
-  }
-  for (const d of [...out.documents, ...out.jobs.flatMap((j) => j.documents)]) delete d.orderKey;
 
   out.pscs = [...raw.pscs.filter(visible).map((p) => ({ ...p, label: (PSC_CHOICES.find((c) => c.type === p.issuetype)?.label) || p.issuetype })),
     ...(raw.condor || []).filter(visible).map((p) => ({ ...p, label: MES_LABEL[lower(p.issuetype)] || 'Condor' }))]
@@ -447,6 +440,18 @@ export async function document(env, portal, request, id, n = 0) {
   return new Response(res.body, { headers: {
     'content-type': Number(n) ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf',
     'content-disposition': `attachment; filename="${name.replace(/[^\w .()-]/g, '_')}"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex, nofollow',
+  } });
+}
+
+// A file attached in Jira, of a kind for the customer.
+export async function jiraFile(env, portal, request, id) {
+  if (!sectionsOf(portal).documents) throw refuse('Not found.', 404);
+  const f = await (await import('./job-files.js')).portalFile(env, portal.project_key, id);
+  await note(env, portal, 'download', request, { detail: `${f.kind}: ${f.name}`, key: f.key });
+  const inline = /^(application\/pdf|image\/(png|jpe?g|gif|webp))$/i.test(f.mime);
+  return new Response(f.body, { headers: {
+    'content-type': inline ? f.mime : 'application/octet-stream',
+    'content-disposition': `attachment; filename="${String(f.name).replace(/[^\w .()-]/g, '_')}"`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex, nofollow',
   } });
 }
 

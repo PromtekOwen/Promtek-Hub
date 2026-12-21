@@ -1207,6 +1207,8 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/jobs/transitions') return json(await Disputes.transitionsOf(env, url.searchParams.get('key'), user));
     if (method === 'POST' && pathname === '/api/jobs/transition') return json(await Disputes.transition(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/sub-assignee') return json(await Disputes.setSubAssignee(env, user, body));
+    // A job file's kind of document: For the customer kinds show on the customer's portal.
+    if (method === 'POST' && pathname === '/api/jobs/file-kind') return json(await (await import('./job-files.js')).setKind(env, user, body));
     if (method === 'POST' && pathname === '/api/jobs/difficulty') return json(await Disputes.setDifficulty(env, user, body));
     if (method === 'GET' && pathname === '/api/approvals') {
       const [disputes, modifiers, supervised, countChecks] = await Promise.all([
@@ -1444,6 +1446,10 @@ async function route(request, env, url, user) {
       const origin = url.origin;
       if (method === 'GET' && pathname === '/api/customers/portal') return json(await Pt.status(env, user, q('key'), origin));
       if (method === 'GET' && pathname === '/api/customers/portals') return json(await Pt.linked(env, user));
+      if (method === 'GET' && pathname === '/api/customers/portal/docs') {
+        if (!Pt.canManage(user) && !user.isAdmin) return json({ error: 'Only those who look after customer portals see this.' }, 403);
+        return json(await (await import('./job-files.js')).forCustomer(env, user, q('key'), { fresh: q('fresh') === '1' }));
+      }
       if (method === 'POST') {
         const b = await request.json().catch(() => ({}));
         const act = pathname.slice('/api/customers/portal/'.length);
@@ -1453,6 +1459,7 @@ async function route(request, env, url, user) {
         if (act === 'reset') { const r = await Pt.reset(env, user, b.key, origin); await log('replaced a customer portal link'); return json(r); }
         if (act === 'enabled') { const r = await Pt.setEnabled(env, user, b.key, Boolean(b.on), origin); await log(b.on ? 'switched a customer portal on' : 'switched a customer portal off'); return json(r); }
         if (act === 'sections') return json(await Pt.setSections(env, user, b.key, b.sections, origin));
+        if (act === 'file-kind') return json(await (await import('./job-files.js')).setKind(env, user, b));
       }
       return json({ error: 'Not found' }, 404);
     }

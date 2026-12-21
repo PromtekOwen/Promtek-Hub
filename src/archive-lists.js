@@ -28,6 +28,8 @@ export const ORDER = ['quotes', 'service', 'pscs', 'epics'];
 export { isArchiveSummary };
 
 const STATE = 'archive_run';
+// Jira's answer when not one of the items can be archived or unarchived (all already are, or aren't).
+const NONE_VALID = /no valid issue to archive or unarchive/i;
 const STEP_CALLS = 28;
 const MAX_TRIES = 3;
 const refuse = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -106,7 +108,9 @@ export async function start(env, { by = 'Promtek Hub', auto = false } = {}) {
 async function unarchive(env, b, run) {
   const keys = (await archiveKeys(env)).map((r) => r.issue_key);
   for (let i = 0; i < keys.length; i += 1000) {
-    const r = await b.call('/rest/api/3/issue/unarchive', { method: 'PUT', body: JSON.stringify({ issueIdsOrKeys: keys.slice(i, i + 1000) }) });
+    // Jira refuses the lot when none of them is archived (all out already): nothing to do, so carry on.
+    const r = await b.call('/rest/api/3/issue/unarchive', { method: 'PUT', body: JSON.stringify({ issueIdsOrKeys: keys.slice(i, i + 1000) }) })
+      .catch((err) => { if (NONE_VALID.test(err.message)) return { numberOfIssuesUpdated: 0 }; throw err; });
     run.unarchived += Number(r?.numberOfIssuesUpdated || 0);
     for (const [why, e] of Object.entries(r?.errors || {})) {
       const which = e?.issueIdsOrKeys || [];
@@ -153,7 +157,7 @@ async function moveAll(env, b, run) {
         await b.call(`/rest/api/3/issue/${encodeURIComponent(m.issue_key)}`, { method: 'PUT', body: JSON.stringify({ fields: { parent: { key: m.to_key } } }) });
       } catch (err) {
         if (err instanceof OutOfCalls) throw err;
-        const gone = err.status === 404;
+        const gone = err.status === 404 || /could not find issue by id or key|issue does not exist/i.test(String(err.message));
         const tries = m.tries + 1;
         const status = gone ? 'gone' : tries >= MAX_TRIES ? 'failed' : 'pending';
         await env.DB.prepare('UPDATE archive_moves SET status = ?, tries = ?, error = ? WHERE run_id = ? AND issue_key = ?').bind(status, tries, String(err.message).slice(0, 300), run.id, m.issue_key).run();
@@ -181,7 +185,9 @@ async function archiveAll(env, b, run) {
     const keys = known.filter((r) => r.kind === kind).map((r) => r.issue_key);
     let n = 0;
     for (let i = 0; i < keys.length; i += 1000) {
-      const r = await b.call('/rest/api/3/issue/archive', { method: 'PUT', body: JSON.stringify({ issueIdsOrKeys: keys.slice(i, i + 1000) }) });
+      // Refused as a lot when every one is archived already: done.
+      const r = await b.call('/rest/api/3/issue/archive', { method: 'PUT', body: JSON.stringify({ issueIdsOrKeys: keys.slice(i, i + 1000) }) })
+        .catch((err) => { if (NONE_VALID.test(err.message)) return { numberOfIssuesUpdated: 0 }; throw err; });
       n += Number(r?.numberOfIssuesUpdated || 0);
       for (const [why, e] of Object.entries(r?.errors || {})) {
         if (/alreadyArchived|already archived/i.test(why + (e?.message || ''))) continue;

@@ -4488,3 +4488,17 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .retired-add { flex: 1 1 16rem; max-width: 24rem; }
 .retired-table td { vertical-align: middle; }
 .retired-table td:last-child { text-align: right; }
+
+/* Portal documentation (Customer tile) and job files (Jobs documents) */
+.psc-chip.muted-chip { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.pdoc-bar { justify-content: space-between; align-items: center; margin: 0 0 .6rem; }
+.pdoc-job { border: 1px solid var(--border); border-radius: 12px; padding: .55rem .8rem; margin-bottom: .55rem; }
+.pdoc-job > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: baseline; }
+.pdoc-count { margin-left: auto; }
+.pdoc-list { list-style: none; margin: .5rem 0 0; padding: 0; }
+.pdoc-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 18rem) 7.5rem; gap: .6rem; align-items: center; padding: .4rem 0; border-top: 1px solid var(--border); }
+.pdoc-row .psc-chip { justify-self: end; }
+.pdoc-name { overflow-wrap: anywhere; }
+.pdoc-kind select { width: 100%; }
+.pdoc-none { margin: .4rem 0 0; }
+@media (max-width: 760px) { .pdoc-row { grid-template-columns: 1fr; } .pdoc-row .psc-chip { justify-self: start; } }

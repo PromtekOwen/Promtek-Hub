@@ -5000,6 +5000,7 @@ let custOne = null;             // the customer open
 let custStats = null;           // its statistics
 let custComms = null;           // its recent emails, once that section is opened
 let custPortal = null;          // its portal link, for those who look after them
+let custPortalDocs = null;      // its jobs' documentation, and which shows on the portal
 let custQuery = '';
 let custShow = 'all';           // all, uk, sa, psc
 let custSort = 'name';          // name or updated
@@ -5056,7 +5057,7 @@ async function customersHtml() {
 }
 
 async function customerHtml() {
-  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; custPortal = null; }
+  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; custPortal = null; custPortalDocs = null; }
   const d = custOne;
   if (d.canPortal && (!custPortal || custPortal.key !== d.key)) custPortal = { key: d.key, ...(await api(`/api/customers/portal?key=${encodeURIComponent(d.key)}`).catch((err) => ({ error: err.message }))) };
   if (custTab === 'stats' && !d.canStats) custTab = 'overview';
@@ -5135,7 +5136,7 @@ function customerOverviewHtml(d) {
       ${fact('Size', a.size)}${fact('Sites', a.sites)}${fact('What they wanted from us', a.interest)}${fact('Areas', (a.areas || []).map(qDisc).join(', '))}
       ${fact('How they found us', [a.source, a.sourceDetail].filter(Boolean).join(': '))}${fact('Notes', a.notes)}</dl></div>`,
     { sub: `What the sales team knew about them as a prospect${a.by ? `, added by ${esc(a.by)}` : ''}${a.since ? ` on ${esc(fullDate(a.since.slice(0, 10)))}` : ''}.` }) : '';
-  return `${about}${custSitesHtml(d)}${custContactsHtml(d)}${d.canPortal ? custPortalHtml(d) : ''}
+  return `${about}${custSitesHtml(d)}${custContactsHtml(d)}${d.canPortal ? custPortalHtml(d) + custPortalDocsHtml(d) : ''}
     ${custSec('contracts', 'Service contracts', listOf(d.contracts.map((c) => item(c, `<div class="muted cust-item-sub">${[c.tier, c.start ? `from ${fullDate(c.start)}` : '', c.end ? `to ${fullDate(c.end)}` : '', c.renewal ? `renewal ${fullDate(c.renewal)}` : ''].filter(Boolean).map(esc).join(', ')}</div>`)), 'No service contract.'), { count: d.contracts.length })}
     ${custSec('jobs', 'Active jobs', listOf(d.jobs.map((j) => item(j, `<div class="cust-progress"><span class="bar"><span style="width:${Math.min(100, Math.round((j.progress || 0) * 100))}%"></span></span><small class="muted">${Math.round((j.progress || 0) * 100)}% complete${j.updated ? `, updated ${esc(agoText(j.updated))}` : ''}</small></div>`)), 'No active jobs.'), { count: d.jobs.length })}
     ${custSec('quotes', 'Open quotes', listOf(d.quotes.map((x) => simple(x, [x.assignee, x.updated ? `updated ${agoText(x.updated)}` : ''].filter(Boolean).map(esc).join(', '))), 'No open quotes.'), { count: d.quotes.length })}
@@ -5169,6 +5170,45 @@ function custPortalHtml(d) {
     <h4>What it shows</h4><div class="cust-portal-secs">${secs}</div>
     <h4>Activity</h4>${evs.length ? `<ul class="cust-items">${evs.map(evLine).join('')}</ul>` : '<p class="muted" style="margin:0">Nothing yet.</p>'}`;
   return custSec('portal', 'Customer portal', body, { sub: 'A private page for the customer, reached by this link with no sign-in. Anyone with it can see the page, so send it only to them. Replacing it stops the old link working straight away.' });
+}
+
+// The documentation on its portal: each job in progress or finished in the last year, with the hub's
+// documents and the files attached in Jira. A Jira file is given a kind; kinds For the customer show on the portal.
+function jobFileKindSelect(f, kinds, attr) {
+  const groups = [...new Set(kinds.map((t) => t.group))];
+  return `<select ${attr}="${esc(f.id)}" aria-label="Kind of document for ${esc(f.name)}"><option value="">Not set: not shown</option>
+    ${groups.map((g) => `<optgroup label="${esc(g)}">${kinds.filter((t) => t.group === g).map((t) => `<option value="${esc(t.id)}"${f.kind === t.id ? ' selected' : ''}>${esc(t.name)}${t.audience === 'customer' ? ' (for the customer)' : ' (internal)'}</option>`).join('')}</optgroup>`).join('')}</select>`;
+}
+const portalChip = (on) => (on ? '<span class="psc-chip ok">On the portal</span>' : '<span class="psc-chip muted-chip">Not shown</span>');
+function custPortalDocsHtml(d) {
+  const p = custPortalDocs;
+  const sub = 'Each job in progress or finished in the last 12 months. Documents made in Jobs show on the portal when their kind is For the customer; files attached in Jira show once given a kind that is.';
+  if (!custSecs.has('portaldocs')) return custSec('portaldocs', 'Portal documentation', '<p class="muted" style="margin:0">Opening…</p>', { sub });
+  if (!p || p.key !== d.key) return custSec('portaldocs', 'Portal documentation', '<p class="muted" style="margin:0">Reading the jobs\' files from Jira…</p>', { sub });
+  if (p.error) return custSec('portaldocs', 'Portal documentation', `<p class="bad" style="margin:0">${esc(p.error)}</p>`, { sub });
+  const when = (v) => (v ? fullDate(String(v).slice(0, 10)) : '');
+  const jira = (k) => `<a href="${esc(me.jiraBaseUrl)}/browse/${esc(k)}" target="_blank" rel="noopener">${esc(k)}</a>`;
+  const shown = p.jobs.reduce((n, j) => n + j.docs.filter((x) => x.onPortal).length + j.files.filter((x) => x.onPortal).length, 0);
+  const job = (j) => {
+    const docs = j.docs.map((x) => `<li class="pdoc-row"><span class="pdoc-name"><strong>${esc(x.name)}</strong> <span class="muted">${x.issued ? `version ${n(x.version)}, ${esc(when(x.date))}` : 'not issued yet'} · ${jira(x.where)}</span></span>
+        <span class="pdoc-kind muted">Made in Jobs · ${esc(DOC_AUDIENCE[x.audience] || '')}</span>${portalChip(x.onPortal)}</li>`).join('');
+    const files = j.files.map((x) => `<li class="pdoc-row"><span class="pdoc-name">${esc(x.name)} <span class="muted">${esc(when(x.date))}${x.author ? `, ${esc(x.author)}` : ''} · ${jira(x.where)}</span></span>
+        <span class="pdoc-kind">${p.canSet ? jobFileKindSelect(x, p.kinds, 'data-pdoc-kind') : esc(x.kindName || 'Not set')}</span>${portalChip(x.onPortal)}</li>`).join('');
+    return `<details class="pdoc-job"${j.done ? '' : ' open'}><summary><strong>${esc(j.title || j.key)}</strong> <span class="muted">${esc(j.key)} · ${j.done ? `finished ${esc(when(j.finished))}` : esc(j.status || 'in progress')}</span>
+        <span class="muted pdoc-count">${n(j.docs.length + j.files.length)} item${j.docs.length + j.files.length === 1 ? '' : 's'}</span></summary>
+      ${docs || files ? `<ul class="pdoc-list">${docs}${files}</ul>` : '<p class="muted pdoc-none">No documents or files on this job yet.</p>'}</details>`;
+  };
+  const body = `${p.readError ? `<p class="warn-text">Jira's files couldn't all be read just now (${esc(p.readError)}); showing those last read.</p>` : ''}
+    <div class="row pdoc-bar"><span class="muted">${n(shown)} on the portal${p.readAt ? ` · files read from Jira ${esc(agoText(new Date(p.readAt).toISOString()))}` : ''}</span>
+      <button class="btn secondary small" data-pdoc-refresh="1">Read again from Jira</button></div>
+    ${p.jobs.length ? p.jobs.map(job).join('') : '<p class="muted" style="margin:0">No jobs in progress or finished in the last 12 months.</p>'}`;
+  return custSec('portaldocs', 'Portal documentation', body, { count: shown, sub });
+}
+async function custLoadPortalDocs(fresh = false) {
+  const key = custOne?.key;
+  if (!key) return;
+  custPortalDocs = { key, ...(await api(`/api/customers/portal/docs?key=${encodeURIComponent(key)}${fresh ? '&fresh=1' : ''}`).catch((err) => ({ error: err.message }))) };
+  if (custOne?.key === key) render();
 }
 
 // Tokens used of those in the contract. Jira's count of used tokens already includes any overdraft
@@ -5245,6 +5285,17 @@ view.addEventListener('input', (event) => {
 });
 view.addEventListener('change', async (event) => {
   if (currentRoute() === '#/customers' && event.target.matches('[data-cust-sort]')) { custSort = event.target.value; render(); }
+  const kindSel = event.target.closest?.('[data-pdoc-kind]');
+  if (kindSel && currentRoute() === '#/customers') {
+    kindSel.disabled = true;
+    try {
+      const r = await api('/api/customers/portal/file-kind', { method: 'POST', body: JSON.stringify({ attachmentId: kindSel.dataset.pdocKind, kind: kindSel.value || null }) });
+      for (const j of custPortalDocs?.jobs || []) for (const f of j.files) if (f.id === kindSel.dataset.pdocKind) { f.kind = r.kind; f.onPortal = r.onPortal; }
+      toast(r.onPortal ? 'Shown on the portal' : 'Saved: not shown on the portal');
+      render();
+    } catch (err) { toast(err.message); kindSel.disabled = false; }
+    return;
+  }
   const sec = event.target.closest?.('[data-cust-portal-sec]');
   if (sec && currentRoute() === '#/customers' && custOpen) {
     try {
@@ -5259,6 +5310,7 @@ view.addEventListener('toggle', async (event) => {
   if (!sec || currentRoute() !== '#/customers') return;
   const id = sec.dataset.custSec;
   if (sec.open) custSecs.add(id); else custSecs.delete(id);
+  if (id === 'portaldocs' && sec.open && custOne && (!custPortalDocs || custPortalDocs.key !== custOne.key)) { render(); custLoadPortalDocs(); return; }
   if (id === 'comms' && sec.open && !custComms && custOne) {
     const key = custOne.key;
     custComms = await api(`/api/customers/comms?key=${encodeURIComponent(key)}`).catch((err) => ({ error: err.message, comments: [] }));
@@ -5278,6 +5330,8 @@ async function customersClick(event) {
   const open = t('[data-cust-open]');
   if (open) { custOpen = open.dataset.custOpen; custTab = 'overview'; window.scrollTo(0, 0); return render(); }
   if (t('[data-cust-back]')) { custOpen = null; custOne = null; custStats = null; custComms = null; return render(); }
+  const pdocRefresh = t('[data-pdoc-refresh]');
+  if (pdocRefresh) { await busy(pdocRefresh, () => custLoadPortalDocs(true)); return true; }
   const tab = t('[data-cust-tab]');
   if (tab) { custTab = tab.dataset.custTab; return render(); }
   const show = t('[data-cust-show]');
@@ -21442,10 +21496,28 @@ function docsCatHtml() {
   const other = extra.length ? `<section class="card docs-other"><h2>Another document</h2><p class="muted">Anything else worth writing up for this job.</p>
       <div class="row"><select data-docs-other>${extra.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select>
       <button class="btn secondary" data-docs-other-go="1">Start it</button></div></section>` : '';
-  return `<section class="card"><h2>Documents</h2>
+  const jf = d.files;
+  const filesCard = jf ? `<section class="card docs-files"><h2>Files in Jira</h2>
+      <p class="muted">Files attached to ${esc(c.key)} and its sub-tasks. Give each its kind of document: those For the customer show on the customer's portal, under this job.</p>
+      ${jf.files.length ? `<ul class="pdoc-list">${jf.files.map((f) => `<li class="pdoc-row"><span class="pdoc-name">${esc(f.name)} <span class="muted">${esc(f.date ? fullDate(f.date) : '')}${f.author ? `, ${esc(f.author)}` : ''} · ${esc(f.where)}</span></span>
+        <span class="pdoc-kind">${jobFileKindSelect(f, jf.kinds, 'data-jfile-kind')}</span>${portalChip(f.onPortal)}</li>`).join('')}</ul>` : '<p class="muted" style="margin:0">No files attached in Jira.</p>'}</section>` : '';
+  return `${docsCatCard()}${chooser}${other}${filesCard}`;
+  function docsCatCard() { return `<section class="card"><h2>Documents</h2>
       <p class="muted"><a href="${esc(me.jiraBaseUrl)}/browse/${esc(c.key)}" target="_blank" rel="noopener">${esc(c.key)}</a> ${esc(jobName(c.summary) || '')}${c.done ? ', finished' : ''}. Finished documents go onto it in Jira, and from there into the job's Drive folder.</p>
-      ${rows}</section>${chooser}${other}`;
+      ${rows}</section>`; }
 }
+
+view.addEventListener('change', async (event) => {
+  const sel = event.target.closest?.('[data-jfile-kind]');
+  if (!sel || !docsCat?.files) return;
+  sel.disabled = true;
+  try {
+    const r = await api('/api/jobs/file-kind', { method: 'POST', body: JSON.stringify({ attachmentId: sel.dataset.jfileKind, kind: sel.value || null }) });
+    for (const f of docsCat.files.files) if (f.id === sel.dataset.jfileKind) { f.kind = r.kind; f.onPortal = r.onPortal; }
+    toast(r.onPortal ? 'Shown on the customer\'s portal' : 'Saved: not shown on the portal');
+    render();
+  } catch (err) { toast(err.message); sel.disabled = false; }
+});
 
 async function docsCatClick(event) {
   const t = (s) => event.target.closest(s);

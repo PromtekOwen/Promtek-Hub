@@ -9,7 +9,7 @@
 // Snags and Sub-Snags belong to orders, so they are never moved. Quotes are read
 // from Jira here; PSCs come from the PSC sync. Every move is written to the audit
 // log with the parent it had before, so it can be traced and put back.
-import { jira, searchPage, moveViaAdmin } from './jira.js';
+import { jira, searchPage, moveViaAdmin, isRetired } from './jira.js';
 import { customerFilter } from './jobs.js';
 import { getState, setState, raiseAlert, londonDate } from './sync.js';
 
@@ -188,11 +188,11 @@ export async function movesNeeded(env) {
   // Leave alone anything Jira has refused often enough.
   const { results: stuck } = await env.DB.prepare('SELECT issue_key, to_parent FROM list_moves WHERE status = ? AND tries >= ?').bind('failed', MAX_TRIES).all();
   const skip = new Set(stuck.map((s) => `${s.issue_key}|${s.to_parent}`));
-  return moves.filter((m) => !skip.has(`${m.key}|${m.to}`) && !(m.done && archive.has(m.from)));
+  return moves.filter((m) => !skip.has(`${m.key}|${m.to}`) && !(m.done && archive.has(m.from)) && !isRetired(m.key));
 }
 
 // Jira's "does not exist or you do not have permission": the hub's account sees everything, so it's been deleted.
-export const isGone = (err) => err?.status === 404 || /does not exist or you do not have permission/i.test(String(err?.message || ''));
+export const isGone = (err) => err?.status === 404 || /does not exist or you do not have permission|could not find issue by id or key|issue does not exist/i.test(String(err?.message || ''));
 
 async function move(env, b, m) {
   const now = new Date().toISOString();
@@ -204,8 +204,15 @@ async function move(env, b, m) {
       // The item or the list it was going under has been deleted: let it go, and the list too if that's what's gone.
       const table = m.kind === 'quotes' ? 'jira_quotes' : 'psc_items';
       const listGone = /parent/i.test(err.message) || !(await b.call(`/rest/api/3/issue/${encodeURIComponent(m.key)}?fields=status`).then(() => false, (e) => isGone(e)));
-      if (listGone) await env.DB.prepare('DELETE FROM customer_lists WHERE issue_key = ?').bind(m.to).run();
-      else await env.DB.prepare(`DELETE FROM ${table} WHERE issue_key = ?`).bind(m.key).run();
+      if (listGone) {
+        // Every move under it stops, and the project's list is looked for again.
+        await env.DB.prepare('DELETE FROM customer_lists WHERE issue_key = ?').bind(m.to).run();
+        await env.DB.prepare('DELETE FROM list_moves WHERE to_parent = ?').bind(m.to).run();
+        await setState(env, 'lists_read_at', '0');
+      } else {
+        await env.DB.prepare(`DELETE FROM ${table} WHERE issue_key = ?`).bind(m.key).run();
+        await env.DB.prepare('DELETE FROM list_moves WHERE issue_key = ?').bind(m.key).run();
+      }
       return false;
     }
     await env.DB.prepare(
@@ -294,6 +301,13 @@ export async function run(env, { force = false } = {}) {
     const dirty = force || out.quotes > 0 || out.lists !== undefined || checked.psc !== pscVersion || checked.pending
       || Date.now() - Number(checked.at || 0) > RECHECK_MS;
     if (!dirty) { out.skipped = 'nothing changed'; await setState(env, 'lists_error', ''); out.calls = b.used; return out; }
+    // Moves Jira refused because the list (or the item) has been deleted: the list is forgotten and looked for again.
+    const { results: goneMoves } = await env.DB.prepare("SELECT issue_key, to_parent, error FROM list_moves WHERE status = 'failed' AND (error LIKE '%Could not find issue by id or key%' OR error LIKE '%does not exist%')").all();
+    for (const g of goneMoves) {
+      if (/parent/i.test(g.error || '')) await env.DB.prepare('DELETE FROM customer_lists WHERE issue_key = ?').bind(g.to_parent).run();
+      await env.DB.prepare('DELETE FROM list_moves WHERE issue_key = ?').bind(g.issue_key).run();
+    }
+    if (goneMoves.length) out.lists = await readLists(env, b);
     let unfinished = false;
     for (const m of await movesNeeded(env)) {
       if (b.left() < 2) { unfinished = true; break; }

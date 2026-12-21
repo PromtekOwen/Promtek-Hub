@@ -2,7 +2,11 @@
 // long it's waited, how many tries, Jira's last answer, and whether it's still trying, delayed or has stopped.
 // Admins can try one again now, or drop it.
 
+import { isRetired, loadRetired } from './jira.js';
+
 const DELAY_MS = 30 * 60 * 1000;          // waiting this long counts as delayed
+// Jira's answers for an item (or the item it's going under) that's been deleted: never worth trying again.
+export const GONE = /could not find issue by id or key|issue does not exist|does not exist or you do not have permission/i;
 const now = () => new Date().toISOString();
 const ago = (iso) => (iso ? Date.now() - Date.parse(iso) : 0);
 
@@ -93,8 +97,26 @@ function stateOf(q, r) {
   return { state: 'waiting', label: 'Waiting its turn' };
 }
 
+// Changes for items deleted in Jira, or in projects left out of the hub, are dropped: trying again can't
+// help. Run with the Jira lists each time, and as Admin's list is read.
+export async function dropGone(env) {
+  await loadRetired(env);
+  let dropped = 0;
+  for (const q of Object.values(QUEUES)) {
+    if (!q.drop) continue;
+    const { results } = await env.DB.prepare(q.sql).all().catch(() => ({ results: [] }));
+    for (const r of results.filter((x) => GONE.test(x.error || '') || isRetired(x.key))) {
+      const key = isNaN(Number(r.id)) ? r.id : Number(r.id);
+      await env.DB.prepare(q.drop).bind(...(q.dropArgs ? q.dropArgs(key) : [now(), key])).run().catch(() => {});
+      dropped++;
+    }
+  }
+  return dropped;
+}
+
 export async function list(env, viewer) {
   mustAdmin(viewer);
+  await dropGone(env).catch((err) => console.warn('Dropping gone Jira changes:', err.message));
   const items = [];
   for (const [kind, q] of Object.entries(QUEUES)) {
     const { results } = await env.DB.prepare(q.sql).all().catch(() => ({ results: [] }));

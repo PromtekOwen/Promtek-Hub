@@ -155,3 +155,9 @@ h1, h2, h3, h4 { line-height: 1.2; }
 .pt-part-status.doing { color: var(--blue-deep); }
 .pt-part-status.done { background: rgba(31, 122, 77, .14); color: var(--ok); }
 .pt-job-head { margin-bottom: .6rem; }
+/* Overview and Documentation tabs */
+.pt-tabs { display: flex; gap: .4rem; margin: 1.25rem 0 .25rem; border-bottom: 2px solid var(--line); }
+.pt-tab { font: inherit; font-weight: 700; font-size: 1rem; color: var(--muted); background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -2px; padding: .55rem 1rem; cursor: pointer; display: inline-flex; gap: .45rem; align-items: center; }
+.pt-tab[aria-selected="true"] { color: var(--blue-deep); border-bottom-color: var(--blue); }
+.pt-tab:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+.pt-doc-job .pt-docs { margin-top: .6rem; }

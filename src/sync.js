@@ -1033,6 +1033,7 @@ export async function runScheduled(rawEnv) {
       return r?.idle ? { idle: true } : r;
     },
     lists: async () => {
+      await attempt('Dropping changes for deleted items', async () => (await import('./jiraqueue.js')).dropGone(env));
       const r = await attempt('Jira lists', async () => (await import('./customer-lists.js')).run(env));
       return r?.idle ? { idle: true } : r;
     },

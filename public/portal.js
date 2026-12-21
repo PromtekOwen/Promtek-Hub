@@ -10,6 +10,7 @@
   let sent = null;            // what was just sent, to say so
   let busy = false;
   let pscType = null;
+  let tab = location.hash === '#documentation' ? 'docs' : 'overview';
 
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const day = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
@@ -52,8 +53,21 @@
 
   function docsHtml(list) {
     if (!list.length) return '';
-    return `<ul class="pt-docs">${list.map((d) => `<li><span class="pt-doc-name">${esc(d.name)}${d.version > 1 ? ` <small>issue ${d.version}</small>` : ''}${d.part ? ` <small>${esc(d.part)}</small>` : ''}</span>
-      <span class="pt-doc-files">${d.date ? `<small>${esc(day(d.date))}</small>` : ''}${d.files.map((f) => `<a class="pt-link" href="${base}/doc/${d.id}/${f.n}" download>${f.kind}</a>`).join('')}</span></li>`).join('')}</ul>`;
+    return `<ul class="pt-docs">${list.map((d) => `<li><span class="pt-doc-name">${esc(d.name)}${d.version > 1 ? ` <small>issue ${d.version}</small>` : ''}${d.part ? ` <small>${esc(d.part)}</small>` : ''}${d.file ? ` <small>${esc(d.file)}</small>` : ''}</span>
+      <span class="pt-doc-files">${d.date ? `<small>${esc(day(d.date))}</small>` : ''}${d.files.map((f) => `<a class="pt-link" href="${base}/${esc(f.path)}" download>${esc(f.kind)}</a>`).join('')}</span></li>`).join('')}</ul>`;
+  }
+
+  // The Documentation tab: each job (in progress, or finished in the last year) with its documents.
+  function documentationHtml(d) {
+    const jobs = d.documentation || [];
+    if (!jobs.length) return section('Documentation', '<p class="pt-empty">No documents yet. Documents for your jobs appear here as they\'re issued.</p>');
+    const job = (j) => `<article class="pt-card pt-job pt-doc-job${j.done ? ' done' : ''}">
+        <div class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div>
+        <span class="pt-chip stage">${j.done ? 'Complete' : 'In progress'}</span></div>
+        ${docsHtml(j.documents)}</article>`;
+    const active = jobs.filter((j) => !j.done);
+    const done = jobs.filter((j) => j.done);
+    return `${active.length ? section('Jobs in progress', active.map(job).join('')) : ''}${done.length ? section('Finished in the last year', done.map(job).join('')) : ''}`;
   }
 
   function jobHtml(j) {
@@ -66,10 +80,9 @@
     const invoicing = s.invoicing && inv && inv.milestones.length ? `<div class="pt-inv"><h4>Invoicing</h4>
         <p class="pt-sub">${inv.invoiced}% invoiced, ${inv.paid}% paid</p>
         <ol class="pt-miles">${inv.milestones.map((m) => `<li class="${m.state}"><span class="pt-mile-name">${esc(m.name)}</span>${m.percent != null ? `<span class="pt-mile-pct">${m.percent}%</span>` : ''}<span class="pt-chip ${m.state}">${esc(m.label)}${m.date ? `, ${esc(day(m.date))}` : ''}</span></li>`).join('')}</ol></div>` : '';
-    const docs = s.documents && j.documents.length ? `<div class="pt-job-docs"><h4>Documents</h4>${docsHtml(j.documents)}</div>` : '';
     return `<article class="pt-card pt-job${j.done ? ' done' : ''}">
       <div class="pt-job-head"><div><h3>${esc(j.title || j.key)}</h3><p class="pt-sub">${esc(j.key)}${j.started ? `, ordered ${esc(day(j.started))}` : ''}${j.finished ? `, finished ${esc(day(j.finished))}` : ''}</p></div><span class="pt-chip stage">${esc(j.stage)}</span></div>
-      ${parts}${tasks}${invoicing}${docs}
+      ${parts}${tasks}${invoicing}
     </article>`;
   }
 
@@ -112,16 +125,18 @@
         ${actions}</section>
       ${sent ? `<section class="pt-card pt-sent" role="status"><h3>${esc(sent.title)}</h3><p>${esc(sent.text)}</p><button class="pt-link" data-done>OK</button></section>` : ''}
       ${open === 'psc' ? pscForm() : open === 'quote' ? quoteForm() : ''}
+      ${s.documents ? `<nav class="pt-tabs" role="tablist"><button role="tab" class="pt-tab" data-tab="overview" aria-selected="${tab !== 'docs'}">Overview</button><button role="tab" class="pt-tab" data-tab="docs" aria-selected="${tab === 'docs'}">Documentation${(d.documentation || []).length ? ` <span class="pt-count">${d.documentation.reduce((n, j) => n + j.documents.length, 0)}</span>` : ''}</button></nav>` : ''}
+      ${s.documents && tab === 'docs' ? documentationHtml(d) : `
       ${s.jobs || s.invoicing ? fold('jobs', 'Jobs in progress', active.length, active.length ? active.map(jobHtml).join('') : '<p class="pt-empty">Nothing in progress just now.</p>') : ''}
       ${(s.jobs || s.invoicing) && finished.length ? fold('finished', 'Recently finished', finished.length, finished.map(jobHtml).join(''), { startShut: true }) : ''}
       ${s.pscs ? fold('pscs', 'Support requests', openPscs.length, `${openPscs.length ? `<ul class="pt-list">${openPscs.map(pscHtml).join('')}</ul>` : '<p class="pt-empty">No open support requests.</p>'}
           ${closedPscs.length ? `<details class="pt-fold-inline"><summary>Resolved in the last two months (${closedPscs.length})</summary><ul class="pt-list">${closedPscs.map(pscHtml).join('')}</ul></details>` : ''}`) : ''}
       ${s.quotes ? fold('quotes', 'Quotes', d.quotes.length, d.quotes.length ? `<ul class="pt-list">${d.quotes.map((q) => `<li><div><span class="pt-key">${esc(q.key)}</span> ${esc(q.title)}<small>Asked for ${esc(day(q.asked))}</small></div><span class="pt-chip open">${esc(q.status)}</span></li>`).join('')}</ul>` : '<p class="pt-empty">No quotes in hand.</p>') : ''}
-      ${s.documents && d.documents.length ? section('Other documents', `<div class="pt-card">${docsHtml(d.documents)}</div>`, { sub: 'Documents from earlier jobs.' }) : ''}
       ${s.contract && d.contracts.length ? section(d.contracts.length === 1 ? 'Service contract' : 'Service contracts', d.contracts.map((c) => `<div class="pt-card pt-contract">
           ${d.contracts.length > 1 && c.title ? `<h3>${esc(c.title)}</h3>` : ''}${tokensHtml(c.tokens)}<dl>
           <div><dt>Level</dt><dd>${esc(c.tier || 'Active')}</dd></div>${c.start ? `<div><dt>Started</dt><dd>${esc(day(c.start))}</dd></div>` : ''}
           ${c.renewal ? `<div><dt>Renewal</dt><dd>${esc(day(c.renewal))}${c.renewalDue ? ' <span class="pt-chip ready">Due for renewal</span>' : ''}</dd></div>` : ''}${c.end ? `<div><dt>Ends</dt><dd>${esc(day(c.end))}</dd></div>` : ''}</dl></div>`).join('')) : ''}
+      `}
       <footer class="pt-foot"><p>This page is for ${esc(d.customer)} only. Please keep the link within your company.</p></footer>`;
     widths();
   }
@@ -196,6 +211,13 @@
   }
 
   document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-tab]');
+    if (t) {
+      tab = t.dataset.tab === 'docs' ? 'docs' : 'overview';
+      try { history.replaceState(null, '', tab === 'docs' ? '#documentation' : location.pathname); } catch { /* fine */ }
+      draw();
+      return;
+    }
     const b = e.target.closest('[data-open], [data-close], [data-done]');
     if (!b) return;
     if (b.dataset.open) { open = open === b.dataset.open ? null : b.dataset.open; sent = null; draw(); main.querySelector('form [name]')?.focus(); main.querySelector('form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
