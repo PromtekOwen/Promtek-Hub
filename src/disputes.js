@@ -97,11 +97,14 @@ export async function activeCategories(env) {
 
 // The open categories someone is in Promtek Staff Involved on, on the category itself
 // or one of its stages. Time they've just logged counts too, before Jira has caught up.
+// Theirs: a category they're assigned, or in Promtek Staff Involved on, or with a sub-task that is either.
+// (Being assigned counts from the start, before they've logged any time.)
 async function staffedCategories(env, accountId, categories) {
-  const mine = new Set(categories.filter((c) => c.staff?.includes(accountId)).map((c) => c.issue_id));
+  const mine = new Set(categories.filter((c) => c.staff?.includes(accountId) || c.assignee === accountId).map((c) => c.issue_id));
   const open = categories.filter((c) => !c.done && !mine.has(c.issue_id));
+  const id = accountId.replace(/"/g, '');
   for (const part of chunk(open.map((c) => c.issue_key), 50)) {
-    const stages = await searchJql(env, `parent in (${part.join(',')}) AND ${STAFF_JQL} = "${accountId.replace(/"/g, '')}"`, ['parent']);
+    const stages = await searchJql(env, `parent in (${part.join(',')}) AND (${STAFF_JQL} = "${id}" OR assignee = "${id}")`, ['parent']);
     for (const s of stages) if (s.fields?.parent?.id) mine.add(String(s.fields.parent.id));
   }
   const { results } = await env.DB.prepare(
@@ -133,7 +136,7 @@ export async function listActive(env, viewer, { scope = 'mine' } = {}) {
   ).all();
   const pendingBy = new Map(pending.map((p) => [p.category_id, p.account_id]));
 
-  // Theirs: categories they're in Promtek Staff Involved on (the hub adds anyone who logs time there).
+  // Theirs: categories they're assigned or in Promtek Staff Involved on (the hub adds anyone who logs time there), or a sub-task of.
   const mine = viewer.accountId ? await staffedCategories(env, viewer.accountId, cats) : new Set();
   // Their own country's orders, any they've been involved in, and any they're on.
   const country = await scopeFor(env, viewer, 'jobs');
