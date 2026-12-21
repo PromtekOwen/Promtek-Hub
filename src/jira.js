@@ -145,7 +145,23 @@ export const BLOCKED_PROJECTS = ['CSIMS', 'CSIMSB', 'CSIMST', 'ARCHIVE', 'TEST',
 // Left out of every list and search like the others, but an item can still be opened
 // by its key, so the hub can be tried out on it.
 const TESTING_PROJECTS = ['TEST'];
-export const blockedForLookup = (key) => BLOCKED_PROJECTS.includes(key) && !TESTING_PROJECTS.includes(key);
+// Projects deleted or archived in Jira (found by the hub, or added in Admin): left out of
+// everything like the blocked ones. Held here so the checks below stay quick; read from
+// D1 every few minutes. Never put into JQL, since Jira refuses a search naming a deleted project.
+export const RETIRED = new Set();
+let retiredAt = 0;
+export async function loadRetired(env, { fresh = false } = {}) {
+  if (!env?.DB || (!fresh && Date.now() - retiredAt < 5 * 60 * 1000)) return RETIRED;
+  try {
+    const { results } = await env.DB.prepare('SELECT project_key FROM retired_projects').all();
+    RETIRED.clear();
+    for (const r of results) RETIRED.add(String(r.project_key).toUpperCase());
+    retiredAt = Date.now();
+  } catch { retiredAt = Date.now(); /* schema-121 not run yet */ }
+  return RETIRED;
+}
+export const isRetired = (keyOrIssueKey) => RETIRED.has(String(keyOrIssueKey || '').split('-')[0].toUpperCase());
+export const blockedForLookup = (key) => (BLOCKED_PROJECTS.includes(key) && !TESTING_PROJECTS.includes(key)) || isRetired(key);
 
 const projectOf = (keyOrIssueKey) => String(keyOrIssueKey || '').split('-')[0].toUpperCase();
 
@@ -178,11 +194,13 @@ let listCache = null;
 
 // Every customer project, with its name and region, kept for six hours.
 export async function customerProjects(env, { fresh = false } = {}) {
-  if (!fresh && listCache && Date.now() - listCache.at < PROJECT_LIST_MS) return listCache.list;
+  await loadRetired(env);
+  const live = (list) => list.filter((p) => !isRetired(p.key));
+  if (!fresh && listCache && Date.now() - listCache.at < PROJECT_LIST_MS) return live(listCache.list);
   if (!fresh && env.DB) {
     const row = await env.DB.prepare("SELECT value FROM sync_state WHERE key = 'customer_projects'").first().catch(() => null);
     const saved = row ? JSON.parse(row.value) : null;
-    if (saved && Date.now() - saved.at < PROJECT_LIST_MS) { listCache = saved; return saved.list; }
+    if (saved && Date.now() - saved.at < PROJECT_LIST_MS) { listCache = saved; return live(saved.list); }
   }
   const list = [];
   for (const [region, categoryId] of Object.entries(CUSTOMER_CATEGORY_IDS)) {
@@ -201,7 +219,7 @@ export async function customerProjects(env, { fresh = false } = {}) {
     await env.DB.prepare(`INSERT INTO sync_state (key, value) VALUES ('customer_projects', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`).bind(JSON.stringify(listCache)).run().catch(() => {});
   }
-  return list;
+  return live(list);
 }
 
 // A test for whether an issue or project key is one the hub works with.
@@ -210,7 +228,7 @@ export async function projectFilter(env) {
   try { keys = new Set((await customerProjects(env)).map((p) => p.key.toUpperCase())); } catch { /* fall back to the blocked list */ }
   return (keyOrIssueKey) => {
     const k = projectOf(keyOrIssueKey);
-    if (BLOCKED_PROJECTS.includes(k)) return false;
+    if (BLOCKED_PROJECTS.includes(k) || RETIRED.has(k)) return false;
     if (HUB_PROJECTS.includes(k)) return true;
     return keys ? keys.has(k) : true;
   };
@@ -238,6 +256,7 @@ export function scopeJql(jql) {
 // One page of a search, keeping to the projects above either way.
 export async function searchPage(env, call, jql, params) {
   const run = (q) => call(`/rest/api/3/search/jql?${new URLSearchParams({ ...params, jql: q })}`);
+  await loadRetired(env);
   let data;
   let scoped = scopeInJql && !targeted(jql);
   try {
@@ -251,7 +270,7 @@ export async function searchPage(env, call, jql, params) {
   }
   if (!targeted(jql)) {
     // The JQL clause already did this when it worked; checking again costs nothing once the list is held.
-    const ok = scoped ? (key) => !BLOCKED_PROJECTS.includes(projectOf(key)) : await projectFilter(env);
+    const ok = scoped ? (key) => !BLOCKED_PROJECTS.includes(projectOf(key)) && !RETIRED.has(projectOf(key)) : await projectFilter(env);
     data.issues = (data.issues || []).filter((i) => ok(i.key));
   } else {
     // Lookups by key or parent never return a blocked project's items either (TEST aside, for trying things out).

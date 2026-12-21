@@ -904,7 +904,7 @@ const pages = {
         me.user.groups?.includes('developer') ? api('/api/admin/reads').catch(() => null) : null,
         api(`/api/admin/usage?days=${usageDays}`).catch(() => null), api('/api/admin/xp-backdate').catch(() => null), api('/api/admin/access').catch(() => null),
         api('/api/admin/jira-queue').catch((err) => ({ error: err.message }))]);
-      archiveData = await api('/api/admin/archive').catch((err) => ({ error: err.message }));
+      [archiveData, retiredData] = await Promise.all([api('/api/admin/archive').catch((err) => ({ error: err.message })), api('/api/admin/retired').catch((err) => ({ error: err.message }))]);
       peopleCache = peopleData;
       if (personEdit) return personEditHtml();
       const s = data.state;
@@ -914,6 +914,7 @@ const pages = {
         ${s.last_error ? `<div class="card notice error" style="margin-bottom:1rem"><p><strong>Last sync problem</strong></p><p>${esc(s.last_error)}</p></div>` : ''}
         ${jiraQueueHtml(queue)}
         ${archiveHtml(archiveData)}
+        ${retiredHtml(retiredData)}
         <div class="card">
           <dl class="state">
             <dt>Ledger started</dt><dd>${esc(s.ledger_start || 'Not started')}</dd>
@@ -11379,6 +11380,45 @@ document.addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); b.disabled = false; }
 });
 
+// ---------- projects left out of the hub ----------
+
+let retiredData = null;
+function retiredHtml(r) {
+  if (!r) return '';
+  const shell = (summary, body) => `<details class="card jq arch retired"><summary><h2 class="jq-title">Projects left out of the hub</h2>${summary}</summary>${body}</details>`;
+  if (r.error) return shell('', `<p class="bad">${esc(r.error)}</p>`);
+  if (!r.ready) return shell('', '<p class="bad">Run schema-121.sql in the D1 console first.</p>');
+  const when = (v) => (v ? new Date(v).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  return shell(`<span class="jq-counts muted">${r.projects.length} project${r.projects.length === 1 ? '' : 's'}</span>`, `
+    <p class="help">Left out of every tile, list and search, along with their items. Projects deleted or archived in Jira are added by the hub when it notices; others (templates, customers that have gone) can be added here. Taking one off the list brings it back on the next read from Jira.</p>
+    <div class="jq-bar">
+      <input type="text" class="retired-add" placeholder="Project keys, e.g. ABC, XYZ" aria-label="Project keys to leave out">
+      <button class="btn secondary" data-retired="add">Leave out</button>
+    </div>
+    ${r.projects.length ? `<div class="table-wrap"><table class="retired-table"><thead><tr><th>Project</th><th>Why</th><th>Added</th><th></th></tr></thead><tbody>
+      ${r.projects.map((p) => `<tr><td><strong>${esc(p.key)}</strong>${p.name ? ` <span class="muted">${esc(p.name)}</span>` : ''}</td><td>${esc(p.reason || '')}</td>
+        <td>${esc(when(p.addedAt))}${p.addedBy ? ` · ${esc(p.addedBy)}` : ''}</td>
+        <td><button class="btn secondary small" data-retired="remove" data-key="${esc(p.key)}">Bring back</button></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="muted">None.</p>'}`);
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-retired]');
+  if (!b) return;
+  e.preventDefault();
+  const card = b.closest('.card.retired');
+  const remove = b.dataset.retired === 'remove';
+  const keys = remove ? b.dataset.key : (card.querySelector('.retired-add')?.value || '').trim();
+  if (!keys) return;
+  if (!remove && !confirm(`Leave ${keys.toUpperCase()} out of the hub? The hub's copies of its Jira items are cleared out.`)) return;
+  b.disabled = true;
+  try {
+    retiredData = await api('/api/admin/retired', { method: 'POST', body: JSON.stringify({ action: remove ? 'remove' : 'add', keys }) });
+    toast(remove ? `${keys} comes back on the next read from Jira` : `Left out: ${retiredData.done.join(', ')}`);
+    const cur = document.querySelector('.card.retired');
+    if (cur) { cur.outerHTML = retiredHtml(retiredData); const now = document.querySelector('.card.retired'); if (now) now.open = true; }
+  } catch (err) { toast(err.message); b.disabled = false; }
+});
+
 // ---------- the monthly archive ----------
 
 let archiveData = null;
@@ -11427,8 +11467,8 @@ document.addEventListener('click', async (e) => {
     if (what === 'find') { const r = await api('/api/admin/archive/find', { method: 'POST', body: '{}' }); toast(`${r.found} archive item${r.found === 1 ? '' : 's'} found in Jira`); }
     if (what === 'run') { await api('/api/admin/archive/run', { method: 'POST', body: '{}' }); toast('Started'); }
     archiveData = await api('/api/admin/archive').catch((err) => ({ error: err.message }));
-    const cur = document.querySelector('.card.arch');
-    if (cur) { const open = cur.open; cur.outerHTML = archiveHtml(archiveData); const now = document.querySelector('.card.arch'); if (now) now.open = open || what !== 'refresh'; }
+    const cur = document.querySelector('.card.arch:not(.retired)');
+    if (cur) { const open = cur.open; cur.outerHTML = archiveHtml(archiveData); const now = document.querySelector('.card.arch:not(.retired)'); if (now) now.open = open || what !== 'refresh'; }
   } catch (err) { toast(err.message); b.disabled = false; }
 });
 

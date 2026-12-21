@@ -4485,3 +4485,6 @@ button.cl-sug { cursor: pointer; } button.cl-sug:hover, button.cl-sug:focus-visi
 .arch-run p { margin: .25rem 0; }
 .arch-failed { margin: .3rem 0 0 1.1rem; font-size: .9em; }
 .arch-none summary { cursor: pointer; }
+.retired-add { flex: 1 1 16rem; max-width: 24rem; }
+.retired-table td { vertical-align: middle; }
+.retired-table td:last-child { text-align: right; }

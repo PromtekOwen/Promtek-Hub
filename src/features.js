@@ -357,4 +357,5 @@ export const FEATURES = [
   f('admin', 'xprates', 'XP rates on Jira items'),
   f('admin', 'viewas', 'View the hub as someone else'),
   f('admin', 'archive', 'The monthly archive in Jira: on the 1st, finished quotes, service requests, PSCs and orders move under their archive items, which go back into the archive', '2026-11-28'),
+  f('admin', 'retired', 'Projects deleted or archived in Jira are left out of the whole hub, and any other project can be left out from Admin', '2026-11-28'),
 ];

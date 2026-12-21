@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS retired_projects (project_key TEXT PRIMARY KEY, name TEXT, reason TEXT, added_by TEXT, added_at TEXT NOT NULL, purged_at TEXT);
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('BATA', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('FUCHS', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('GICL', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('LAXEY', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('PALACE', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('RFL', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('RS', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('SW', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('STONE', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('SBP', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('TSWAN', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('TF', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('UCS', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('UKST', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('SAST', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('HTM', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');
+INSERT OR IGNORE INTO retired_projects (project_key, reason, added_by, added_at) VALUES ('JR', 'Added by hand', 'Owen Hume', '2026-12-21T13:44:00Z');

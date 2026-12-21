@@ -1,7 +1,7 @@
 // Keeps the XP ledger in step with Tempo and the employee list in step with Jira.
 import { fetchWorklogs, fetchUserWorklogs } from './tempo.js';
 import { metered, addReads, readsToday, monthSoFar, overBudget, tidyReads, utcDay, utcMonth, daysInMonth, queryName, MONTHLY_READ_LIMIT, MONTHLY_WRITE_LIMIT, BACKGROUND_SHARE, PACE_ALERT } from './d1-meter.js';
-import { searchJql, getIssue, findFieldId } from './jira.js';
+import { searchJql, getIssue, findFieldId, loadRetired } from './jira.js';
 import { rateFor, historyFor } from './xprates.js';
 import { noteStatements } from './staff.js';
 import { xpRate, levelFromXp, DEFAULT_ELO, DEFAULT_BASELINE } from './progression.js';
@@ -835,6 +835,7 @@ const SLOTS = ['orders', 'categories', 'elo', 'bitbucket', 'mes', 'mes-sync', 's
 
 export async function runScheduled(rawEnv) {
   if (!(await getState(rawEnv, 'ledger_start'))) return;
+  await loadRetired(rawEnv);
   // Every row read is counted against the job that read it.
   const reads = {};
   const writes = {};

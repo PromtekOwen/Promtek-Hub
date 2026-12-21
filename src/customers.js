@@ -4,7 +4,7 @@
 // put right by hand), each job and contract, and the emails the mail handler has posted to them.
 // Management also see its statistics: money and time by month, open work, how long things take and
 // who knows the customer best.
-import { jira, searchJql, CUSTOMER_CATEGORY_IDS, BLOCKED_PROJECTS, projectKeyOf } from './jira.js';
+import { jira, searchJql, CUSTOMER_CATEGORY_IDS, BLOCKED_PROJECTS, projectKeyOf, loadRetired, isRetired } from './jira.js';
 import { customerFilter } from './jobs.js';
 import { getState, setState } from './sync.js';
 import { canTile, onlyCountry } from './permissions.js';
@@ -70,18 +70,28 @@ export async function run(env, { force = false } = {}) {
   if (!force && Date.now() - Number((await getState(env, 'customers_at')) || 0) < RUN_EVERY_MS) return { idle: true };
   await setState(env, 'customers_at', String(Date.now()));
   const now = new Date().toISOString();
+  await loadRetired(env, { fresh: true });
   const projects = [];
+  const seen = [];
   for (const [region, categoryId] of Object.entries(CUSTOMER_CATEGORY_IDS)) {
     let startAt = 0;
     for (let page = 0; page < 6; page++) {
       const data = await jira(env, `/rest/api/3/project/search?categoryId=${categoryId}&status=live&expand=insight&orderBy=name&maxResults=50&startAt=${startAt}`);
       for (const p of data.values || []) {
-        if (BLOCKED_PROJECTS.includes(String(p.key).toUpperCase()) || isTemplate(p.key)) continue;
+        seen.push(p.key);
+        if (BLOCKED_PROJECTS.includes(String(p.key).toUpperCase()) || isTemplate(p.key) || isRetired(p.key)) continue;
         projects.push({ key: p.key, id: String(p.id), name: p.name, region, last: p.insight?.lastIssueUpdateTime || null, count: p.insight?.totalIssueCount ?? null });
       }
       if (data.isLast || !data.values?.length) break;
       startAt += data.values.length;
     }
+  }
+  // Projects gone from Jira's live customer projects since last time, and any retired: checked and cleared out.
+  if (seen.length) {
+    const { results: before } = await env.DB.prepare('SELECT project_key FROM customers').all();
+    const live = new Set(seen.map((k) => k.toUpperCase()));
+    await (await import('./retired.js')).check(env, { liveKeys: seen, droppedKeys: before.map((r) => r.project_key).filter((k) => !live.has(String(k).toUpperCase())) })
+      .catch((err) => console.error('Retired projects', err));
   }
   if (projects.length) {
     const stmts = projects.map((p) => env.DB.prepare(`INSERT INTO customers (project_key, project_id, name, region, last_update, issue_count, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?)

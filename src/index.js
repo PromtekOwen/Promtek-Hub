@@ -1,7 +1,7 @@
 // Promtek Hub Worker: serves the web app and the /api routes, and runs the
 // scheduled Tempo sync.
 import { getUser, allowedEmail, allowedDomains } from './auth.js';
-import { findAccountIdByEmail } from './jira.js';
+import { findAccountIdByEmail, loadRetired } from './jira.js';
 import { progressFor } from './progression.js';
 import * as Elo from './elo.js';
 import * as Disputes from './disputes.js';
@@ -328,6 +328,7 @@ const DEVELOPER_ADMIN = new Set(['/api/admin/overview', '/api/admin/reads', '/ap
 async function route(request, env, url, user) {
   const { pathname } = url;
   const method = request.method;
+  await loadRetired(env);
   // A tile someone can't open: its own requests are refused too, not just the tile hidden.
   // Tiles with their own checks inside (PSC, contracts, WIP and so on) aren't listed here.
   for (const [tile, prefixes] of Object.entries(TILE_APIS)) {
@@ -1718,6 +1719,20 @@ async function route(request, env, url, user) {
     const body = method === 'POST' ? await request.json().catch(() => ({})) : {};
 
     if (method === 'GET' && pathname === '/api/admin/overview') return json(await adminOverview(env));
+    if (pathname === '/api/admin/retired' && method === 'GET') return json(await (await import('./retired.js')).list(env));
+    if (pathname === '/api/admin/retired' && method === 'POST') {
+      const R = await import('./retired.js');
+      const keys = String(body.keys || body.key || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
+      if (!keys.length) return json({ error: 'Give a project key.' }, 400);
+      if (keys.length > 50) return json({ error: 'At most 50 at a time.' }, 400);
+      const done = [];
+      for (const k of keys) {
+        const r = body.action === 'remove' ? await R.remove(env, k) : await R.add(env, { key: k, by: user.employee?.name || user.email });
+        done.push(r.key);
+        await Audit.record(env, user, { area: 'Admin', action: body.action === 'remove' ? 'Brought a project back into the hub' : 'Left a project out of the hub', subjectType: 'project', subjectId: r.key, label: r.key }).catch(() => {});
+      }
+      return json({ done, ...(await R.list(env)) });
+    }
     if (pathname === '/api/admin/archive' && method === 'GET') return json(await (await import('./archive-lists.js')).status(env));
     if (pathname === '/api/admin/archive/find' && method === 'POST') {
       const r = await (await import('./archive-lists.js')).findItems(env);

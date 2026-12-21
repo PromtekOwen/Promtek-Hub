@@ -1936,3 +1936,12 @@ Notes:
 - The live Quote List, PSC & Snag List and Service items are told apart from the archive items by their summaries, so the hub never mistakes an archive item for the live list, and never pulls finished items back out of an archive item. A finished item that's reopened goes back under the live list.
 - If a run stops part way, Admin shows where and why, and an alert is sent. Archive items may still be out of the archive: fix the problem and run it again.
 - A new customer's archive items are found by clicking **Find the archive items** again while they're out of the archive.
+
+## Part 39: Projects left out of the hub
+
+Projects deleted or archived in Jira, and any others an admin chooses (templates, customers that have gone), are left out of every tile, list and search. The hub's copies of their Jira items are cleared out: customers, PSCs, quotes, customer lists, contracts, capacity and open WIP orders. Things people made in the hub (hub quotes, forms, feedback, time logs) and finished WIP orders are kept, so past figures don't change.
+
+1. Run `schema-121.sql` in the D1 console. It adds BATA, FUCHS, GICL, LAXEY, PALACE, RFL, RS, SW, STONE, SBP, TSWAN, TF, UCS, UKST, SAST, HTM and JR.
+2. Deploy. They drop out of searches and project lists within five minutes, and their copies are cleared on the next customers read (every 30 minutes).
+
+From then on, each customers read checks any project that has left Jira's live customer projects, or that the hub still holds items for, and adds it if Jira says it's deleted or archived. The list is in **Admin → Projects left out of the hub**. Keys can be added there, and **Bring back** takes one off the list; its items are read again from Jira over the next runs.
