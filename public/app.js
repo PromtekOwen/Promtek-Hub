@@ -11506,6 +11506,7 @@ function archiveHtml(a) {
     <div class="jq-bar">
       <button class="btn secondary" data-arch="find"${going ? ' disabled' : ''}>Find the archive items</button>
       <button class="btn" data-arch="run"${going || !total ? ' disabled' : ''}>Run the archive now</button>
+      ${going ? '<button class="btn secondary" data-arch="step">Carry on now</button><button class="btn secondary" data-arch="stop">Stop it</button>' : ''}
       <button class="btn secondary small" data-arch="refresh">Refresh</button>
     </div>
     ${runBox}`);
@@ -11515,11 +11516,14 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   e.preventDefault();
   const what = b.dataset.arch;
+  if (what === 'stop' && !confirm('Stop the archive where it is? Any archive items it has taken out stay out of the archive until it\'s run again.')) return;
   if (what === 'run' && !confirm('Take every archive item out of the archive, move everything finished under them, and archive them again? It carries on by itself over the next few minutes.')) return;
   b.disabled = true;
   try {
     if (what === 'find') { const r = await api('/api/admin/archive/find', { method: 'POST', body: '{}' }); toast(`${r.found} archive item${r.found === 1 ? '' : 's'} found in Jira`); }
     if (what === 'run') { await api('/api/admin/archive/run', { method: 'POST', body: '{}' }); toast('Started'); }
+    if (what === 'step') { const r = await api('/api/admin/archive/step', { method: 'POST', body: '{}' }); toast(r.stepped?.error ? 'Jira refused part of it: see below' : 'Done as much as one go allows'); }
+    if (what === 'stop') { await api('/api/admin/archive/stop', { method: 'POST', body: '{}' }); toast('Stopped'); }
     archiveData = await api('/api/admin/archive').catch((err) => ({ error: err.message }));
     const cur = document.querySelector('.card.arch:not(.retired)');
     if (cur) { const open = cur.open; cur.outerHTML = archiveHtml(archiveData); const now = document.querySelector('.card.arch:not(.retired)'); if (now) now.open = open || what !== 'refresh'; }

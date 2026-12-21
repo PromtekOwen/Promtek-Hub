@@ -211,6 +211,7 @@ export async function step(env, { calls = STEP_CALLS } = {}) {
     run = await start(env, { by: 'Promtek Hub (the 1st of the month)', auto: true });
   }
   if (!run || ['done', 'failed'].includes(run.stage)) return { idle: true };
+  await setState(env, 'archive_step_at', String(Date.now()));
   const b = budget(env, calls);
   try {
     if (run.stage === 'unarchive') { await unarchive(env, b, run); await saveRun(env, run); }
@@ -219,7 +220,8 @@ export async function step(env, { calls = STEP_CALLS } = {}) {
     if (run.stage === 'move') { await moveAll(env, b, run); await saveRun(env, run); }
     if (run.stage === 'archive') { await archiveAll(env, b, run); await saveRun(env, run); }
   } catch (err) {
-    if (err instanceof OutOfCalls) { await saveRun(env, run); return { partial: true, stage: run.stage, calls: b.used }; }
+    // Only out of calls for this go: Jira took everything asked of it.
+    if (err instanceof OutOfCalls) { run.lastError = null; run.tries = 0; await saveRun(env, run); return { partial: true, stage: run.stage, calls: b.used }; }
     run.tries = (run.tries || 0) + 1;
     run.lastError = String(err.message).slice(0, 400);
     if (run.tries >= 5) {
@@ -230,6 +232,7 @@ export async function step(env, { calls = STEP_CALLS } = {}) {
     await saveRun(env, run);
     return { error: run.lastError, stage: run.stage };
   }
+  if (run.lastError) { run.lastError = null; run.tries = 0; await saveRun(env, run); }
   if (run.stage === 'done' && (run.failed || run.errors.length)) {
     await raiseAlert(env, { kind: 'archive', dedupe: `archive:${run.id}`, subject: 'The monthly archive in Jira finished with problems',
       body: `${run.moved} moved under their archive items, ${run.failed} couldn't be moved.\n${run.errors.join('\n')}\n\nSee Admin for the details.` }).catch(() => {});
@@ -239,6 +242,17 @@ export async function step(env, { calls = STEP_CALLS } = {}) {
 
 const STAGES = { unarchive: 'taking the archive items out of the archive', find: 'finding the archive items', gather: 'finding what\'s finished',
   move: 'moving finished items under their archive items', archive: 'putting the archive items back in the archive', done: 'done', failed: 'stopped' };
+
+// Stops a run where it is (an admin's button): it can be started again from the beginning.
+export async function stop(env, { by }) {
+  const run = await readRun(env);
+  if (!run || ['done', 'failed'].includes(run.stage)) throw refuse('No archive is being done.');
+  run.lastError = `Stopped by ${by} while ${STAGES[run.stage] || run.stage}`;
+  run.stage = 'failed';
+  run.finishedAt = new Date().toISOString();
+  await saveRun(env, run);
+  return run;
+}
 
 // ---------- for Admin ----------
 

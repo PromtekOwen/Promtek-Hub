@@ -1083,7 +1083,18 @@ export async function runScheduled(rawEnv) {
   };
 
   let pointer = Number(await getState(env, 'slot_pointer')) || 0;
-  for (let tries = 0; tries < SLOTS.length; tries++) {
+  // A monthly archive under way goes ahead of the others every couple of minutes, so it doesn't wait its turn.
+  let archived = false;
+  try {
+    const run = JSON.parse((await getState(env, 'archive_run')) || 'null');
+    if (run && !['done', 'failed'].includes(run.stage) && Date.now() - Number((await getState(env, 'archive_step_at')) || 0) > 2 * 60_000) {
+      current = SLOT_NAMES.archive;
+      await jobs.archive();
+      current = 'Scheduler';
+      archived = true;
+    }
+  } catch { /* the rotation as usual */ }
+  for (let tries = 0; !archived && tries < SLOTS.length; tries++) {
     const slot = SLOTS[pointer % SLOTS.length];
     pointer = (pointer + 1) % SLOTS.length;
     current = SLOT_NAMES[slot] || slot;

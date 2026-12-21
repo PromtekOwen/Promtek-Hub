@@ -1741,6 +1741,17 @@ async function route(request, env, url, user) {
       return json({ done, ...(await R.list(env)) });
     }
     if (pathname === '/api/admin/archive' && method === 'GET') return json(await (await import('./archive-lists.js')).status(env));
+    if (pathname === '/api/admin/archive/step' && method === 'POST') {
+      const A = await import('./archive-lists.js');
+      const r = await A.step(env);
+      return json({ ...(await A.status(env)), stepped: r });
+    }
+    if (pathname === '/api/admin/archive/stop' && method === 'POST') {
+      const A = await import('./archive-lists.js');
+      const run = await A.stop(env, { by: user.employee?.name || user.email });
+      await Audit.record(env, user, { area: 'Admin', action: 'Stopped the monthly archive', subjectType: 'archive', subjectId: run.id, label: run.month }).catch(() => {});
+      return json(await A.status(env));
+    }
     if (pathname === '/api/admin/archive/find' && method === 'POST') {
       const r = await (await import('./archive-lists.js')).findItems(env);
       await Audit.record(env, user, { area: 'Admin', action: 'Found the archive items in Jira', subjectType: 'archive', subjectId: 'find', label: `${r.found} found` }).catch(() => {});
