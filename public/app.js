@@ -5176,6 +5176,10 @@ function custPortalHtml(d) {
 // documents and the files attached in Jira. A Jira file is given a kind; kinds For the customer show on the portal.
 function jobFileKindSelect(f, kinds, attr) {
   const groups = [...new Set(kinds.map((t) => t.group))];
+  const hint = !f.kind && f.suggest ? `<button class="linklike pdoc-suggest" data-pdoc-suggest="${esc(f.kind || '')}" data-kind="${esc(f.suggest.kind)}" title="${esc(`${f.suggest.n} of ${f.suggest.of} files on ${f.suggest.on} were given this`)}">Likely ${esc(f.suggest.name)}: use it</button>` : '';
+  return `${jobFileKindSelectOnly(f, kinds, attr, groups)}${hint}`;
+}
+function jobFileKindSelectOnly(f, kinds, attr, groups) {
   return `<select ${attr}="${esc(f.id)}" aria-label="Kind of document for ${esc(f.name)}"><option value="">Not set: not shown</option>
     ${groups.map((g) => `<optgroup label="${esc(g)}">${kinds.filter((t) => t.group === g).map((t) => `<option value="${esc(t.id)}"${f.kind === t.id ? ' selected' : ''}>${esc(t.name)}${/^other-/.test(t.id) ? (t.audience === 'customer' ? ' (for the customer)' : '') : t.audience === 'customer' ? ' (for the customer)' : ' (internal)'}</option>`).join('')}</optgroup>`).join('')}</select>`;
 }
@@ -5212,6 +5216,16 @@ function pdocPreview(api, id, name, mime) {
   dlg.showModal();
 }
 document.addEventListener('click', async (e) => {
+  const sg = e.target.closest('[data-pdoc-suggest]');
+  if (sg) {
+    e.preventDefault();
+    const sel = sg.closest('.pdoc-kind')?.querySelector('select');
+    if (!sel) return;
+    sel.value = sg.dataset.kind;
+    sg.remove();
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
   const pv = e.target.closest('[data-pdoc-preview]');
   if (pv) { e.preventDefault(); pdocPreview(pv.dataset.api, pv.dataset.pdocPreview, pv.dataset.name, pv.dataset.mime); return; }
   const rn = e.target.closest('[data-pdoc-rename]');
@@ -5234,13 +5248,49 @@ async function pdocSaveName(btn) {
   try {
     const r = await api(PDOC_API[btn.dataset.api].name, { method: 'POST', body: JSON.stringify({ source, id, name }) });
     // Put right in what's held, so the list doesn't need reading again.
-    for (const j of custPortalDocs?.jobs || []) for (const x of [...j.docs, ...j.files]) if (x.source === source && String(x.id) === id) x.displayName = r.displayName;
+    pdocUpdate(custPortalDocs, source, id, { displayName: r.displayName });
     for (const f of docsCat?.files?.files || []) if (source === 'jira' && String(f.id) === id) f.displayName = r.displayName;
     for (const x of docsCat?.docs || []) if (source === 'hub' && x.item && String(x.item.id) === id) x.item.portalName = r.displayName;
     pdocRenaming = null;
     toast(r.displayName ? 'Renamed for the portal' : 'Back to its own name');
     render();
   } catch (err) { toast(err.message); btn.disabled = false; }
+}
+// Every copy of a document or file in what's held (each job's lists and its groups) is put right together.
+function pdocUpdate(data, source, id, changes) {
+  for (const j of data?.jobs || []) {
+    for (const x of [...j.docs, ...j.files, ...(j.groups || []).flatMap((g) => g.items)]) {
+      if (x.source === source && String(x.id) === String(id)) Object.assign(x, changes);
+    }
+  }
+}
+const pdocKindOf = (data, id) => (data?.jobs || []).flatMap((j) => j.files).find((f) => String(f.id) === String(id))?.kind || null;
+// A row changed where it is, so a list someone is about to open isn't drawn again under them.
+function pdocPatchRow(sel, kind, onPortal) {
+  sel.value = kind || '';
+  sel.disabled = false;
+  const row = sel.closest('.pdoc-row');
+  if (row) {
+    row.classList.toggle('on', Boolean(onPortal));
+    if (kind) row.querySelector('[data-pdoc-suggest]')?.remove();
+    const chip = row.querySelector(':scope > .psc-chip');
+    if (chip) chip.outerHTML = portalChip(onPortal);
+  }
+  const job = sel.closest('[data-pdoc-job]');
+  const d = custPortalDocs?.jobs?.find((j) => j.key === job?.dataset.pdocJob);
+  const count = job?.querySelector('[data-pdoc-count]');
+  if (d && count) {
+    const items = d.docs.length + d.files.length;
+    const on = d.docs.filter((x) => x.onPortal).length + d.files.filter((x) => x.onPortal).length;
+    count.innerHTML = `${n(items)} item${items === 1 ? '' : 's'}${items ? ` · <strong class="${on ? 'pdoc-on' : ''}">${n(on)} on the portal</strong>` : ''}`;
+  }
+  if (custPortalDocs && view.querySelector('[data-cust-sec="portaldocs"]')) {
+    const shown = n(custPortalDocs.jobs.reduce((a, j) => a + j.docs.filter((x) => x.onPortal).length + j.files.filter((x) => x.onPortal).length, 0));
+    const total = view.querySelector('[data-cust-sec="portaldocs"] > summary .cust-sec-count');
+    if (total) total.textContent = shown;
+    const bar = view.querySelector('[data-pdoc-shown]');
+    if (bar) bar.textContent = shown;
+  }
 }
 const portalChip = (on) => (on ? '<span class="psc-chip ok">On the portal</span>' : '<span class="psc-chip muted-chip">Not shown</span>');
 function custPortalDocsHtml(d) {
@@ -5268,14 +5318,15 @@ function custPortalDocsHtml(d) {
     const groups = (j.groups || []).map((g) => `<div class="pdoc-group ${g.type}">
         <div class="pdoc-group-head"><span class="pdoc-group-name">${esc(g.name)}</span> ${jira(g.key)}<span class="muted">${n(g.items.length)}</span></div>
         <ul class="pdoc-list">${g.items.map(row).join('')}</ul></div>`).join('');
-    return `<details class="pdoc-job${j.done ? ' done' : ''}"${j.done ? '' : ' open'}>
+    const head = '<div class="pdoc-row pdoc-head" aria-hidden="true"><span></span><span>Document</span><span>Documentation type</span><span>Portal</span></div>';
+    return `<details class="pdoc-job${j.done ? ' done' : ''}" data-pdoc-job="${esc(j.key)}"${j.done ? '' : ' open'}>
       <summary><span class="pdoc-job-title"><strong>${esc(j.title || j.key)}</strong> ${jira(j.key)}</span>
         <span class="psc-chip ${j.done ? 'ok' : 'info'}">${j.done ? `Finished ${esc(when(j.finished))}` : esc(j.status || 'In progress')}</span>
-        <span class="pdoc-job-count muted">${n(items)} item${items === 1 ? '' : 's'}${items ? ` · <strong class="${on ? 'pdoc-on' : ''}">${n(on)} on the portal</strong>` : ''}</span></summary>
-      ${groups || '<p class="muted pdoc-none">No documents or files on this job yet.</p>'}</details>`;
+        <span class="pdoc-job-count muted" data-pdoc-count>${n(items)} item${items === 1 ? '' : 's'}${items ? ` · <strong class="${on ? 'pdoc-on' : ''}">${n(on)} on the portal</strong>` : ''}</span></summary>
+      ${groups ? `${head}${groups}` : '<p class="muted pdoc-none">No documents or files on this job yet.</p>'}</details>`;
   };
   const body = `${p.readError ? `<p class="warn-text">Jira's files couldn't all be read just now (${esc(p.readError)}); showing those last read.</p>` : ''}
-    <div class="row pdoc-bar"><span class="muted">${n(shown)} on the portal${p.readAt ? ` · files read from Jira ${esc(agoText(new Date(p.readAt).toISOString()))}` : ''}</span>
+    <div class="row pdoc-bar"><span class="muted"><span data-pdoc-shown>${n(shown)}</span> on the portal${p.readAt ? ` · files read from Jira ${esc(agoText(new Date(p.readAt).toISOString()))}` : ''}</span>
       <button class="btn secondary small" data-pdoc-refresh="1">Read again from Jira</button></div>
     ${p.jobs.length ? p.jobs.map(job).join('') : '<p class="muted" style="margin:0">No jobs in progress or finished in the last 12 months.</p>'}`;
   return custSec('portaldocs', 'Portal documentation', body, { count: shown, sub });
@@ -5364,12 +5415,13 @@ view.addEventListener('change', async (event) => {
   const kindSel = event.target.closest?.('[data-pdoc-kind]');
   if (kindSel && currentRoute() === '#/customers') {
     kindSel.disabled = true;
+    const before = pdocKindOf(custPortalDocs, kindSel.dataset.pdocKind);
     try {
       const r = await api('/api/customers/portal/file-kind', { method: 'POST', body: JSON.stringify({ attachmentId: kindSel.dataset.pdocKind, kind: kindSel.value || null }) });
-      for (const j of custPortalDocs?.jobs || []) for (const f of j.files) if (f.id === kindSel.dataset.pdocKind) { f.kind = r.kind; f.onPortal = r.onPortal; }
+      pdocUpdate(custPortalDocs, 'jira', kindSel.dataset.pdocKind, { kind: r.kind, onPortal: r.onPortal });
+      pdocPatchRow(kindSel, r.kind, r.onPortal);
       toast(r.onPortal ? 'Shown on the portal' : 'Saved: not shown on the portal');
-      render();
-    } catch (err) { toast(err.message); kindSel.disabled = false; }
+    } catch (err) { toast(err.message); kindSel.value = before || ''; kindSel.disabled = false; }
     return;
   }
   const sec = event.target.closest?.('[data-cust-portal-sec]');
@@ -21592,12 +21644,13 @@ view.addEventListener('change', async (event) => {
   const sel = event.target.closest?.('[data-jfile-kind]');
   if (!sel || !docsCat?.files) return;
   sel.disabled = true;
+  const before = docsCat.files.files.find((f) => f.id === sel.dataset.jfileKind)?.kind;
   try {
     const r = await api('/api/jobs/file-kind', { method: 'POST', body: JSON.stringify({ attachmentId: sel.dataset.jfileKind, kind: sel.value || null }) });
     for (const f of docsCat.files.files) if (f.id === sel.dataset.jfileKind) { f.kind = r.kind; f.onPortal = r.onPortal; }
+    pdocPatchRow(sel, r.kind, r.onPortal);
     toast(r.onPortal ? 'Shown on the customer\'s portal' : 'Saved: not shown on the portal');
-    render();
-  } catch (err) { toast(err.message); sel.disabled = false; }
+  } catch (err) { toast(err.message); sel.value = before || ''; sel.disabled = false; }
 });
 
 async function docsCatClick(event) {
@@ -22105,7 +22158,9 @@ function settingsJobsHtml() {
   const disc = L.disciplines;
   const groups = [...new Set(L.types.map((t) => t.group))];
   const row = (t) => `<tr class="${t.active ? '' : 'off'}" data-js-row="${esc(t.id)}">
-      <td><strong>${esc(t.name)}</strong> ${t.custom ? '<span class="docs-aud">Made here</span>' : ''}${t.fileOnly ? '<span class="docs-aud">Attached files only</span>' : ''}<div class="muted docs-lib-secs">${esc(DOC_AUDIENCE[t.audience])}${t.fileOnly ? ' · given to files attached in Jira, not written in the hub' : ` · ${n(t.finished)} issued · ${docsAvg(t.avgSeconds)} on average`}</div></td>
+      <td><strong>${esc(t.name)}</strong> ${t.custom ? '<span class="docs-aud">Made here</span>' : ''}${t.fileOnly ? '<span class="docs-aud">Attached files only</span>' : ''}<div class="muted docs-lib-secs">${esc(DOC_AUDIENCE[t.audience])}${t.fileOnly ? ' · given to files attached in Jira, not written in the hub' : ` · ${n(t.finished)} issued · ${docsAvg(t.avgSeconds)} on average`}</div>
+        ${t.seen ? `<div class="muted docs-lib-seen">Found on: ${t.seen.places.map((p) => `${esc(p.label)} <span class="docs-lib-n">${n(p.n)}</span>`).join(', ')}
+          ${!t.fileOnly && t.seen.usualOn.length && t.seen.usualOn.some((d) => !t.disciplines.includes(d)) ? ` <button class="linklike" data-js-learnt="${esc(t.seen.usualOn.join(','))}">Tick where it's usually found</button>` : ''}</div>` : ''}</td>
       <td class="js-c"><input type="checkbox" data-js-active${t.active ? ' checked' : ''} aria-label="${esc(t.name)} in use"></td>
       ${Object.keys(disc).map((d) => `<td class="js-c"><input type="checkbox" data-js-disc="${d}"${t.disciplines.includes(d) ? ' checked' : ''}${t.active && !t.fileOnly ? '' : ' disabled'} aria-label="${esc(t.name)} usual on ${esc(disc[d])}"></td>`).join('')}
       <td class="js-c"><input type="number" min="1" max="3" step="0.05" value="${esc(String(t.multiplier))}" data-js-mult aria-label="${esc(t.name)} XP rate"></td>
@@ -22336,6 +22391,13 @@ async function jobsSettingsClick(event) {
       multiplier: Number(r.querySelector('[data-js-mult]').value), disciplines: [...r.querySelectorAll('[data-js-disc]:checked')].map((x) => x.dataset.jsDisc) }));
     try { const r = await api('/api/docs/usual', { method: 'POST', body: JSON.stringify({ types }) }); toast(r.changed ? 'Saved' : 'Nothing had changed'); await jobsSettingsLoad(); render(); }
     catch (err) { toast(err.message); }
+    return true;
+  }
+  if ((b = t('[data-js-learnt]'))) {
+    const row = t('[data-js-row]');
+    for (const d of b.dataset.jsLearnt.split(',')) { const box = row.querySelector(`[data-js-disc="${CSS.escape(d)}"]`); if (box && !box.disabled) box.checked = true; }
+    b.remove();
+    toast('Ticked: save to keep it');
     return true;
   }
   if (t('[data-js-active]')) { const row = t('[data-js-row]'); row.querySelectorAll('[data-js-disc]').forEach((x) => { x.disabled = !t('[data-js-active]').checked; }); row.classList.toggle('off', !t('[data-js-active]').checked); return false; }

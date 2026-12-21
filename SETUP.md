@@ -1977,3 +1977,12 @@ In the Jobs settings cog, **Make a new document** now asks **How it's made**:
 - **Attached files only**: a kind given to files attached in Jira, like Invoice and Order Acknowledgement. It has no template, isn't ticked as needed on categories, and can't be started in the hub.
 
 **Group** is a drop-down of the groups there are already, with **A new group…** to type one.
+
+## Part 43: Learning where documents go
+
+Run `schema-125.sql` in the D1 console. Files already read keep working; the kind of item each is on fills in the next time the customer's files are read (within ten minutes of the list being looked at).
+
+Every file given a kind, and every document finished in the hub, tells the hub where that kind of document turns up: on which kind of item (an Invoice, a Purchase Order, the order itself) and under which kind of category.
+
+- **Jobs settings cog**: each kind of document shows **Found on**, with how many of each. Where three or more turn up under one kind of category (and that's at least a quarter of them), **Tick where it's usually found** ticks those categories' Usual on boxes; Save to keep it.
+- **Suggestions**: a file with no kind shows **Likely …: use it** under its drop-down when at least three files on the same kind of item (or under the same kind of category) were given a kind, and most were given the same one. Hover it to see how many.

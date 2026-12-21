@@ -364,4 +364,5 @@ export const FEATURES = [
   f('customers', 'docpreview', 'Job documents and files can be previewed in the hub, and renamed for the customer portal', '2026-11-28'),
   f('jobs', 'filekinds2', 'Order Acknowledgement and Invoice are kinds of document for files attached in Jira', '2026-11-28'),
   f('jobs', 'fileonlytypes', 'New kinds of job document can be attached-files-only, and a document\'s group is picked from those there are or typed new', '2026-11-28'),
+  f('jobs', 'doclearn', 'The kinds given to job files teach the hub where each kind of document is found: shown in the Jobs settings, and suggested for files with none', '2026-11-28'),
 ];

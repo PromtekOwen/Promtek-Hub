@@ -19,6 +19,8 @@ const nameOf = (viewer) => viewer?.employee?.name || viewer?.name || viewer?.ema
 const READ_EVERY_MS = 10 * 60_000;
 const YEAR_MS = 365 * 86_400_000;
 const FIELDS = ['attachment', 'parent', 'issuetype', 'summary'];
+// The kind of item a file is on: Jira's answer, or the hub's copy.
+const issue_type_of = (issue, p) => issue?.fields?.issuetype?.name || p.type || null;
 
 // Kinds for files that aren't one of the hub's documents.
 export const OTHER_KINDS = [
@@ -67,11 +69,11 @@ export async function refresh(env, k, { force = false, maxCalls = 8 } = {}) {
   const orderById = new Map(orders.map((o) => [String(o.issue_id), o]));
   // Each item's order and category (the level-1 item it sits under).
   const place = new Map();
-  for (const o of orders) place.set(o.issue_key, { epic: o.issue_key, category: null });
+  for (const o of orders) place.set(o.issue_key, { epic: o.issue_key, category: null, type: 'Epic', categoryType: null });
   for (const i of items) {
     const o = orderById.get(String(i.order_id));
     const cat = i.level === 1 ? i : byId.get(String(i.parent_id));
-    if (o && i.issue_key) place.set(i.issue_key, { epic: o.issue_key, category: cat?.issue_key || null });
+    if (o && i.issue_key) place.set(i.issue_key, { epic: o.issue_key, category: cat?.issue_key || null, type: i.issuetype || null, categoryType: cat?.issuetype || null });
   }
   let calls = 0;
   const call = (path, init) => { if (++calls > maxCalls) throw refuse('Too many calls', 503); return jira(env, path, init); };
@@ -94,11 +96,13 @@ export async function refresh(env, k, { force = false, maxCalls = 8 } = {}) {
     const p = place.get(key);
     for (const a of issue.fields?.attachment || []) {
       if (ours.has(String(a.id))) continue;
-      stmts.push(env.DB.prepare(`INSERT INTO job_files (attachment_id, issue_key, category_key, epic_key, project_key, file_name, mime, size, created_at, author, seen_at, gone)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+      stmts.push(env.DB.prepare(`INSERT INTO job_files (attachment_id, issue_key, category_key, epic_key, project_key, file_name, mime, size, created_at, author, seen_at, gone, issue_type, category_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         ON CONFLICT(attachment_id) DO UPDATE SET issue_key = excluded.issue_key, category_key = excluded.category_key, epic_key = excluded.epic_key, project_key = excluded.project_key,
-          file_name = excluded.file_name, mime = excluded.mime, size = excluded.size, created_at = excluded.created_at, author = excluded.author, seen_at = excluded.seen_at, gone = 0`)
-        .bind(String(a.id), key, p.category, p.epic, k, String(a.filename || 'file').slice(0, 250), a.mimeType || null, Number(a.size) || null, a.created || null, a.author?.displayName || null, now));
+          file_name = excluded.file_name, mime = excluded.mime, size = excluded.size, created_at = excluded.created_at, author = excluded.author, seen_at = excluded.seen_at, gone = 0,
+          issue_type = excluded.issue_type, category_type = excluded.category_type`)
+        .bind(String(a.id), key, p.category, p.epic, k, String(a.filename || 'file').slice(0, 250), a.mimeType || null, Number(a.size) || null, a.created || null, a.author?.displayName || null, now,
+          issue_type_of(issue, p), p.categoryType));
     }
   }
   for (const part of chunk(stmts, 50)) await env.DB.batch(part);
@@ -129,6 +133,7 @@ export async function documentation(env, k, { forPortal = false } = {}) {
     const i = info.get(key);
     return { key, name: i ? `${partName(i.issuetype)}${i.summary ? `: ${i.summary}` : ''}` : key, type: /^category/i.test(i?.issuetype || '') ? 'category' : 'item', order: 1 };
   };
+  const learnt = forPortal ? null : await learned(env, { kinds: all });
   const jobs = orders.map((o) => {
     const hub = docs.filter((d) => d.epic_key === o.issue_key && d.category_key.startsWith(`${k}-`))
       .filter((d) => !forPortal || (d.version > 0 && json(d.attachments, []).length && shown(d.doc_type)))
@@ -146,7 +151,7 @@ export async function documentation(env, k, { forPortal = false } = {}) {
         const t = kindBy.get(f.doc_type);
         return { source: 'jira', id: f.attachment_id, kind: f.doc_type || null, kindName: t?.name || null, displayName: f.display_name || null, audience: t?.audience || null, onPortal: shown(f.doc_type), mime: f.mime || null,
           name: f.file_name, date: String(f.created_at || '').slice(0, 10) || null, where: f.issue_key, size: f.size, author: forPortal ? null : f.author,
-          setBy: forPortal ? null : f.set_by, files: [{ path: `file/${f.attachment_id}`, kind: (String(f.file_name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'File').toUpperCase() }] };
+          setBy: forPortal ? null : f.set_by, suggest: !forPortal && !f.doc_type ? suggestFor(learnt, f) : null, files: [{ path: `file/${f.attachment_id}`, kind: (String(f.file_name).match(/\.([a-z0-9]{2,5})$/i)?.[1] || 'File').toUpperCase() }] };
       });
     let groups;
     if (!forPortal) {
@@ -182,9 +187,10 @@ export async function forCategory(env, categoryKey) {
   const all = await kinds(env);
   const kindBy = new Map(all.map((t) => [t.id, t]));
   const { results } = await env.DB.prepare('SELECT * FROM job_files WHERE category_key = ? AND gone = 0 ORDER BY created_at DESC').bind(categoryKey).all().catch(() => ({ results: [] }));
+  const learnt = results.some((f) => !f.doc_type) ? await learned(env, { kinds: all }) : null;
   return {
     files: results.map((f) => ({ id: f.attachment_id, name: f.file_name, displayName: f.display_name || null, mime: f.mime || null, where: f.issue_key, date: String(f.created_at || '').slice(0, 10) || null, author: f.author,
-      kind: f.doc_type || null, onPortal: kindBy.get(f.doc_type)?.audience === 'customer' })),
+      kind: f.doc_type || null, onPortal: kindBy.get(f.doc_type)?.audience === 'customer', suggest: f.doc_type ? null : suggestFor(learnt, f) })),
     kinds: all.filter((t) => t.active),
   };
 }
@@ -267,4 +273,77 @@ export async function setName(env, viewer, { source, id, name }) {
   const { record } = await import('./audit.js');
   await record(env, viewer, { area: 'Jobs', action: 'Renamed a document for the customer portal', subjectType: 'jira', subjectId: String(id), label, changes: [{ label: 'Name on the portal', before: '', after: clean || 'its own name' }] }).catch(() => {});
   return { ok: true, displayName: clean };
+}
+
+// ---------- what's learnt from the kinds given ----------
+//
+// Each file given a kind says where that kind of document turns up: on which kind of item (an Invoice, a
+// Purchase Order, the order itself) and under which kind of category (Hardware, Software...). The hub's own
+// finished documents count too, by their category. From that: where each kind is usually found (shown in the
+// Jobs settings, to choose where each is usual), and a likely kind for files not given one yet.
+
+const CATEGORY_DISCIPLINE = { 'category - hardware': 'hardware', 'category - software': 'software', 'category - condor': 'condor', 'category - site visit': 'engineering' };
+export const disciplineOf = (categoryType) => CATEGORY_DISCIPLINE[String(categoryType || '').trim().toLowerCase()] || null;
+const placeName = (issueType, categoryType) => {
+  const it = String(issueType || '').trim();
+  if (!it || /^epic$/i.test(it)) return 'The order itself';
+  if (/^category\s*-/i.test(it)) return `${it.replace(/^category\s*-\s*/i, '')} category`;
+  const cat = String(categoryType || '').replace(/^category\s*-\s*/i, '').trim();
+  return cat && !/^category/i.test(it) && categoryType !== issueType ? `${it} (in ${cat})` : it;
+};
+const MIN_EXAMPLES = 3;
+const MIN_SHARE = 0.6;
+
+export async function learned(env, { kinds: given } = {}) {
+  const all = given || await kinds(env);
+  const name = new Map(all.map((t) => [t.id, t.name]));
+  const { results: files } = await env.DB.prepare(`SELECT doc_type, issue_type, category_type, COUNT(*) AS n FROM job_files
+    WHERE doc_type IS NOT NULL AND gone = 0 GROUP BY doc_type, issue_type, category_type`).all().catch(() => ({ results: [] }));
+  const { results: hub } = await env.DB.prepare(`SELECT i.doc_type, c.discipline, COUNT(*) AS n FROM doc_items i JOIN doc_categories c ON c.category_id = i.category_id
+    WHERE i.version > 0 GROUP BY i.doc_type, c.discipline`).all().catch(() => ({ results: [] }));
+  const NAMES = { hardware: 'Category - Hardware', software: 'Category - Software', condor: 'Category - Condor', engineering: 'Category - Site Visit' };
+  const rows = [...files.map((r) => ({ kind: r.doc_type, issueType: r.issue_type, categoryType: r.category_type, n: r.n })),
+    ...hub.map((r) => ({ kind: r.doc_type, issueType: NAMES[r.discipline] || null, categoryType: NAMES[r.discipline] || null, n: r.n }))];
+  // Where each kind turns up.
+  const byKind = {};
+  for (const r of rows) {
+    const k = (byKind[r.kind] ||= { total: 0, places: {}, disciplines: {} });
+    k.total += r.n;
+    const place = placeName(r.issueType, r.categoryType);
+    k.places[place] = (k.places[place] || 0) + r.n;
+    const d = disciplineOf(r.categoryType) || disciplineOf(r.issueType);
+    if (d) k.disciplines[d] = (k.disciplines[d] || 0) + r.n;
+  }
+  // What's given to the files on each kind of item (and under each kind of category), for suggestions.
+  const byIssue = {};
+  const byCategory = {};
+  for (const r of rows) {
+    if (r.issueType) { const m = (byIssue[r.issueType.toLowerCase()] ||= {}); m[r.kind] = (m[r.kind] || 0) + r.n; }
+    if (r.categoryType) { const m = (byCategory[r.categoryType.toLowerCase()] ||= {}); m[r.kind] = (m[r.kind] || 0) + r.n; }
+  }
+  return {
+    kinds: Object.fromEntries(Object.entries(byKind).map(([k, v]) => [k, {
+      total: v.total, name: name.get(k) || k,
+      places: Object.entries(v.places).sort((a, b) => b[1] - a[1]).map(([label, n]) => ({ label, n })),
+      // Usual on a kind of category: at least three seen there, and a fair share of where it's found.
+      usualOn: Object.entries(v.disciplines).filter(([, n]) => n >= MIN_EXAMPLES && n / v.total >= 0.25).map(([d]) => d),
+      disciplines: v.disciplines,
+    }])),
+    byIssue, byCategory, names: Object.fromEntries(name),
+  };
+}
+
+// The likely kind for a file with none: what most files on that kind of item were given (or, failing
+// that, under that kind of category), when there are enough of them and most agree.
+export function suggestFor(learnt, f) {
+  if (!learnt) return null;
+  const pick = (m) => {
+    if (!m) return null;
+    const total = Object.values(m).reduce((a, b) => a + b, 0);
+    const [kind, n] = Object.entries(m).sort((a, b) => b[1] - a[1])[0] || [];
+    return kind && n >= MIN_EXAMPLES && n / total >= MIN_SHARE ? { kind, name: learnt.names[kind] || kind, n, of: total } : null;
+  };
+  const onItem = f.issue_type && !/^category\s*-/i.test(f.issue_type) ? pick(learnt.byIssue[String(f.issue_type).toLowerCase()]) : null;
+  const s = onItem || pick(learnt.byIssue[String(f.issue_type || '').toLowerCase()]) || pick(learnt.byCategory[String(f.category_type || '').toLowerCase()]);
+  return s ? { ...s, on: placeName(f.issue_type, f.category_type) } : null;
 }

@@ -75,11 +75,14 @@ export async function libraryView(env, viewer) {
   const jobs = new Map(onJobs.map((r) => [r.doc_type, r.n]));
   const t = new Map(time.map((r) => [r.doc_type, r]));
   const d = new Map(done.map((r) => [r.doc_type, r.n]));
+  // Where each kind of document turns up on jobs, from the files given kinds and the hub's own.
+  const learnt = await (await import('./job-files.js')).learned(env).catch(() => null);
   return {
     deleted: types.filter((x) => x.deleted).map((x) => ({ id: x.id, name: x.name, custom: x.custom })),
     types: types.filter((x) => !x.deleted).map((x) => ({ id: x.id, name: x.name, group: x.group, audience: x.audience, disciplines: x.disciplines, multiplier: x.multiplier, active: x.active, custom: x.custom, fileOnly: x.fileOnly,
       sections: x.custom ? x.sectionNames : x.template.sections.map((s) => s.title), finished: d.get(x.id) || 0, onJobs: jobs.get(x.id) || 0,
-      avgSeconds: t.get(x.id)?.docs ? Math.round(t.get(x.id).seconds / t.get(x.id).docs) : null })),
+      avgSeconds: t.get(x.id)?.docs ? Math.round(t.get(x.id).seconds / t.get(x.id).docs) : null,
+      seen: learnt?.kinds?.[x.id] ? { total: learnt.kinds[x.id].total, places: learnt.kinds[x.id].places.slice(0, 5), usualOn: learnt.kinds[x.id].usualOn } : null })),
     disciplines: DISCIPLINE_NAMES, canEdit: canLibrary(viewer), builder: BUILDER, from: await getState(env, 'docs_from'),
   };
 }
