@@ -38,10 +38,12 @@ function budget(env, max) {
   return { env, async call(path, init) { if (used >= max) throw new OutOfCalls('Call budget used'); used++; return jira(env, path, init); }, get used() { return used; }, left: () => max - used };
 }
 const jqlDay = (iso) => new Date(iso).toISOString().slice(0, 10).replace(/-/g, '/');
+// An archive item: its issue type, and a summary that says it's for finished items (Legacy Reference
+// Tasks needs no particular summary).
 const kindOf = (issue) => {
   const type = String(issue.fields?.issuetype?.name || '').toLowerCase();
   const summary = String(issue.fields?.summary || '').toLowerCase();
-  return ORDER.find((k) => ARCHIVES[k].type.toLowerCase() === type && (!ARCHIVES[k].summary || summary.includes(ARCHIVES[k].summary.toLowerCase()))) || null;
+  return ORDER.find((k) => ARCHIVES[k].type.toLowerCase() === type && (!ARCHIVES[k].summary || isArchiveSummary(summary))) || null;
 };
 
 async function readRun(env) { try { return JSON.parse((await getState(env, STATE)) || 'null'); } catch { return null; } }

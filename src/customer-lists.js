@@ -21,7 +21,9 @@ export const LISTS = {
 };
 // Which list each kind of service item belongs under. Snags and Sub-Snags stay with their orders.
 // The monthly archive items share these issue types; their summaries tell them apart (see archive-lists.js).
-export const isArchiveSummary = (s) => /closed quotes|resolved psc|complete service contract jobs/i.test(String(s || ''));
+// Named in several ways ("Closed Quotes", "Closed Quote List", "Complete Service Contract Tasks",
+// "Resolved PSC & Snags"...), so any of these words marks one.
+export const isArchiveSummary = (s) => /\b(closed|complete[ds]?|completed|resolved|archived?|finished)\b/i.test(String(s || ''));
 export const PSC_HOME = { Incident: 'pscs', 'Further Investigation': 'pscs', PSC: 'pscs', Problem: 'pscs', Change: 'pscs', 'Service Request': 'service' };
 
 const RUN_EVERY_MS = 10 * 60 * 1000;

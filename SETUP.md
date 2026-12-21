@@ -1924,6 +1924,8 @@ Each customer project has four archive items, kept in Jira's archive:
 | PSC & Snag List | KEY - Resolved PSC & Snags | Finished Incidents, Further Investigations, PSCs, Problems and Changes |
 | Legacy Reference Tasks | (any; the only one in the project) | Finished orders (Epics) |
 
+The names can vary: any Quote List, Service or PSC & Snag List whose summary says closed, complete, completed, resolved, finished or archived counts as an archive item ("Closed Quote List", "Complete Service Contract Tasks" and so on). The live lists must not use those words.
+
 On the 1st of each month the hub takes them all out of the archive, moves every finished item under its archive item, and archives them again in the order Quotes, Service, PSC, Epics. It works a part at a time over a few minutes, so no run makes too many calls to Jira.
 
 1. Run `schema-120.sql` in the D1 console.
