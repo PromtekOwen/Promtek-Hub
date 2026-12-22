@@ -48,6 +48,27 @@ async function hmac(env, text) {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const authorTag = (env, id, who) => hmac(env, `author|${id}|${who}`);
+// Who replied, in place of an admin's name: a code for them on this post alone, so the same person reads the
+// same in one conversation and can't be matched across posts.
+const replierTag = async (env, id, who) => `tag:${(await hmac(env, `replier|${id}|${who}`)).slice(0, 16)}`;
+// The made-up names shown in a conversation: each person in it has one of their own, picked from the post and
+// who they are, the same every time.
+const NAME_A = ['Amber', 'Azure', 'Brisk', 'Calm', 'Clever', 'Copper', 'Crimson', 'Daring', 'Dusky', 'Eager', 'Emerald', 'Gentle', 'Golden', 'Hazel', 'Humble', 'Indigo', 'Jolly', 'Keen', 'Lively', 'Lucky',
+  'Mellow', 'Misty', 'Nimble', 'Olive', 'Plucky', 'Quiet', 'Rosy', 'Russet', 'Silver', 'Steady', 'Sunny', 'Swift', 'Tawny', 'Teal', 'Witty', 'Zesty'];
+const NAME_B = ['Badger', 'Beaver', 'Bison', 'Crane', 'Curlew', 'Deer', 'Dolphin', 'Falcon', 'Ferret', 'Finch', 'Fox', 'Gannet', 'Hare', 'Hedgehog', 'Heron', 'Ibis', 'Kestrel', 'Kingfisher', 'Lark', 'Lynx',
+  'Marten', 'Mole', 'Newt', 'Otter', 'Owl', 'Panda', 'Puffin', 'Raven', 'Robin', 'Seal', 'Squirrel', 'Stoat', 'Swan', 'Toad', 'Vole', 'Wren'];
+async function namesFor(env, postId, keys) {
+  const out = new Map(); const used = new Set();
+  for (const key of keys) {
+    if (out.has(key)) continue;
+    const h = await hmac(env, `alias|${postId}|${key}`);
+    let i = parseInt(h.slice(0, 8), 16);
+    let name;
+    for (let n = 0; n < NAME_A.length * NAME_B.length; n++, i++) { name = `${NAME_A[i % NAME_A.length]} ${NAME_B[Math.floor(i / NAME_A.length) % NAME_B.length]}`; if (!used.has(name)) break; }
+    used.add(name); out.set(key, name);
+  }
+  return out;
+}
 const voterTag = (env, id, who) => hmac(env, `vote|${id}|${who}`);
 const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -162,10 +183,16 @@ export async function thread(env, viewer, id) {
     if (mine && r.author_unread) await env.DB.prepare('UPDATE feedback SET author_unread = 0 WHERE id = ?').bind(r.id).run();
     else if (!mine && admin && r.admin_unread) await env.DB.prepare('UPDATE feedback SET admin_unread = 0 WHERE id = ?').bind(r.id).run();
   }
+  // Everyone shows under a name made up for this conversation; admins' replies say they're from an admin.
+  const keyOf = (m) => (m.from_admin ? `admin|${m.admin_name || 'Admin'}` : 'writer');
+  const names = await namesFor(env, r.id, ['writer', ...results.map(keyOf)]);
+  const myTag = admin && whoOf(viewer) ? await replierTag(env, r.id, whoOf(viewer)) : null;
+  const isMe = (m) => (m.from_admin ? Boolean(myTag && m.admin_name === myTag) || (!String(m.admin_name || '').startsWith('tag:') && m.admin_name === viewer.employee?.name) : mine);
   return {
     post: shape(r, { mine, admin }),
     asWriter: mine,
-    messages: results.map((m) => ({ id: m.id, fromAdmin: Boolean(m.from_admin), by: m.from_admin ? m.admin_name || 'Admin' : 'The writer', body: m.body, day: m.day })),
+    writerName: names.get('writer'),
+    messages: results.map((m) => ({ id: m.id, fromAdmin: Boolean(m.from_admin), by: names.get(keyOf(m)), you: isMe(m), body: m.body, day: m.day })),
   };
 }
 
@@ -247,7 +274,7 @@ export async function decide(env, viewer, { id, decision, reason }) {
   // A reason for turning it down reaches the writer in its conversation.
   if (status === 'rejected' && why) {
     stmts.push(env.DB.prepare('INSERT INTO feedback_messages (feedback_id, from_admin, admin_name, body, day) VALUES (?, 1, ?, ?, ?)')
-      .bind(r.id, viewer.employee?.name || 'Admin', why, londonDate()));
+      .bind(r.id, await replierTag(env, r.id, whoOf(viewer) || 'admin'), why, londonDate()));
   }
   await env.DB.batch(stmts);
   return { ok: true, status };
@@ -271,8 +298,8 @@ export async function vote(env, viewer, { id, vote: v }) {
   return { ok: true, myVote: value, ups: after.ups, downs: after.downs };
 }
 
-// A reply on a post: from an admin, shown with their name, or from its writer,
-// shown only as "the writer". The writer's replies go through the same filter.
+// A reply on a post, from an admin or from its writer: everyone shows under a name made up for that post's
+// conversation, admins marked as admins. The writer's replies go through the same filter.
 export async function reply(env, viewer, { id, body }) {
   const r = await postFor(env, id);
   const mine = (await ownOf(env, viewer, [r])).has(r.id);
@@ -289,7 +316,7 @@ export async function reply(env, viewer, { id, body }) {
     ]);
   } else {
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO feedback_messages (feedback_id, from_admin, admin_name, body, day) VALUES (?, 1, ?, ?, ?)').bind(r.id, viewer.employee?.name || 'Admin', text, day),
+      env.DB.prepare('INSERT INTO feedback_messages (feedback_id, from_admin, admin_name, body, day) VALUES (?, 1, ?, ?, ?)').bind(r.id, await replierTag(env, r.id, whoOf(viewer) || 'admin'), text, day),
       env.DB.prepare('UPDATE feedback SET author_unread = 1 WHERE id = ?').bind(r.id),
     ]);
   }

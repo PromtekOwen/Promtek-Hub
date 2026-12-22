@@ -616,7 +616,7 @@ function setXp() {
         <label>Lowest<input type="number" name="floor" step="0.01" min="0.5" max="1" value="${st.floor}"${dis}><small class="muted">The least it can take XP down to.</small></label>
         <label>Highest<input type="number" name="ceiling" step="0.01" min="1" max="2" value="${st.ceiling}"${dis}><small class="muted">The most it can lift XP to.</small></label>
         <label>Months of finished work<input type="number" name="months" step="1" min="1" max="12" value="${st.months}"${dis}></label>
-        <label>Hours needed<input type="number" name="minHours" step="1" min="0" value="${st.minHours}"${dis}><small class="muted">On finished, quoted work, before it counts. Until then it's ×1.</small></label>
+        <label>Hours needed<input type="number" name="minHours" step="1" min="0" value="${st.minHours}"${dis}></label>
         <label>Jobs needed<input type="number" name="minJobs" step="1" min="1" value="${st.minJobs}"${dis}></label>
       </div>
       ${X.isAdmin ? '<div class="row" style="margin-top:1rem"><button class="btn" type="submit">Save</button><button class="btn secondary" type="button" data-pf-xp-now>Work this week\'s out again</button></div>' : '<p class="muted small">Only admins can change these.</p>'}

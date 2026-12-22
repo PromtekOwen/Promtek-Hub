@@ -133,7 +133,7 @@ export async function startField(env) {
 // like "2 x ABC-123 Contactor", "Contactor x2", "Qty 2 - Contactor" or a table row with a number
 // in it are kept; headings and blank lines are left out.
 // Bumped whenever the reading below changes, so parts lists already read are read again.
-const PARSER_VERSION = '2';
+const PARSER_VERSION = '3';
 export function parsePartsList(raw) {
   const out = [];
   for (let line of String(raw || '').split(/\n/)) {
@@ -271,8 +271,23 @@ const SYSTEM = { accountId: 'hub', email: 'Hub', employee: { name: 'Hub' } };
 
 // The parts list as read from Jira replaces what was read before; lines added by hand,
 // or from panel defaults, are left alone. The first read is the "initial assignment".
+// Only hardware is stock. A line naming an item in Quoter's item list is kept only if that item is Hardware (or a
+// critical spare); a line naming nothing in Quoter is kept unless it reads as labour or a service.
+const NOT_STOCK = /sprint allocation|\bsprint\b|engineer(ing)? time|commissioning|training|project management|site visit|travel|mileage|expenses|\btokens?\b|support (contract|cover)|licen[cs]e|\bdays?\b on site|\bhours?\b|development|configuration time|design time|%/i;
+export async function hardwareFilter(env) {
+  const rows = ((await env.DB.prepare("SELECT name, category, subcategory FROM quoter_items WHERE COALESCE(category, '') NOT LIKE 'Jira%'").all().catch(() => ({ results: [] }))).results) || [];
+  const byName = rows.filter((r) => r.name).map((r) => ({ name: String(r.name).trim().toLowerCase(), hardware: /^hardware$/i.test(r.category || '') || /critical spares/i.test(r.subcategory || '') }))
+    .sort((a, b) => b.name.length - a.name.length);
+  return (text) => {
+    const t = String(text || '').trim().toLowerCase();
+    const hit = byName.find((r) => t === r.name || (r.name.length >= 6 && t.startsWith(r.name)));
+    if (hit) return hit.hardware;
+    return !NOT_STOCK.test(t);
+  };
+}
 async function importNeeds(env, orderId, poText) {
-  const lines = parsePartsList(poText);
+  const isHardware = await hardwareFilter(env);
+  const lines = parsePartsList(poText).filter((l) => isHardware(l.text));
   const at = nowIso();
   const stmts = [env.DB.prepare("DELETE FROM stock_needs WHERE order_id = ? AND source = 'jira'").bind(orderId)];
   // Lines changed or removed in the hub stay as they were left.

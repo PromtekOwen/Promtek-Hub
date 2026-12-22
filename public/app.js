@@ -12369,9 +12369,9 @@ async function fbLoadThread(id) {
   try {
     const t = await api(`/api/feedback/thread?id=${encodeURIComponent(id)}`);
     box.innerHTML = `${t.messages.length ? `<ul class="fb-messages">${t.messages.map((m) => `<li class="${m.fromAdmin ? 'admin' : 'writer'}">
-        <span class="sub"><strong>${esc(m.fromAdmin ? `${m.by}, admin` : t.asWriter ? 'You' : 'The writer')}</strong>, ${esc(fbDay(m.day))}</span>
+        <span class="sub"><strong>${esc(m.you ? `You (${m.by})` : m.by)}</strong>${m.fromAdmin ? ', admin' : ', the writer'}, ${esc(fbDay(m.day))}</span>
         <p class="pre-wrap">${esc(m.body)}</p></li>`).join('')}</ul>`
-      : `<p class="muted">${t.asWriter ? 'No messages yet. Anything you send goes to the admins only, without your name.' : 'No messages yet. The writer sees your reply with your name, and can answer without theirs.'}</p>`}
+      : `<p class="muted">${t.asWriter ? `No messages yet. Anything you send goes to the admins only, as ${esc(t.writerName || 'the writer')}, a name made up for this conversation.` : 'No messages yet. Your reply shows under a name made up for this conversation, not yours, and the writer answers the same way.'}</p>`}
       <label>${t.asWriter ? 'Message the admins' : 'Reply to the writer'} <textarea rows="3" maxlength="2000" data-fb-reply="${esc(id)}" placeholder="${t.asWriter ? 'Your name isn\'t sent with this.' : 'They\'ll see this next time they open Feedback.'}"></textarea></label>
       ${t.asWriter ? '<p class="fb-check" id="fb-check-reply" role="status" hidden></p>' : ''}
       <div class="row"><button class="btn secondary" data-fb-send-reply="${esc(id)}">Send</button></div>`;
@@ -13033,14 +13033,15 @@ async function capTileHtml() {
   people = [...people].sort(sorts[capSort] || sorts.most);
   const shown = people.filter((p) => !q || p.name.toLowerCase().includes(q) || p.items.some((i) => `${i.key} ${i.summary}`.toLowerCase().includes(q)));
   const sum = (fn) => people.reduce((t, p) => t + fn(p), 0);
-  const stat = (label, value, small = '') => `<div><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
+  // Each figure opens the list of what it counts.
+  const stat = (label, value, small = '', key = '') => `<div class="${key ? `cap-stat${capStatOpen === key ? ' on' : ''}` : ''}"${key ? ` data-cap-stat="${key}" role="button" tabindex="0" aria-expanded="${capStatOpen === key}"` : ''}><dt>${label}</dt><dd>${value}${small ? `<small>${small}</small>` : ''}</dd></div>`;
   const target = sum((p) => (p.away ? 0 : p.target));
   const awayToday = people.filter((p) => p.away);
-  const stats = `<dl class="stats">
-      ${stat('Open jobs', n(sum((p) => p.counts.job + p.counts.condor)), `${n(people.length)} people${sum((p) => (p.counts.ims || 0) + (p.counts.it || 0)) ? `, plus ${n(sum((p) => p.counts.ims || 0))} IMS and ${n(sum((p) => p.counts.it || 0))} IT tasks` : ''}`)}
-      ${stat('Open PSCs', n(sum((p) => p.counts.psc)), sum((p) => p.flags.waiting) ? `${n(sum((p) => p.flags.waiting))} with the customer waiting on us` : 'None waiting on us')}
-      ${stat('Logged this week', capHours(sum((p) => p.week)), target ? `${Math.round((sum((p) => p.week) / target) * 100)}% of ${capHours(target)} for the week` : '')}
-      ${stat('Needs a look', n(sum((p) => p.flags.quiet + p.flags.overdue)), `${n(sum((p) => p.flags.quiet))} gone quiet, ${n(sum((p) => p.flags.overdue))} past due`)}
+  const stats = `<dl class="stats cap-stats">
+      ${stat('Open jobs', n(sum((p) => p.counts.job + p.counts.condor)), `${n(people.length)} people${sum((p) => (p.counts.ims || 0) + (p.counts.it || 0)) ? `, plus ${n(sum((p) => p.counts.ims || 0))} IMS and ${n(sum((p) => p.counts.it || 0))} IT tasks` : ''}`, 'jobs')}
+      ${stat('Open PSCs', n(sum((p) => p.counts.psc)), sum((p) => p.flags.waiting) ? `${n(sum((p) => p.flags.waiting))} with the customer waiting on us` : 'None waiting on us', 'psc')}
+      ${stat('Logged this week', capHours(sum((p) => p.week)), target ? `${Math.round((sum((p) => p.week) / target) * 100)}% of ${capHours(target)} for the week` : '', 'logged')}
+      ${stat('Needs a look', n(sum((p) => p.flags.quiet + p.flags.overdue)), `${n(sum((p) => p.flags.quiet))} gone quiet, ${n(sum((p) => p.flags.overdue))} past due`, 'look')}
     </dl>`;
   // Who could take something new: the lightest load of anyone here today.
   const room = people.filter((p) => !p.away && p.worksToday !== false && (p.items.length || p.fourWeekAverage)).sort(sorts.least).slice(0, 3);
@@ -13060,9 +13061,91 @@ async function capTileHtml() {
   const unassigned = (capTeam === 'all' || capTeam === 'Service') && d.unassigned.length ? `<section class="card cap-unassigned"><h2>Support requests nobody has yet <span class="muted">${n(d.unassigned.length)}</span></h2>
       <ul class="list">${d.unassigned.map((u) => `<li><span class="title">${jiraLink(u.key)} ${esc(u.summary)}</span><span class="sub">${[u.org, u.status, u.priority].filter(Boolean).map(esc).join(' · ')}</span>
         <span class="xp"><small>${capAge(u.days)} old</small></span></li>`).join('')}</ul></section>` : '';
+  const statList = capStatOpen ? capStatListHtml(capStatOpen, people, d) : '';
+  const timeline = capTeam !== 'all' ? capTimelineHtml(people, d) : '';
   return `${tools}<p class="help cap-sync">Read from Jira ${whenText(d.syncedAt)}. Gone quiet means assigned at least ${d.rules.quietDays} days with no time logged or change in ${d.rules.quietDays} days.
       ${d.error && (me.user.isAdmin || me.user.can?.developer) ? `<span class="bad">Last problem: ${esc(d.error)}</span>` : ''}</p>
-    ${stats}${roomHtml}<div class="cap-grid">${cards}</div>${unassigned}`;
+    ${stats}${statList}${roomHtml}${timeline}<div class="cap-grid">${cards}</div>${unassigned}`;
+}
+
+// The items behind one of the figures at the top.
+let capStatOpen = null;
+function capStatListHtml(key, people, d) {
+  const all = people.flatMap((p) => p.items.map((i) => ({ ...i, who: p.name })));
+  const titles = { jobs: 'Open jobs', psc: 'Open PSCs', logged: 'Logged this week', look: 'Needs a look' };
+  let body = '';
+  if (key === 'logged') {
+    const rows = people.filter((p) => p.week || p.target).sort((a, b) => b.week - a.week);
+    body = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Who</th><th class="num">Logged this week</th><th class="num">Of</th><th>Lately on</th></tr></thead><tbody>${rows.map((p) => `<tr>
+        <td>${esc(p.name)}${p.away ? ' <span class="muted">away</span>' : ''}</td><td class="num">${capHours(p.week)}</td><td class="num">${capHours(p.target)}</td>
+        <td>${p.active.slice(0, 3).map((a) => `${jiraLink(a.key)}${a.seconds ? ` <span class="muted">${capHours(a.seconds)}</span>` : ''}`).join(', ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>` : '';
+  } else {
+    const pick = { jobs: (i) => i.kind === 'job' || i.kind === 'condor' || i.kind === 'ims' || i.kind === 'it', psc: (i) => i.kind === 'psc', look: (i) => i.quiet || i.overdue }[key];
+    const rows = all.filter(pick).sort((a, b) => (b.overdue - a.overdue) || (b.customerWaiting ? 1 : 0) - (a.customerWaiting ? 1 : 0) || String(a.due || '9999').localeCompare(String(b.due || '9999')) || a.who.localeCompare(b.who));
+    body = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Item</th><th>Who</th><th>Kind</th><th>Status</th><th>Due</th><th>Last activity</th></tr></thead><tbody>${rows.map((i) => `<tr${i.overdue || i.quiet ? ' class="cap-flag"' : ''}>
+        <td>${jiraLink(i.key)} ${esc(i.summary)}${i.parentKey ? `<br><small class="muted">${esc(i.parentKey)} ${esc(i.parentSummary || '')}</small>` : ''}</td>
+        <td>${esc(i.who)}</td><td>${esc(CAP_KIND[i.kind])}</td><td>${wipStatusChip(i.status)}</td>
+        <td${i.overdue ? ' class="bad"' : ''}>${i.due ? shortDate(i.due) : '—'}</td>
+        <td>${i.lastActivity ? capWhen(i.lastActivity, d.today) : 'None'}${i.quiet ? ' <span class="bad">gone quiet</span>' : ''}${i.customerWaiting ? ' <span class="bad">customer waiting</span>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
+  }
+  return `<section class="card cap-stat-list"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">${titles[key]}</h2><button class="btn secondary small" data-cap-stat="${key}">Close</button></div>
+    ${body || '<p class="muted" style="margin:.5rem 0 0">Nothing here.</p>'}</section>`;
+}
+
+// The weeks ahead for a team: each person's open work with an estimate, laid out over their working days in
+// order of due date (overdue first), at their hours a day, around days away. Days with time to spare are the gaps.
+const CAP_DAYS_AHEAD = 30;
+function capTimelineHtml(people, d) {
+  const dayMsC = 86_400_000;
+  const days = [];
+  for (let t = Date.parse(`${d.today}T12:00:00Z`); days.length < CAP_DAYS_AHEAD; t += dayMsC) {
+    const iso = new Date(t).toISOString().slice(0, 10);
+    const wd = String(((new Date(t).getUTCDay() + 6) % 7) + 1);
+    if (wd === '6' || wd === '7') continue;
+    days.push({ iso, wd });
+  }
+  let unestimated = 0;
+  const late = [];
+  const rows = people.map((p) => {
+    const work = String(p.workDays || '12345');
+    const away = (p.awayList || []).concat(p.away ? [{ from: p.away.from, until: p.away.until || p.away.from }] : []);
+    const hoursPerDay = p.planning ? (p.condorHoursPerWeek || 0) / Math.max(1, work.length) : p.dayHours || 0;
+    const cells = days.map((x) => ({ ...x, cap: work.includes(x.wd) && !away.some((a) => x.iso >= a.from && x.iso <= (a.until || a.from)) ? hoursPerDay : 0, booked: 0, items: [] }));
+    const queue = p.items.filter((i) => i.statusCat !== 'done').filter((i) => { if (!(i.estimateLeft > 0)) { unestimated++; return false; } return true; })
+      .sort((a, b) => (b.overdue - a.overdue) || String(a.due || '9999').localeCompare(String(b.due || '9999')) || String(b.lastActivity || '').localeCompare(String(a.lastActivity || '')));
+    let di = 0; let beyond = 0;
+    for (const i of queue) {
+      let left = i.estimateLeft / 3600; let finish = null;
+      while (left > 0.001 && di < cells.length) {
+        const c = cells[di];
+        const free = c.cap - c.booked;
+        if (free <= 0.001) { di++; continue; }
+        const take = Math.min(free, left);
+        c.booked += take; left -= take; c.items.push(i.key); finish = c.iso;
+        if (c.cap - c.booked <= 0.001) di++;
+      }
+      if (left > 0.001) { beyond += left; finish = null; }
+      if (i.due && (!finish || finish > i.due)) late.push({ ...i, who: p.name, finish });
+    }
+    return { p, cells, beyond, free: cells.reduce((t, c) => t + Math.max(0, c.cap - c.booked), 0) };
+  });
+  if (!rows.length) return '';
+  const head = days.map((x, i) => `<th class="${x.wd === '1' ? 'cap-wk' : ''}" title="${esc(x.iso)}">${x.wd === '1' || i === 0 ? `<span>${shortDate(x.iso)}</span>` : ''}</th>`).join('');
+  const cell = (c) => {
+    if (!c.cap) return `<td class="cap-tl-off${c.wd === '1' ? ' cap-wk' : ''}" title="${esc(c.iso)}: not working"></td>`;
+    const pct = c.booked / c.cap;
+    const cls = pct >= 0.999 ? 'full' : pct > 0.001 ? 'part' : 'free';
+    const tip = `${c.iso}: ${capHours(c.booked * 3600)} of ${capHours(c.cap * 3600)} booked${c.items.length ? ` (${[...new Set(c.items)].join(', ')})` : ''}`;
+    return `<td class="cap-tl-${cls}${c.wd === '1' ? ' cap-wk' : ''}" title="${esc(tip)}"></td>`;
+  };
+  const body = rows.map((r) => `<tr><th scope="row">${esc(r.p.name)}<small>${r.free > 0.05 ? `${capHours(r.free * 3600)} free` : 'fully booked'}${r.beyond > 0.05 ? `, ${capHours(r.beyond * 3600)} beyond` : ''}</small></th>${r.cells.map(cell).join('')}</tr>`).join('');
+  const lateHtml = late.length ? `<details class="cap-late"><summary>${n(late.length)} ${late.length === 1 ? 'item finishes' : 'items finish'} after ${late.length === 1 ? 'its' : 'their'} due date at this rate</summary>
+      <ul class="list plain">${late.sort((a, b) => String(a.due).localeCompare(String(b.due))).map((i) => `<li>${jiraLink(i.key)} ${esc(i.summary)} <span class="muted">${esc(i.who)}, due ${shortDate(i.due)}, ${i.finish ? `done about ${shortDate(i.finish)}` : 'not done in the next six weeks'}</span></li>`).join('')}</ul></details>` : '';
+  return `<section class="card cap-timeline"><h2>The next six weeks</h2>
+    <div class="cap-tl-wrap"><table class="cap-tl"><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <p class="help"><span class="key-dot cap-tl-full"></span>Booked <span class="key-dot cap-tl-part"></span>Partly free <span class="key-dot cap-tl-free"></span>Free <span class="key-dot cap-tl-off"></span>Not working or away.
+      Each person's open work with an estimate in Jira, in order of due date (overdue first), at their hours a day.${unestimated ? ` ${n(unestimated)} open ${unestimated === 1 ? 'item has' : 'items have'} no estimate, so ${unestimated === 1 ? 'isn\'t' : 'aren\'t'} counted.` : ''} Hover over a day for what's on it.</p>
+    ${lateHtml}</section>`;
 }
 
 function capPersonHtml(p, d) {
@@ -13094,10 +13177,17 @@ function capPersonHtml(p, d) {
     </article>`;
 }
 
+// The figures open with Enter or Space too.
+document.addEventListener('keydown', (event) => {
+  const st = event.target.closest?.('[data-cap-stat][role="button"]');
+  if (st && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); st.click(); }
+});
 async function capTileClick(event) {
   const t = (sel) => event.target.closest(sel);
   const team = t('[data-cap-team]');
   if (team) { capTeam = team.dataset.capTeam; return render(); }
+  const st = t('[data-cap-stat]');
+  if (st) { capStatOpen = capStatOpen === st.dataset.capStat ? null : st.dataset.capStat; return render(); }
   return false;
 }
 function capTileChange(event) {
@@ -15044,7 +15134,7 @@ function jiraViewBody(v) {
   const comments = v.comments.length ? v.comments.map((c) => `<li class="jv-comment${c.internal ? ' internal' : ''}">
       <div class="jv-c-head"><strong>${esc(c.by)}</strong>${c.team || c.app ? '' : ' <span class="psc-chip plain">customer</span>'}
         ${c.internal ? `<span class="psc-chip plain">${c.restricted ? `Only ${esc(c.restricted)}` : 'Internal'}</span>` : '<span class="psc-chip plain customer-seen">Customer can see</span>'}
-        <small class="muted">${agoText(c.at)}</small></div>
+        <small class="muted">${stampText(c.at)}</small></div>
       <div class="jv-rich">${c.html}</div></li>`).join('') : '<li class="muted">No comments yet.</li>';
   const vis = (k, label) => `<button type="button" class="seg${draft.vis === k ? ' on' : ''}" data-jv-vis="${k}" data-key="${esc(v.key)}"${k === 'customer' && !v.canComment.customer ? ' disabled' : ''}>${label}</button>`;
   return `<div class="card jv">
@@ -16024,6 +16114,14 @@ function agoText(iso) {
   return days < 14 ? `${days}d ago` : new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 const workText = (msv) => duration(Math.round((msv || 0) / 1000));
+// A date with its time, then how long ago: "22 Dec 2026, 15:18 · 3h ago".
+function stampText(iso) {
+  if (!iso || Number.isNaN(Date.parse(iso))) return '';
+  const d = new Date(iso);
+  const when = `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}, ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  const ago = agoText(iso);
+  return /ago|just now|^in /.test(ago) ? `${when} · ${ago}` : when;
+}
 
 function pscStatePill(d) {
   const [cls, label] = PSC_STATE[d.state] || PSC_STATE.active;
@@ -16780,7 +16878,7 @@ async function imsItemHtml() {
       <div class="jv-rich jv-desc">${v.descriptionHtml || '<p class="muted">No description.</p>'}</div>
       ${v.attachments.length ? `<h3>Attachments</h3><ul class="jv-files">${v.attachments.map((a) => `<li><a href="/api/ims/attachment?key=${encodeURIComponent(i.key)}&id=${encodeURIComponent(a.id)}" target="_blank" rel="noopener">📎 ${esc(a.name)}</a> <small class="muted">${esc(a.by)} · ${agoText(a.at)}</small></li>`).join('')}</ul>` : ''}
       <h3>Comments <small class="muted">on ${esc(i.key)}</small></h3>
-      <ul class="jv-comments">${v.comments.map((c) => `<li class="jv-comment"><div class="jv-c-head"><strong>${esc(c.by)}</strong><small class="muted">${agoText(c.at)}</small></div><div class="jv-rich">${c.html}</div></li>`).join('') || '<li class="muted">No comments yet.</li>'}</ul>
+      <ul class="jv-comments">${v.comments.map((c) => `<li class="jv-comment"><div class="jv-c-head"><strong>${esc(c.by)}</strong><small class="muted">${stampText(c.at)}</small></div><div class="jv-rich">${c.html}</div></li>`).join('') || '<li class="muted">No comments yet.</li>'}</ul>
       <div class="jv-compose"><textarea rows="3" id="ims-comment" placeholder="Add a comment"></textarea>
         <div class="row"><button class="btn" data-ims-comment="1">Add comment</button><a class="btn secondary" href="${esc(v.url)}" target="_blank" rel="noopener" data-jv-out="1">Open in Jira</a></div></div>
     </section>`;
@@ -17993,7 +18091,7 @@ async function pscItemHtml() {
     <h2>History</h2>
     <ul class="list psc-timeline">${timeline.map((e) => `<li class="${e.team ? 'team' : 'customer'}${e.internal ? ' internal' : ''}">
         <span class="title"><span class="psc-kind k-${esc(e.kind)}">${kindText[e.kind] || ''}</span> ${esc(e.by || '')}${e.team ? '' : ' <span class="psc-chip plain">customer</span>'}${e.internal ? ' <span class="psc-chip plain">internal note</span>' : ''}</span>
-        <span class="xp"><small>${agoText(e.at)}</small></span>
+        <span class="xp"><small>${stampText(e.at)}</small></span>
         <span class="sub pre-wrap">${esc(e.text || '')}</span></li>`).join('')}</ul>`;
 }
 

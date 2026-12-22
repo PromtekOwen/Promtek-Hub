@@ -374,4 +374,8 @@ export const FEATURES = [
   f('contracts', 'cbadmins', 'Hub admins and the Service contracts tile\'s admins can be chosen for any item in Prices and people, for the UK or South Africa', '2026-11-28'),
   f('jobs', 'nocancelled', 'Cancelled orders, categories and sub-tasks, and categories deleted in Jira, are left out of Quick tasks, the Jobs tile, WIP, invoicing, capacity, the log-time picker and documentation chasing', '2026-11-28'),
   f('psc', 'resolveany', 'Resolved [Promtek] is offered on a ticket\'s status menu from any open status, and the Admin status is offered to Management only, across the hub', '2026-11-28'),
+  f('stock', 'hwonly', 'Required stock only takes Hardware lines from an order\'s parts list: sprint allocations, engineer time and other services are left out', '2026-11-28'),
+  f('feedback', 'anonreplies', 'Replies in a feedback conversation are anonymous too: everyone shows under a name made up for that conversation, the same each time, admins marked as admins', '2026-11-28'),
+  f('psc', 'stamptimes', 'PSC comments and history show the time after the date', '2026-11-28'),
+  f('capacity', 'capdrill', 'The figures at the top of Capacity open the list of what they count, and each team has a six-week timeline of booked and free time from open work and its estimates', '2026-11-28'),
 ];

@@ -254,7 +254,7 @@ export async function overview(env, viewer, { team = null } = {}) {
     return {
       id: p.account_id, name: p.name, teams: p.teamList, hoursPerWeek: hours, dayHours, workDays: days, worksToday: days.includes(weekday),
       condorHoursPerWeek: p.hours_per_week ?? null,
-      away: awayNow, nextAway,
+      away: awayNow, nextAway, awayList: away.filter((a) => (a.until || a.from) >= today).map((a) => ({ from: a.from, until: a.until || a.from })),
       counts: { job: count('job'), psc: count('psc'), condor: count('condor'), ims: count('ims'), it: count('it'), internal: count('internal'), total: list.length },
       flags: { quiet: list.filter((x) => x.quiet).length, overdue: list.filter((x) => x.overdue).length, stuck: list.filter((x) => x.stuck).length,
         waiting: list.filter((x) => x.customerWaiting).length },
