@@ -949,6 +949,11 @@ async function route(request, env, url, user) {
         return json({ ok: true });
       }
       if (method === 'POST' && sub === '/retry') return json(await CS.retry(env, user, body.id));
+      if (method === 'POST' && sub === '/resolve') {
+        const r = await CS.resolve(env, user, body.id);
+        await Audit.record(env, user, { area: 'Service contracts', action: 'Contract set-up marked resolved', subjectType: 'contract-setup', subjectId: String(body.id), label: r.label || 'Contract set-up' }).catch(() => {});
+        return json(r);
+      }
       if (method === 'GET' && sub === '/setups') return json(await CS.setups(env, user));
       if (method === 'POST' && sub === '/check') return json(await CS.check(env, user, body.id));
       if (method === 'POST' && sub === '/fetch-quote') return json(await CS.fetchQuote(env, user, body.id));

@@ -91,7 +91,7 @@ export async function builder(env, viewer) {
   const [settings, list, { results: drafts }, { results: setups }] = await Promise.all([
     loadSettings(env), projects(env, viewer),
     env.DB.prepare("SELECT * FROM contract_drafts WHERE status != 'done' OR updated_at > ? ORDER BY updated_at DESC LIMIT 200").bind(new Date(Date.now() - 30 * 86_400_000).toISOString()).all(),
-    env.DB.prepare('SELECT * FROM contract_setups ORDER BY id DESC LIMIT 60').all(),
+    env.DB.prepare("SELECT * FROM contract_setups WHERE json_extract(steps, '$.resolved') IS NULL ORDER BY id DESC LIMIT 60").all(),
   ]);
   const mine = countriesOf(viewer);
   const people = canSet(viewer) ? (await env.DB.prepare("SELECT account_id, name, chart_sa FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%' ORDER BY name").all()).results
@@ -101,9 +101,28 @@ export async function builder(env, viewer) {
     prices: Object.fromEntries(mine.map((c) => [c, settings[c].prices])),
     settings: canSet(viewer) ? Object.fromEntries(mine.map((c) => [c, settings[c]])) : null,
     projects: list,
+    past: await pastCovered(env, mine).catch(() => []),
     drafts: await (async () => { const jobs = json(await getState(env, JOBS), {}); return drafts.filter((d) => mine.includes(d.country)).map((d) => ({ ...draftOut(d), quoterBusy: Boolean(jobs[d.id]) })); })(),
     setups: setups.filter((s) => mine.includes(s.country)).map(setupOut),
   };
+}
+
+// The equipment and weighers on every contract made in the builder, for the editor's drop-downs.
+async function pastCovered(env, countries) {
+  const [{ results: d }, { results: st }] = await Promise.all([
+    env.DB.prepare('SELECT id, country, project_key, spec FROM contract_drafts ORDER BY updated_at DESC LIMIT 1000').all(),
+    env.DB.prepare('SELECT draft_id, country, project_key, spec FROM contract_setups ORDER BY id DESC LIMIT 1000').all(),
+  ]);
+  const out = [];
+  const clean = (rows, keys) => (Array.isArray(rows) ? rows : []).map((r) => Object.fromEntries(keys.map((k) => [k, String(r?.[k] ?? '').trim().slice(0, 200)]))).filter((r) => keys.some((k) => r[k]));
+  for (const [row, draftId] of [...d.map((x) => [x, x.id]), ...st.map((x) => [x, x.draft_id])]) {
+    if (!countries.includes(row.country)) continue;
+    const sp = json(row.spec, {});
+    const equipment = clean(sp.equipment, ['name', 'location']);
+    const weighers = clean(sp.weighers, ['ref', 'size', 'amplifier']);
+    if (equipment.length || weighers.length) out.push({ draftId: draftId || null, projectKey: sp.projectKey || row.project_key || null, equipment, weighers });
+  }
+  return out;
 }
 
 const draftOut = (d) => ({ quoterId: d.quoter_id || null, quoterError: d.quoter_error || null, id: d.id, country: d.country, projectKey: d.project_key, customer: d.customer, renewalOf: d.renewal_of, quoteNumber: d.quote_number,
@@ -916,7 +935,7 @@ function stepsOut(s) {
 
 export async function setups(env, viewer) {
   mustBuild(viewer);
-  const { results } = await env.DB.prepare("SELECT * FROM contract_setups WHERE status != 'done' OR updated_at > ? ORDER BY id DESC LIMIT 60")
+  const { results } = await env.DB.prepare("SELECT * FROM contract_setups WHERE (status != 'done' OR updated_at > ?) AND json_extract(steps, '$.resolved') IS NULL ORDER BY id DESC LIMIT 60")
     .bind(new Date(Date.now() - 60 * 86_400_000).toISOString()).all().catch(() => ({ results: [] }));
   const mine = countriesOf(viewer);
   const links = json(await getState(env, PDF_LINKS), {});
@@ -930,6 +949,16 @@ export async function setups(env, viewer) {
         differs, fromQuote: spec.fromQuote || [], createdAt: s.created_at, pdfLink: Boolean(quote.pdf || links[s.quoter_id]) };
     }),
   };
+}
+
+// Taken off the lists once someone has dealt with it by hand; a failed one also stops being tried again.
+export async function resolve(env, viewer, id) {
+  const s = await setupRow(env, viewer, id);
+  const steps = json(s.steps, {});
+  steps.resolved = { at: new Date().toISOString(), by: viewer.name || viewer.email || '' };
+  await env.DB.prepare("UPDATE contract_setups SET steps = ?, next_at = NULL, attempts = CASE WHEN status = 'failed' AND attempts < ? THEN ? ELSE attempts END WHERE id = ?")
+    .bind(JSON.stringify(steps), MAX_ATTEMPTS, MAX_ATTEMPTS, s.id).run();
+  return { ok: true, label: `${s.customer || 'Customer not known'}, quote ${s.quote_number || '—'}` };
 }
 
 async function setupRow(env, viewer, id) {

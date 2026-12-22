@@ -40,10 +40,14 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
       const gone = method === 'GET' && r.status === 404 && /^\/quotes\/[^/]+$/.test(path.split('?')[0]);
       if (!gone) await recordRefusal(env, { at: new Date().toISOString(), method, path: /^https:\/\//.test(path) ? path : `${BASE}${path}`, status: r.status, request: body, response: raw.slice(0, 4000), requestId: reqId,
         headers: Object.fromEntries([...r.headers].filter(([k]) => /request|ray|trace|correlation|server|content-type|www-authenticate/i.test(k)).slice(0, 12)) });
-      const said = [errorText(data), codes.length ? `[${codes.join(', ')}]` : '', !errorText(data) && raw && !/^\s*</.test(raw) ? raw.slice(0, 200) : ''].filter(Boolean).join(' ');
+      // A page in place of an answer (a filter in front of ScalePad, say) is named by its title.
+      const pageTitle = /^\s*</.test(raw) ? ((raw.match(/<title[^>]*>([^<]*)/i) || [])[1] || '').trim().slice(0, 120) : '';
+      const said = [errorText(data), codes.length ? `[${codes.join(', ')}]` : '', !errorText(data) && raw && !/^\s*</.test(raw) ? raw.slice(0, 200) : '', !errorText(data) && pageTitle ? `"${pageTitle}"` : ''].filter(Boolean).join(' ');
+      const sent = body ? JSON.stringify(body).length : 0;
+      const size = sent ? `, ${sent >= 1024 ? `${Math.round(sent / 1024)} KB` : `${sent} bytes`} sent` : '';
       const msg = r.status === 401 ? `ScalePad didn't accept the API key (${what}). Check SCALEPAD_API_KEY is the current key.`
-        : r.status === 403 ? `ScalePad refused ${what}: the API key isn't allowed to do that${said ? ` (${said})` : ''}. Its permissions need write access to Quoter quotes, contacts, line items and items.`
-        : `ScalePad said: ${said || `error ${r.status}`} (${what}, ${r.status}${reqId ? `, request ${reqId}` : ''}). The full exchange is under Last refusals from ScalePad on the Sales tile's Quoter card.`;
+        : r.status === 403 ? `ScalePad turned ${what} away (403${size})${said ? `: ${said}` : ' without saying why'}. When other changes to the same quote go through, it's what was sent that was refused rather than the API key; when nothing can be made at all, the key needs write access to Quoter quotes, contacts, line items and items. The full exchange is under Last refusals from ScalePad in Quote Creation, in the Sales tile's Quote settings.`
+        : `ScalePad said: ${said || `error ${r.status}`} (${what}, ${r.status}${reqId ? `, request ${reqId}` : ''}). The full exchange is under Last refusals from ScalePad in Quote Creation, in the Sales tile's Quote settings.`;
       throw Object.assign(new Error(msg), { status: r.status >= 500 ? 502 : 400, upstream: r.status });
     }
     // The last quote ScalePad accepted, kept to set beside a refusal.

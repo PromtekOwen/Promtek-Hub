@@ -89,6 +89,51 @@ function field(label, inner, hint = '') { return `<label class="cb-field"><span>
 const input = (path, value, type = 'text', extra = '') => `<input type="${type}" data-cb-f="${path}" value="${esc(value ?? '')}" ${extra}>`;
 const check = (path, value, label) => `<label class="switch cb-switch"><input type="checkbox" data-cb-f="${path}"${value ? ' checked' : ''}><span></span>${label}</label>`;
 
+// What's been typed for equipment and weighers on other contracts, for the fields' drop-downs: this
+// customer's first, then everyone else's, each once.
+const PAST = [['equipment', 'name'], ['equipment', 'location'], ['weighers', 'ref'], ['weighers', 'size'], ['weighers', 'amplifier']];
+function pastSpecs() {
+  const d = S.data || {};
+  if (Array.isArray(d.past)) return d.past.filter((x) => !S.draftId || x.draftId !== S.draftId);
+  return [...(d.drafts || []).filter((x) => x.id !== S.draftId).map((x) => x.spec), ...(d.setups || []).map((x) => x.spec)].filter(Boolean);
+}
+function pastValues(list, key) {
+  const mine = S.spec?.projectKey;
+  const specs = pastSpecs();
+  const ordered = [...specs.filter((x) => mine && x.projectKey === mine), ...specs.filter((x) => !mine || x.projectKey !== mine)];
+  const seen = new Map();
+  for (const sp of ordered) for (const row of sp[list] || []) {
+    const v = String(row?.[key] ?? '').trim();
+    if (v && !seen.has(v.toLowerCase())) seen.set(v.toLowerCase(), v);
+  }
+  return [...seen.values()].slice(0, 300);
+}
+const pastListsHtml = () => PAST.map(([list, key]) => `<datalist id="cb-dl-${list}-${key}">${pastValues(list, key).map((v) => `<option value="${esc(v)}"></option>`).join('')}</datalist>`).join('');
+const dl = (list, key) => `list="cb-dl-${list}-${key}" autocomplete="off"`;
+// Where a piece of equipment was last put, at this customer first: filled in when its name is picked.
+function pastLocation(name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return '';
+  const mine = S.spec?.projectKey;
+  const specs = pastSpecs();
+  for (const sp of [...specs.filter((x) => mine && x.projectKey === mine), ...specs]) {
+    const hit = (sp.equipment || []).find((e) => String(e.name || '').trim().toLowerCase() === n && String(e.location || '').trim());
+    if (hit) return String(hit.location).trim();
+  }
+  return '';
+}
+// A weigher's size and amplifier from the last time that weigher (at this customer) was on a contract.
+function pastWeigher(ref) {
+  const r = String(ref || '').trim().toLowerCase();
+  const mine = S.spec?.projectKey;
+  if (!r || !mine) return null;
+  for (const sp of pastSpecs().filter((x) => x.projectKey === mine)) {
+    const hit = (sp.weighers || []).find((w) => String(w.ref || '').trim().toLowerCase() === r);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function editorHtml() {
   const s = S.spec, d = S.data;
   const t = prices().tiers[s.tier] || {};
@@ -96,8 +141,8 @@ function editorHtml() {
       ${field('Visits', input(`${k}.visits`, s[k].visits, 'number', 'min="0" max="52"'))}
       ${field('Engineers', input(`${k}.engineers`, s[k].engineers, 'number', 'min="1" max="6"'))}
       ${field('Days each', input(`${k}.days`, s[k].days, 'number', 'min="1" max="10"'))}</div>`;
-  const equipment = (s.equipment || []).map((e, i) => `<div class="cb-row">${input(`equipment.${i}.name`, e.name, 'text', 'placeholder="Equipment"')}${input(`equipment.${i}.location`, e.location, 'text', 'placeholder="Location"')}<button class="btn secondary" data-cb-remove="equipment.${i}" aria-label="Remove">×</button></div>`).join('');
-  const weighers = (s.weighers || []).map((w, i) => `<div class="cb-row">${input(`weighers.${i}.ref`, w.ref, 'text', 'placeholder="Weigher / meter ref"')}${input(`weighers.${i}.size`, w.size, 'text', 'placeholder="Size (kg)"')}${input(`weighers.${i}.amplifier`, w.amplifier, 'text', 'placeholder="Amplifier"')}<button class="btn secondary" data-cb-remove="weighers.${i}" aria-label="Remove">×</button></div>`).join('');
+  const equipment = (s.equipment || []).map((e, i) => `<div class="cb-row">${input(`equipment.${i}.name`, e.name, 'text', `placeholder="Equipment" ${dl('equipment', 'name')}`)}${input(`equipment.${i}.location`, e.location, 'text', `placeholder="Location" ${dl('equipment', 'location')}`)}<button class="btn secondary" data-cb-remove="equipment.${i}" aria-label="Remove">×</button></div>`).join('');
+  const weighers = (s.weighers || []).map((w, i) => `<div class="cb-row">${input(`weighers.${i}.ref`, w.ref, 'text', `placeholder="Weigher / meter ref" ${dl('weighers', 'ref')}`)}${input(`weighers.${i}.size`, w.size, 'text', `placeholder="Size (kg)" ${dl('weighers', 'size')}`)}${input(`weighers.${i}.amplifier`, w.amplifier, 'text', `placeholder="Amplifier" ${dl('weighers', 'amplifier')}`)}<button class="btn secondary" data-cb-remove="weighers.${i}" aria-label="Remove">×</button></div>`).join('');
   return `<div class="row cb-top"><button class="btn secondary" data-cb-back="1">All contracts</button>
       <span class="cb-saved muted small" data-cb-saved>${S.dirty ? 'Not saved' : S.draftId ? 'Saved' : ''}</span></div>
     <div class="cb-layout">
@@ -127,7 +172,7 @@ function editorHtml() {
       ${field('Site address', `<textarea rows="3" data-cb-f="address">${esc(s.address || '')}</textarea>`)}
       <div class="row cb-miles">${field('Miles each way', input('milesEachWay', s.milesEachWay, 'number', 'min="0" step="0.1"'))}<button class="btn secondary" data-cb-miles="1">Work out from the address</button></div>
     </section>
-    <section class="card"><h2 style="margin-top:0">Covered by the contract</h2>
+    <section class="card"><h2 style="margin-top:0">Covered by the contract</h2>${pastListsHtml()}
       <h3>Equipment</h3>${equipment}<p><button class="btn secondary" data-cb-add="equipment">Add equipment</button></p>
       <h3>Weighers</h3>${weighers}<p><button class="btn secondary" data-cb-add="weighers">Add a weigher</button></p>
       <h3>Service and calibration schedule</h3>
@@ -233,6 +278,20 @@ function onInput(e) {
 }
 function onChange(e) {
   const el = e.target;
+  // Picking equipment or a weigher used before fills in the rest of its row, where that's still empty.
+  const m = el.matches('[data-cb-f]') && /^(equipment|weighers)\.(\d+)\.(name|ref)$/.exec(el.dataset.cbF);
+  if (m) {
+    const row = S.spec[m[1]]?.[Number(m[2])];
+    const fill = (key, value) => {
+      if (!row || !value || String(row[key] || '').trim()) return;
+      row[key] = value; S.dirty = true;
+      const box = view.querySelector(`[data-cb-f="${m[1]}.${m[2]}.${key}"]`);
+      if (box) box.value = value;
+    };
+    if (m[1] === 'equipment') fill('location', pastLocation(el.value));
+    else { const w = pastWeigher(el.value); if (w) { fill('size', String(w.size || '').trim()); fill('amplifier', String(w.amplifier || '').trim()); } }
+    refreshSide();
+  }
   if (el.matches('[data-cb-f]') && (el.tagName === 'SELECT' || el.type === 'checkbox')) { if (applyField(el)) { S.dirty = true; H.render(); } else refreshSide(); }
   if (el.matches('[data-cb-assign]')) S.settings.assignees[el.dataset.cbAssign] = el.value;
   if (el.matches('[data-cb-price-f][type="checkbox"]')) setPath(S.settings, el.dataset.cbPriceF, el.checked);

@@ -69,7 +69,7 @@ const QUEUES = {
   },
   setup: {
     area: 'Contracts set up from Quoter',
-    sql: "SELECT id, COALESCE(contract_key, quote_number) AS key, 'Setting up the contract for ' || COALESCE(customer, 'a customer') AS what, attempts, error, created_at AS since, NULL AS who, status FROM contract_setups WHERE status != 'done' ORDER BY id DESC LIMIT 200",
+    sql: "SELECT id, COALESCE(contract_key, quote_number) AS key, 'Setting up the contract for ' || COALESCE(customer, 'a customer') AS what, attempts, error, created_at AS since, NULL AS who, status FROM contract_setups WHERE status != 'done' AND json_extract(steps, '$.resolved') IS NULL ORDER BY id DESC LIMIT 200",
     stopped: (r) => r.attempts >= 6,
     retry: "UPDATE contract_setups SET attempts = 0, next_at = NULL, error = NULL, status = CASE WHEN status = 'failed' THEN 'queued' ELSE status END WHERE id = ?",
   },

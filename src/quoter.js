@@ -566,6 +566,12 @@ export function plainer(html, level) {
     .replace(/<(?!\/?(p|h2|h3|ul|ol|li|strong|b|br)\b)[^>]+>/gi, '');
   return level >= 4 ? '' : h;
 }
+// The words alone, a paragraph a line, for the last try at a content block ScalePad keeps turning away.
+export function textOnly(html) {
+  const t = String(html || '').replace(/<img[^>]*>/gi, '').replace(/<\/(p|h\d|li|tr|div)>|<br\s*\/?>/gi, '\n').replace(/<\/t[hd]>/gi, ' | ').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').split('\n').map((x) => x.replace(/\s*\|\s*$/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  return t.map((x) => `<p>${x}</p>`).join('');
+}
 const refusedOutright = (err) => err?.upstream === 403;
 export { refusedOutright };
 
@@ -625,24 +631,28 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
   const tries = keys.length ? [[keys.find((k) => /before|intro|top|pre|head|open|start/i.test(k)) || keys[0]]] : BLOCK_KEYS.map((pair) => [pair[0]]);
   const reasons = [];
   for (const [key] of tries) {
-    for (let level = 0; level <= 3; level++) {
-      const body = level ? plainer(html, level) : html;
+    for (let level = 0; level <= 4; level++) {
+      const body = level === 4 ? textOnly(html) : level ? plainer(html, level) : html;
       const next = have ? JSON.parse(JSON.stringify(have)) : {};
       let placed = false;
       if (match) for (const k of Object.keys(next)) for (const b of next[k]) if (!placed && match.test(b.name)) { b.body = body; placed = true; }
       if (!placed) next[key] = [{ name, body }, ...(next[key] || [])];
       try {
         await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { method: 'PATCH', budget, body: { content_blocks: next } });
-        return { ok: true, key, level, note: level ? `${name} went ${level === 1 ? 'without its pictures' : 'without its formatting'}, as ScalePad turned it away.` : null };
+        return { ok: true, key, level, note: level ? `${name} went ${level === 1 ? 'without its pictures' : level === 4 ? 'as plain text' : 'without its formatting'}, as ScalePad turned it away.` : null };
       } catch (err) {
         if (err.outOfCalls) throw err;
-        reasons.push(String(err.message).slice(0, 160));
+        reasons.push(String(err.message).slice(0, 400));
         if (err.upstream === 403) continue;          // turned away outright: plainer
         break;                                       // anything else: the next section name, if there is one
       }
     }
   }
-  return { ok: false, note: `${name} couldn't go on the quote (${reasons.slice(-1)[0] || 'refused'}): add it in Quoter.` };
+  // Turned away whatever was sent, so not its content: the full exchange is kept to see why.
+  const outright = reasons.length && reasons.every((r) => /\(403/.test(r));
+  return { ok: false, note: outright
+    ? `${name} couldn't go on the quote: ScalePad turned every version of it away (even as plain text) without saying why, so fill it in on the quote in Quoter. What was sent and what came back are under Last refusals from ScalePad in Quote Creation, in the Sales tile's Quote settings.`
+    : `${name} couldn't go on the quote (${reasons.slice(-1)[0] || 'refused'}): add it in Quoter.` };
 }
 
 // ScalePad's address shape, from the contact's lines.

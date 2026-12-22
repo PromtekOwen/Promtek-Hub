@@ -15700,7 +15700,8 @@ function contractSetupsHtml() {
       ${differs}${fromQuote}
       <ul class="cs-steps">${steps}</ul>
       <div class="row">${x.state !== 'done' && x.state !== 'waiting' ? `<button class="btn small" data-cs-retry="${x.id}">${x.state === 'error' ? 'Try again' : 'Run it now'}</button>` : ''}
-        ${x.contractKey ? `<button class="btn secondary small" data-cs-check="${x.id}">Check it in Jira</button>` : ''}</div>
+        ${x.contractKey ? `<button class="btn secondary small" data-cs-check="${x.id}">Check it in Jira</button>` : ''}
+        ${x.state === 'progress' ? '' : `<button class="btn secondary small" data-cs-resolve="${x.id}" title="Take it off this list once it's been put right">Resolved</button>`}</div>
       ${checked}${tools}
     </li>`;
   };
@@ -15781,6 +15782,8 @@ async function contractsSettingsClick(event) {
   const busyBtn = async (btn, fn) => { btn.disabled = true; try { await fn(); } catch (err) { toast(err.message); } btn.disabled = false; };
   const csRetry = t('[data-cs-retry]');
   if (csRetry) return busyBtn(csRetry, async () => { const r = await api('/api/contracts/builder/retry', { method: 'POST', body: JSON.stringify({ id: Number(csRetry.dataset.csRetry) }) }); toast(r.status === 'done' ? `Set up as ${r.contractKey}` : r.error || 'Still going'); await contractSetupsReload(); render(); }).then(() => true);
+  const csResolve = t('[data-cs-resolve]');
+  if (csResolve) return busyBtn(csResolve, async () => { await api('/api/contracts/builder/resolve', { method: 'POST', body: JSON.stringify({ id: Number(csResolve.dataset.csResolve) }) }); toast('Taken off the list.'); csChecks.delete(Number(csResolve.dataset.csResolve)); await contractSetupsReload(); render(); }).then(() => true);
   const csCheck = t('[data-cs-check]');
   if (csCheck) return busyBtn(csCheck, async () => { const id = Number(csCheck.dataset.csCheck); csChecks.set(id, await api('/api/contracts/builder/check', { method: 'POST', body: JSON.stringify({ id }) }).catch((err) => ({ error: err.message }))); render(); }).then(() => true);
   const fixWith = (btn, body, done) => busyBtn(btn, async () => {
