@@ -158,9 +158,34 @@ function quotesHtml() {
       ${S.data.quoter?.connected ? `<button class="btn secondary" data-qs-check${S.checking ? ' disabled' : ''}>${S.checking ? 'Checking Quoter…' : 'Check Quoter'}</button>` : ''}
     </div>${checkNote()}${jiraMovesNote()}${staleNote()}${missingNote()}${eurNote()}`;
   const missing = S.showMissing ? missingTableHtml() : '';
-  if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p></div>${missing}`;
-  return `${filters}<div class="card qs-table-card">${tableHtml(rows)}
+  const elsewhere = elsewhereHtml(rows);
+  if (!rows.length) return `${filters}<div class="card"><p class="muted" style="margin:0">${(S.data.rows || []).length ? 'No quotes match.' : 'No quotes yet. They arrive here as Quoter sends them.'}</p>${elsewhere}</div>${missing}`;
+  return `${filters}<div class="card qs-table-card">${tableHtml(rows)}${elsewhere}
       <p class="help">${rows.length > 400 ? `The first 400 of ${rows.length}. ` : ''}Click a quote for its details, why its likelihood is what it is, and its history. Likelihood is worked out from how similar quotes have gone, unless sales set their own.</p></div>${missing}`;
+}
+// When searching: quotes that match but aren't in the list, and why (another country, removed, under another
+// quote with the same number, not sent, outside the period or the person or team chosen); or that nothing in
+// the hub matches at all.
+function whyNotListed(r) {
+  if (r.country !== S.country) return `on the ${r.country === 'sa' ? 'South Africa' : 'UK'} tab`;
+  if (r.hidden) return 'removed (under Removed)';
+  if (r.not_in_quoter) return 'not found in Quoter at the last check (under Not found in Quoter)';
+  if (r.dup_of) { const top = (S.data.rows || []).find((x) => x.id === r.dup_of); return `listed under ${top ? `${number(top)} ${top.name ? `(${top.name})` : ''}` : 'another quote'}, which has the same number and is further along`; }
+  if (r.stale && !S.showStale) return 'pending with no update for 2 months or more (shown by "Include them" above)';
+  if (!inPeriod(created(r))) return `${created(r) ? `dated ${created(r)}` : 'with no date'}, outside ${periodName()}`;
+  if (S.owner && r.owner_name !== S.owner) return `quoted by ${r.owner_name || 'nobody named'}, not ${S.owner}`;
+  if (S.team && r.team_now !== S.team) return `for ${TEAM_NAMES[r.team_now] || 'no'} team, not the team chosen`;
+  if (notSent(r) && S.status !== 'draft' && S.status !== 'published') return r.status === 'draft' ? 'a Draft in the hub (under Drafts)' : 'published but not sent, as far as the hub knows (under Published)';
+  return `${STATUS_NAMES[r.status] || r.status || 'no status'}, not the status chosen`;
+}
+function elsewhereHtml(rows) {
+  const q = S.search.trim().toLowerCase();
+  if (!q || S.status === 'removed') return '';
+  const listed = new Set(rows.map((r) => r.id));
+  const others = (S.data?.rows || []).filter((r) => !listed.has(r.id) && matches(r, q));
+  if (!others.length) return rows.length ? '' : `<p class="help">Nothing in the hub matches "${esc(S.search.trim())}" at all. Check Quoter reads every quote in Quoter and adds any that are missing.</p>`;
+  return `<div class="qs-elsewhere"><p class="help" style="margin-bottom:.3rem">${others.length === 1 ? 'One more quote matches' : `${others.length} more quotes match`} but ${others.length === 1 ? 'isn\'t' : 'aren\'t'} listed here:</p>
+    <ul class="help" style="margin-top:0">${others.slice(0, 20).map((r) => `<li><button type="button" class="linklike" data-qs-open="${r.id}">${esc(number(r))}</button>${r.name ? ` ${esc(r.name)}` : ''}: ${esc(whyNotListed(r))}</li>`).join('')}</ul></div>`;
 }
 function tableHtml(rows) {
   const body = rows.slice(0, 400).map((r) => {

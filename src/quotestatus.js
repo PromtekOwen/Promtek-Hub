@@ -448,6 +448,7 @@ const SWEEP_EVERY = 60 * 60 * 1000;
 const MAP_VERSION = 5;
 const PULL_CALLS = 25;
 const DETAILS_PER_RUN = 12;
+const UNSENT_PER_RUN = 6;
 
 // Reads quotes from ScalePad's Quoter API, newest changes first, and saves each as a webhook delivery
 // would: so statuses (Draft, Published, Sent, Won, Lost, Expired), totals and dates follow Quoter even
@@ -473,48 +474,91 @@ export async function pullFromQuoter(env, { force = false, check = false, calls 
   const budget = { left: calls };
   const out = { read: 0, saved: 0, details: 0 };
   const full = st.full || null;
-  let cursor = full ? full.cursor : st.backfillDone ? null : st.cursor || null;
   let newest = st.newest || null;
   // Contract drafts made in Quoter and waiting for the number Quoter gives them when they're published.
   const drafts = new Set(((await env.DB.prepare("SELECT quoter_id FROM contract_drafts WHERE quoter_id IS NOT NULL AND status != 'done'").all().catch(() => ({ results: [] }))).results || []).map((x) => String(x.quoter_id)));
+  const save = async (q2) => {
+    await saveFromQuoter(env, q2);
+    out.saved++;
+    if (q2.number && drafts.has(String(q2.id))) await (await import('./contractsetup.js')).numberFromRead(env, q2.id, q2.number).catch(() => {});
+  };
+  const readPage = async (sort, cursor) => {
+    const q = new URLSearchParams({ sort, page_size: String(st.pageSize || 100), ...(cursor ? { cursor } : {}) });
+    const data = await SP.sp(env, `/quotes?${q}`, { budget });
+    const pg = SP.page(data);
+    if (!st.sample && pg.rows[0]) st.sample = Object.keys(pg.rows[0]).slice(0, 60);
+    return pg;
+  };
   try {
-    for (;;) {
-      // A full read goes newest-created first, so it can stop at the quotes made before tracking starts.
-      const q = new URLSearchParams({ sort: full ? '-created_at' : '-updated_at', page_size: String(st.pageSize || 100), ...(cursor ? { cursor } : {}) });
-      const data = await SP.sp(env, `/quotes?${q}`, { budget });
-      const { rows, next, total } = SP.page(data);
-      // Only quotes made since tracking began are read, so the count here is roughly how many there are to read.
-      if (full && !full.total) full.total = (await env.DB.prepare("SELECT COUNT(*) AS n FROM quoter_quotes WHERE quoter_id IS NOT NULL").first().catch(() => null))?.n || total || null;
-      if (!st.sample && rows[0]) st.sample = Object.keys(rows[0]).slice(0, 60);
-      let older = false, reachedStart = false;
-      for (const raw of rows) {
-        const q2 = SP.toHookShape(raw);
-        out.read++;
-        if (!q2.id || q2.draftRevision) continue;
-        if (!full && st.backfillDone && st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
-        if (full && beforeTracking(q2.created_at)) { reachedStart = true; break; }
-        if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
-        await saveFromQuoter(env, q2);
-        out.saved++;
-        if (q2.number && drafts.has(String(q2.id))) await (await import('./contractsetup.js')).numberFromRead(env, q2.id, q2.number).catch(() => {});
+    // First, every run: what's changed since the last read, newest changes first. This goes on while a full
+    // check or the hourly sweep is under way too, so a quote made or sent meanwhile isn't left waiting for it.
+    if (st.backfillDone) {
+      let cursor = null;
+      for (;;) {
+        const { rows, next } = await readPage('-updated_at', cursor);
+        let older = false;
+        for (const raw of rows) {
+          const q2 = SP.toHookShape(raw);
+          out.read++;
+          if (!q2.id || q2.draftRevision) continue;
+          if (st.newest && q2.updated_at && q2.updated_at <= st.newest) { older = true; break; }
+          if (beforeTracking(q2.created_at)) continue;
+          if (q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
+          await save(q2);
+        }
+        cursor = next;
+        if (older || !next || !rows.length) break;
       }
-      cursor = next;
-      if (full) { full.cursor = next; full.read += rows.length; }
-      else if (!st.backfillDone) st.cursor = next;
-      if (older || reachedStart || !next || !rows.length) {
+      st.newest = newest;
+    }
+    // Quoter doesn't count sending a quote (or the customer opening it) as a change, so quotes the hub still has
+    // as Draft or Published-not-sent, from the last month, are each read again: a few each run, newest first.
+    if (st.backfillDone) {
+      const since = new Date(Date.now() - 31 * 86_400_000).toISOString();
+      const { results: unsent } = await env.DB.prepare(`SELECT quoter_id FROM quoter_quotes WHERE quoter_id IS NOT NULL AND hidden = 0 AND created_at >= ?
+          AND (status = 'draft' OR (status = 'pending' AND lower(COALESCE(stage, '')) IN ('published', 'draft'))) ORDER BY created_at DESC LIMIT ?`).bind(since, UNSENT_PER_RUN).all().catch(() => ({ results: [] }));
+      for (const u of unsent) {
+        if (budget.left <= 1) break;
+        try {
+          const raw = await SP.sp(env, `/quotes/${encodeURIComponent(u.quoter_id)}`, { budget });
+          const q2 = SP.toHookShape(raw?.data || raw);
+          if (q2.id && !q2.draftRevision) { out.rechecked = (out.rechecked || 0) + 1; await save(q2); }
+        } catch (err) { if (err.outOfCalls) throw err; }
+      }
+    }
+    // Then a full read (the first one, a check, or the hourly sweep), carrying on where it left off. It goes
+    // newest-created first, so it can stop at the quotes made before tracking starts.
+    if (full || !st.backfillDone) {
+      let cursor = full ? full.cursor : st.cursor || null;
+      for (;;) {
+        const { rows, next, total } = await readPage(full ? '-created_at' : '-updated_at', cursor);
+        if (full && !full.total) full.total = (await env.DB.prepare("SELECT COUNT(*) AS n FROM quoter_quotes WHERE quoter_id IS NOT NULL").first().catch(() => null))?.n || total || null;
+        let reachedStart = false;
+        for (const raw of rows) {
+          const q2 = SP.toHookShape(raw);
+          out.read++;
+          if (!q2.id || q2.draftRevision) continue;
+          if (full && beforeTracking(q2.created_at)) { reachedStart = true; break; }
+          // The first read sets where "changed since" starts; a full read after that leaves it alone.
+          if (!st.backfillDone && q2.updated_at && (!newest || q2.updated_at > newest)) newest = q2.updated_at;
+          await save(q2);
+        }
+        cursor = next;
+        if (full) { full.cursor = next; full.read += rows.length; } else st.cursor = next;
         if (reachedStart || !next || !rows.length) {
           st.backfillDone = true;
           if (full) { st.lastFullCheck = full.started; st.lastFullCount = full.read; st.full = null; out.checked = true; }
+          break;
         }
-        break;
       }
+      if (!st.newest) st.newest = newest;
     }
-    st.newest = newest;
     st.error = null;
   } catch (err) {
     if (!err.outOfCalls) st.error = String(err.message).slice(0, 300);
     // ScalePad failing on its own side over a page of 100 quotes: smaller pages from then on.
     if (err.upstream >= 500 && (st.pageSize || 100) > 25) st.pageSize = Math.max(25, Math.floor((st.pageSize || 100) / 2));
+    if (st.backfillDone && newest && (!st.newest || newest > st.newest)) st.newest = newest;
   }
   // Lines, for the invoicing milestones: quotes changed since their lines were read, the biggest first
   // (once a check has finished, so it isn't slowed down).
