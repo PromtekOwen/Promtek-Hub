@@ -373,4 +373,5 @@ export const FEATURES = [
   f('contracts', 'csresolve', 'Contracts set up from Quoter can be marked Resolved, taking them off the list (and the Contract builder and Jira queue) once put right by hand', '2026-11-28'),
   f('contracts', 'cbadmins', 'Hub admins and the Service contracts tile\'s admins can be chosen for any item in Prices and people, for the UK or South Africa', '2026-11-28'),
   f('jobs', 'nocancelled', 'Cancelled orders, categories and sub-tasks, and categories deleted in Jira, are left out of Quick tasks, the Jobs tile, WIP, invoicing, capacity, the log-time picker and documentation chasing', '2026-11-28'),
+  f('psc', 'resolveany', 'Resolved [Promtek] is offered on a ticket\'s status menu from any open status, and the Admin status is offered to Management only, across the hub', '2026-11-28'),
 ];

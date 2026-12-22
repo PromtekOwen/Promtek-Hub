@@ -1331,7 +1331,7 @@ export async function moves(env, viewer, key) {
 export async function move(env, viewer, { key, to }) {
   const name = String(to || '').trim();
   if (!name) throw refuse('Choose where to move it.');
-  if (!statusAllowed(viewer, name)) throw refuse('Only admins can move an item to Admin.', 403);
+  if (!statusAllowed(viewer, name)) throw refuse('Only Management can move an item to Admin.', 403);
   const offered = await moves(env, viewer, key);
   if (!offered.moves.includes(name)) throw refuse(`Jira doesn't offer a move to ${name} from ${offered.status || 'where it is'}.`, 409);
   const r = await edit(env, viewer, { key: offered.key, changes: { status: name } });

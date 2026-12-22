@@ -128,7 +128,8 @@ export async function jiraFetch(env, path, init = {}) {
 
 // The Admin status is for admins: nobody else is offered a move to it.
 export const adminOnlyStatus = (name) => String(name || '').trim().toLowerCase() === 'admin';
-export const statusAllowed = (viewer, name) => Boolean(viewer?.isAdmin) || !adminOnlyStatus(name);
+// The Admin status is offered to Management only (the hub still steps through it itself where Jira's workflow needs it).
+export const statusAllowed = (viewer, name) => !adminOnlyStatus(name) || Boolean(viewer?.groups?.includes('management'));
 
 // ---------- which projects the hub works with ----------
 // Customer projects are the ones in the two customer categories. Any project

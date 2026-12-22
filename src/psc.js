@@ -631,7 +631,8 @@ async function readContext(env) {
   // Items in the Admin status are kept for the contracts tile, but aren't PSC work to show here.
   // Turned into a quote or sent to Condor Dev (or on its way): no longer PSC work, here or in the alerts.
   const gone = new Set(handed.flatMap((h) => [h.issue_key, h.source_key]).filter(Boolean));
-  const shown = pairCopies(items, match).filter((r) => !HIDDEN_STATUSES.includes(String(r.status || '').trim().toLowerCase()))
+  const known = new Map(((await env.DB.prepare("SELECT issue_key, copy_key FROM psc_copy_requests WHERE status = 'copied' AND copy_key IS NOT NULL").all().catch(() => ({ results: [] }))).results || []).map((r) => [r.issue_key, r.copy_key]));
+  const shown = pairCopies(items, match, known).filter((r) => !HIDDEN_STATUSES.includes(String(r.status || '').trim().toLowerCase()))
     .filter((r) => !gone.has(r.issue_key) && !gone.has(r.source?.issue_key));
   return { settings, items: shown, actions, match, projects, contracts, tokens, emps, bankHolidays, holderTime };
 }
@@ -645,7 +646,9 @@ const SYNCED_NOTE = /^\s*(?:message|comment) originally posted in [A-Z][A-Z0-9_]
 const commentText = (s) => sameText(String(s || '').replace(SYNCED_NOTE, ''));
 // The same comment, allowing for one copy of it being cut shorter than the other.
 const sameStart = (a, b) => { const n = Math.min(a.length, b.length, 300); return n > 0 ? a.slice(0, n) === b.slice(0, n) : a === b; };
-export function pairCopies(items, match) {
+// known: copies the hub has already found by link (original key → copy key), for an original whose own links
+// haven't been read since.
+export function pairCopies(items, match, known = new Map()) {
   const byKey = new Map(items.map((r) => [r.issue_key, r]));
   const taken = new Set();
   const out = items.map((r) => ({ ...r }));
@@ -655,6 +658,7 @@ export function pairCopies(items, match) {
     const customer = r.org.split(' | ').map(match).find(Boolean) || null;
     let links = [];
     try { links = JSON.parse(r.links || '[]'); } catch { /* none */ }
+    if (known.get(r.issue_key)) links = [known.get(r.issue_key), ...links];
     let copy = links.map((k) => outByKey.get(k)).find((c) => c && c.project_key !== PSC_PROJECT && !taken.has(c.issue_key));
     if (!copy) {
       // The copy's own links can point back at the original too.
@@ -670,6 +674,8 @@ export function pairCopies(items, match) {
     }
     r.hidden = true;
     r.uncopied = !copy;
+    // A copy found but not among the items read (another type, say): the original is shown, as copied.
+    if (!copy && known.get(r.issue_key)) { r.copiedTo = known.get(r.issue_key); r.uncopied = false; r.hidden = false; }
   }
   return out;
 }
@@ -889,14 +895,16 @@ export async function pickUp(env, viewer, key) {
 }
 
 // The statuses Jira allows a ticket to move to from where it is. Resolving has its own button,
-// which asks for the root cause; Admin is only for admins.
+// which asks for the root cause; Admin is only for Management. Resolved [Promtek] is offered from any open
+// status: where Jira's workflow has no step straight there, the hub goes through Admin itself.
 export async function moves(env, viewer, key) {
   mustSee(viewer);
   const row = await rowFor(env, key);
   const { transitions = [] } = (await jira(env, `/rest/api/3/issue/${encodeURIComponent(row.issue_key)}/transitions`)) || {};
   const names = [...new Set(transitions.map((t) => t.to?.name || t.name).filter(Boolean))]
     .filter((n) => n !== row.status && n.toLowerCase() !== RESOLVE_TO.toLowerCase() && statusAllowed(viewer, n));
-  const resolveTo = transitions.map((t) => t.to?.name || t.name).find((n) => n && n.toLowerCase() === RESOLVE_TO.toLowerCase()) || null;
+  const resolved = row.done || RESOLVED_STATUSES.includes(row.status) || String(row.status || '').toLowerCase() === RESOLVE_TO.toLowerCase();
+  const resolveTo = resolved ? null : RESOLVE_TO;
   return { key: row.issue_key, status: row.status, moves: names, resolveTo };
 }
 
@@ -905,7 +913,7 @@ export async function move(env, viewer, { key, to }) {
   const row = await rowFor(env, key);
   const name = String(to || '').trim();
   if (!name) throw Object.assign(new Error('Choose where to move it.'), { status: 400 });
-  if (!statusAllowed(viewer, name)) throw Object.assign(new Error('Only admins can move a ticket to Admin.'), { status: 403 });
+  if (!statusAllowed(viewer, name)) throw Object.assign(new Error('Only Management can move a ticket to Admin.'), { status: 403 });
   if (name.toLowerCase() === RESOLVE_TO.toLowerCase()) throw Object.assign(new Error('Use Resolve, so the root cause is recorded.'), { status: 400 });
   const { moves: allowed } = await moves(env, viewer, key);
   if (!allowed.includes(name)) throw Object.assign(new Error(`Jira doesn't offer a move to ${name} from ${row.status || 'where it is'}.`), { status: 409 });
@@ -1243,7 +1251,12 @@ export async function makeCopy(env, b, key, by = 'The hub') {
   }
   // Already linked to something in that project: that's its copy.
   const linked = (f.issuelinks || []).map((l) => l.outwardIssue?.key || l.inwardIssue?.key).find((k) => k && k.startsWith(`${target.key}-`));
-  if (linked) { await noteCopy(env, key, { org: orgs.join(' | '), project_key: target.key, status: 'copied', copy_key: linked, error: null, requested_by: by, requested_at: at }); return { already: linked }; }
+  if (linked) {
+    await noteCopy(env, key, { org: orgs.join(' | '), project_key: target.key, status: 'copied', copy_key: linked, error: null, requested_by: by, requested_at: at });
+    // Both read now, so the tile pairs them straight away rather than at the next sync.
+    for (const k of [linked, key]) await refreshOne(env, b, k).catch((err) => console.warn(`PSC ${k} not read:`, err.message));
+    return { already: linked };
+  }
   await b.call(`/rest/api/3/issue/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ fields: { [AUTOMATION_FIELD]: { id: String(target.id) } } }) });
   b.tick();
   const res = await fetch(`${COPY_URL(env)}?recipeId=${encodeURIComponent(COPY_RECIPE(env))}&issueId=${encodeURIComponent(key)}`, { method: 'POST', headers: { token: env.COPYSYNC_TOKEN } });
