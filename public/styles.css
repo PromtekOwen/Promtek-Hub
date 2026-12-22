@@ -4594,3 +4594,6 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .ord-table td:nth-child(4) { min-width: 0; }
 .ord-progress { max-width: none; }
 .ord-feed li { overflow-wrap: anywhere; }
+.qt-table th.qt-score { font-size: .78rem; line-height: 1.2; max-width: 7rem; white-space: normal; }
+.qt-table td.qt-score select { min-width: 3.6rem; }
+.qt-table .qt-elo { font-weight: 700; }

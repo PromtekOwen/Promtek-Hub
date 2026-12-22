@@ -1070,11 +1070,14 @@ const QT_KINDS = {
   // Pending quotes with no expected month: a team lead's own team's, or both for sales and developers.
   expectedMonth: { one: 'Quote needing expected order month', many: 'Quotes needing expected order month', title: 'Quotes with no expected order month',
     help: 'Pending quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
+  // Open job categories quoted without a difficulty: Service's lead sees Service jobs, Projecting's lead Projecting and Condor jobs.
+  difficulty: { one: 'job needs a difficulty rating', many: 'jobs need a difficulty rating', title: 'Jobs with no difficulty rating',
+    help: 'Open job categories that were quoted without a difficulty. Score each area from 1 (simple) to 5 (very hard), then Save: XP already earned is recalculated at the new job ELO, and Jira is updated.' },
 };
 const qtSource = (kind) => QT_KINDS[kind]?.source || kind;
 // UK or South Africa, for whoever has tasks from both; remembered on this device.
 let qtCountry = (() => { try { return localStorage.getItem('hub-qt-country') || ''; } catch { return ''; } })();
-const qtRegionOf = (kind, x) => (kind === 'targetEnd' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
+const qtRegionOf = (kind, x) => (kind === 'targetEnd' || kind === 'difficulty' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
 const qtRegions = () => [...new Set(Object.keys(QT_KINDS).flatMap((k) => (homeTasks?.[qtSource(k)] || []).map((x) => qtRegionOf(qtSource(k), x))).filter(Boolean))];
 const qtList = (kind) => {
   const team = QT_KINDS[kind]?.team;
@@ -1099,7 +1102,12 @@ function quickTasksSlideHtml() {
 function quickTasksOpen(kind) {
   const d = QT_KINDS[kind];
   const list = qtList(kind);
-  const row = (x) => kind === 'targetEnd'
+  const scoreSel = (x, k, l) => `<select data-qt-score="${k}" aria-label="${esc(l)} for ${esc(x.key)}"><option value="">–</option>${[1, 2, 3, 4, 5].map((v) => `<option>${v}</option>`).join('')}</select>`;
+  const row = (x) => kind === 'difficulty'
+    ? `<tr data-qt-row="${esc(x.id)}"><td><strong>${esc(x.key)}</strong> ${esc(DISCIPLINE_NAMES[x.discipline] || '')}<small class="muted">${esc(x.order)} ${esc(x.title)}${x.customer ? ` · ${esc(x.customer)}` : ''}${x.team ? '' : ' · no team set'}</small></td>
+        ${SCORE_LABELS.map(([k, l]) => `<td class="qt-score">${scoreSel(x, k, l)}</td>`).join('')}
+        <td class="num qt-elo">—</td><td><button class="btn small" data-qt-diff="${esc(x.id)}" disabled>Save</button></td><td class="qt-done" aria-live="polite"></td></tr>`
+    : kind === 'targetEnd'
     ? `<tr data-qt-row="${esc(x.key)}"><td><strong>${esc(x.order)}</strong><small class="muted">${esc(x.org || '')}${x.title ? ` · ${esc(x.title)}` : ''}</small></td>
         <td>${esc(x.terms || '')}<small class="muted">${esc(x.key)}</small></td><td class="num">${qtMoney(x.value, x.region)}</td>
         <td><input type="date" data-qt-te="${esc(x.key)}" aria-label="Target End for ${esc(x.key)}"></td><td class="qt-done" aria-live="polite"></td></tr>`
@@ -1111,9 +1119,9 @@ function quickTasksOpen(kind) {
   host.className = 'modal-backdrop';
   host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title" data-qt-kind="${esc(kind)}">
       <h2 id="qt-title" style="margin-top:0">${esc(d.title)}${qtCountry && qtRegions().length > 1 ? ` <span class="muted">(${qtCountry === 'sa' ? 'South Africa' : 'UK'})</span>` : ''}</h2>
-      <p class="help">${esc(d.help)} Each one saves as soon as it's entered.</p>
-      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th>'}<th></th></tr></thead>
-      <tbody>${list.map(row).join('') || `<tr><td colspan="${kind === 'targetEnd' ? 5 : 6}" class="muted">None left.</td></tr>`}</tbody></table></div>
+      <p class="help">${esc(d.help)}${kind === 'difficulty' ? '' : ' Each one saves as soon as it\'s entered.'}</p>
+      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'difficulty' ? `<th>Job</th>${SCORE_LABELS.map(([, l]) => `<th class="qt-score">${esc(l)}</th>`).join('')}<th class="num">Job ELO</th><th></th>` : kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th>'}<th></th></tr></thead>
+      <tbody>${list.map(row).join('') || `<tr><td colspan="${kind === 'difficulty' ? 8 : kind === 'targetEnd' ? 5 : 6}" class="muted">None left.</td></tr>`}</tbody></table></div>
       <div class="modal-actions"><button class="btn secondary" data-qt-close>Done</button></div></div>`;
   document.body.appendChild(host);
   host.querySelector('input')?.focus();
@@ -1135,6 +1143,16 @@ document.addEventListener('change', async (event) => {
       else { team.closest('td').textContent = team.value === 'service' ? 'Service' : 'Projecting'; mark.innerHTML = '<span class="good">Team saved</span>'; }
       if (currentRoute() === '#/') homeFeedMount();
     } catch (err) { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; team.disabled = false; }
+    return;
+  }
+  // A difficulty score: the job ELO shown as soon as all four are in, and Save ready.
+  const sc = event.target.closest?.('[data-qt-score]');
+  if (sc) {
+    const tr = sc.closest('tr');
+    const scores = Object.fromEntries([...tr.querySelectorAll('[data-qt-score]')].map((x) => [x.dataset.qtScore, Number(x.value) || null]));
+    const ready = SCORE_LABELS.every(([k]) => scores[k]);
+    tr.querySelector('.qt-elo').textContent = ready ? n(Math.round(eloFromScores(scores))) : '—';
+    tr.querySelector('[data-qt-diff]').disabled = !ready;
     return;
   }
   const el = event.target.closest?.('[data-qt-te], [data-qt-month]');
@@ -1361,6 +1379,21 @@ document.addEventListener('click', (event) => {
     return true;
   }
   if (t('[data-qt-close]')) { t('[data-qt-close]').closest('.modal-backdrop').remove(); return; }
+  if (t('[data-qt-diff]')) {
+    const b = t('[data-qt-diff]');
+    const tr = b.closest('tr');
+    const mark = tr.querySelector('.qt-done');
+    const scores = Object.fromEntries([...tr.querySelectorAll('[data-qt-score]')].map((x) => [x.dataset.qtScore, Number(x.value) || null]));
+    b.disabled = true; mark.textContent = 'Saving…';
+    api('/api/jobs/difficulty', { method: 'POST', body: JSON.stringify({ categoryId: b.dataset.qtDiff, scores }) }).then((r) => {
+      homeTasks.difficulty = (homeTasks.difficulty || []).filter((x) => x.id !== b.dataset.qtDiff);
+      tr.querySelectorAll('select').forEach((x) => { x.disabled = true; });
+      mark.innerHTML = `<span class="good">${r.status === 'approved' ? 'Saved' : 'Sent for approval'}</span>`;
+      tr.classList.add('qt-saved');
+      if (currentRoute() === '#/') homeFeedMount();
+    }).catch((err) => { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; b.disabled = false; });
+    return true;
+  }
   if (t('[data-feed-dismiss]')) return homeFeedDismiss(t('[data-feed-dismiss]').dataset.feedDismiss);
   if (t('[data-feed-read]')) return homeFeedRead(t('[data-feed-read]').closest('li'));
   if (t('[data-form-open]')) return formOpen(t('[data-form-open]').dataset.formOpen);

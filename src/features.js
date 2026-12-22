@@ -366,4 +366,5 @@ export const FEATURES = [
   f('jobs', 'fileonlytypes', 'New kinds of job document can be attached-files-only, and a document\'s group is picked from those there are or typed new', '2026-11-28'),
   f('jobs', 'doclearn', 'The kinds given to job files teach the hub where each kind of document is found: shown in the Jobs settings, and suggested for files with none', '2026-11-28'),
   f('jobs', 'orders', 'Accepted quotes from Quoter are set up as orders in Jira by the hub, in place of the Zaps, with a test run and a preview in the Jobs settings', '2026-11-28'),
+  f('general', 'qtdifficulty', 'Quick tasks list open jobs with no difficulty rating for their team\'s lead (Service, or Projecting with Condor), scored and saved there', '2026-11-28'),
 ];
