@@ -94,8 +94,13 @@ export async function builder(env, viewer) {
     env.DB.prepare("SELECT * FROM contract_setups WHERE json_extract(steps, '$.resolved') IS NULL ORDER BY id DESC LIMIT 60").all(),
   ]);
   const mine = countriesOf(viewer);
-  const people = canSet(viewer) ? (await env.DB.prepare("SELECT account_id, name, chart_sa FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%' ORDER BY name").all()).results
-    .map((e) => ({ accountId: e.account_id, name: e.name, country: e.chart_sa ? 'sa' : 'uk' })) : [];
+  // Hub admins and the Service contracts tile's admins can be given items in either country.
+  const people = canSet(viewer) ? await (async () => {
+    const rows = (await env.DB.prepare("SELECT account_id, name, email, chart_sa FROM employees WHERE active = 1 AND account_id NOT LIKE 'pending%' ORDER BY name").all()).results;
+    const hubAdmins = new Set((env.ADMIN_EMAILS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean));
+    const tileAdmins = await (async () => { const { loadAccessConfig } = await import('./permissions.js'); const c = await loadAccessConfig(env); return new Set(Array.isArray(c?.tileAdmins?.contracts) ? c.tileAdmins.contracts : []); })().catch(() => new Set());
+    return rows.map((e) => ({ accountId: e.account_id, name: e.name, country: e.chart_sa ? 'sa' : 'uk', admin: hubAdmins.has(String(e.email || '').toLowerCase()) || tileAdmins.has(e.account_id) }));
+  })() : [];
   return {
     canSet: canSet(viewer), canRemake: Boolean(viewer.can?.developer), people, quoterOn: await (async () => { const Q = await import('./quoter.js'); return Q.configured(env) && Boolean((await Q.settings(env)).enabled); })().catch(() => false), today: londonDate(), tiers: P.TIERS, invoicing: Object.entries(P.INVOICING).map(([k, v]) => [k, v.label]),
     prices: Object.fromEntries(mine.map((c) => [c, settings[c].prices])),

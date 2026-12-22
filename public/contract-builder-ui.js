@@ -100,7 +100,8 @@ function pastSpecs() {
 function pastValues(list, key) {
   const mine = S.spec?.projectKey;
   const specs = pastSpecs();
-  const ordered = [...specs.filter((x) => mine && x.projectKey === mine), ...specs.filter((x) => !mine || x.projectKey !== mine)];
+  // This contract's own rows first (so a second line can reuse the first), then this customer's, then everyone's.
+  const ordered = [S.spec || {}, ...specs.filter((x) => mine && x.projectKey === mine), ...specs.filter((x) => !mine || x.projectKey !== mine)];
   const seen = new Map();
   for (const sp of ordered) for (const row of sp[list] || []) {
     const v = String(row?.[key] ?? '').trim();
@@ -173,6 +174,7 @@ function editorHtml() {
       <div class="row cb-miles">${field('Miles each way', input('milesEachWay', s.milesEachWay, 'number', 'min="0" step="0.1"'))}<button class="btn secondary" data-cb-miles="1">Work out from the address</button></div>
     </section>
     <section class="card"><h2 style="margin-top:0">Covered by the contract</h2>${pastListsHtml()}
+      <p class="help">Equipment and weighers entered on any contract are offered in these fields' drop-downs from then on, this customer's first.</p>
       <h3>Equipment</h3>${equipment}<p><button class="btn secondary" data-cb-add="equipment">Add equipment</button></p>
       <h3>Weighers</h3>${weighers}<p><button class="btn secondary" data-cb-add="weighers">Add a weigher</button></p>
       <h3>Service and calibration schedule</h3>
@@ -421,7 +423,8 @@ function settingsHtml() {
   const pf = (path, value, type = 'number', step = '0.01') => `<input type="${type}" ${type === 'number' ? `step="${step}"` : ''} data-cb-price-f="${path}" value="${esc(value ?? '')}">`;
   const tierRows = [['token', 'Token price'], ['hourly', 'Engineer an hour'], ['mileage', 'A mile'], ['phone', 'Phone support'], ['tokens', 'Tokens included', '1'],
     ['serviceVisits', 'Service visits', '1'], ['calibrationVisits', 'Calibration visits', '1'], ['response', 'Callout response', 'text'], ['terms', 'Payment terms', 'text'], ['cover', 'Support cover', 'text']];
-  const people = d.people.filter((p) => p.country === c);
+  // This country's people, then admins from the other country, who can be given anything.
+  const people = [...d.people.filter((p) => p.country === c), ...d.people.filter((p) => p.country !== c && p.admin).map((p) => ({ ...p, name: `${p.name} (${p.country === 'sa' ? 'South Africa' : 'UK'})` }))];
   return `<div class="row cb-top"><button class="btn secondary" data-cb-back="1">All contracts</button>
       ${Object.keys(d.settings).length > 1 ? `<select data-cb-set-country>${Object.keys(d.settings).map((k) => `<option value="${k}"${k === c ? ' selected' : ''}>${k === 'sa' ? 'South Africa' : 'UK'}</option>`).join('')}</select>` : ''}</div>
     <section class="card"><h2 style="margin-top:0">Prices (${c === 'sa' ? 'rand' : 'pounds'})</h2>
