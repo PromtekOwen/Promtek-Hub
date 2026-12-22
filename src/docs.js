@@ -213,6 +213,23 @@ export const BUILDER = { kinds: FIELD_KINDS, header: HEADER_FIELDS, disciplines:
 // Every category the Jobs tile reads is noted here, so documents can be chased once it's
 // finished and gone from the list. Categories made from the day this started have their
 // usual documents ticked; older ones only have what a lead ticks.
+// Categories gone from the jobs: cancelled ones, those under a cancelled order, and ones no longer under an
+// order the jobs list read (deleted in Jira). Their documents stop being asked for.
+export const GONE_STATUS = 'Deleted in Jira';
+const LIVE_SQL = "lower(COALESCE(c.status, '')) NOT LIKE '%cancel%' AND COALESCE(c.status, '') != 'Deleted in Jira'";
+export async function noteGone(env, { cancelledOrders = [], cancelledCats = [], seenUnder = new Map() } = {}) {
+  const stmts = [];
+  for (const part of chunk(cancelledOrders, 80)) stmts.push(env.DB.prepare(`UPDATE doc_categories SET status = 'Cancelled' WHERE epic_key IN (${marks(part.length)})`).bind(...part));
+  for (const part of chunk(cancelledCats, 80)) stmts.push(env.DB.prepare(`UPDATE doc_categories SET status = 'Cancelled' WHERE category_id IN (${marks(part.length)})`).bind(...part));
+  const keys = [...seenUnder.keys()];
+  for (const part of chunk(keys, 80)) {
+    const { results } = await env.DB.prepare(`SELECT category_id, epic_key FROM doc_categories WHERE epic_key IN (${marks(part.length)}) AND COALESCE(status, '') != ?`).bind(...part, GONE_STATUS).all();
+    const gone = results.filter((r) => !seenUnder.get(r.epic_key)?.has(String(r.category_id))).map((r) => String(r.category_id));
+    for (const g of chunk(gone, 80)) stmts.push(env.DB.prepare(`UPDATE doc_categories SET status = ? WHERE category_id IN (${marks(g.length)})`).bind(GONE_STATUS, ...g));
+  }
+  for (const part of chunk(stmts, 50)) await env.DB.batch(part);
+}
+
 export async function noteCategories(env, cats) {
   if (!cats?.length) return;
   let from = await getState(env, 'docs_from').catch(() => null);
@@ -768,9 +785,9 @@ export async function mine(env, viewer) {
   if (!viewer?.accountId || !canSee(viewer)) return { orders: [], count: 0 };
   const { results: cats } = await env.DB.prepare(
     `SELECT DISTINCT c.* FROM doc_categories c JOIN doc_needs n ON n.category_id = c.category_id
-      WHERE c.assignee = ? OR c.staff LIKE ? OR c.category_id IN (
+      WHERE ${LIVE_SQL} AND (c.assignee = ? OR c.staff LIKE ? OR c.category_id IN (
         SELECT l.issue_id FROM xp_ledger l WHERE l.account_id = ?
-        UNION SELECT j.parent_id FROM xp_ledger l JOIN jobs j ON j.issue_id = l.issue_id WHERE l.account_id = ? AND j.parent_id IS NOT NULL)`
+        UNION SELECT j.parent_id FROM xp_ledger l JOIN jobs j ON j.issue_id = l.issue_id WHERE l.account_id = ? AND j.parent_id IS NOT NULL))`
   ).bind(viewer.accountId, `%"${viewer.accountId}"%`, viewer.accountId, viewer.accountId).all().catch(() => ({ results: [] }));
   const country = await scopeFor(env, viewer, 'jobs');
   const seen = cats.filter((c) => country.sees({ project: c.epic_key || c.category_key, keys: [c.epic_key, c.category_key] }));
@@ -784,7 +801,7 @@ export async function weeklyLeads(env) {
   if (new Date(`${today}T12:00:00Z`).getUTCDay() !== 1) return { skipped: 'Only on Mondays' };
   if ((await getState(env, 'docs_weekly')) === today) return { skipped: 'Sent already' };
   await setState(env, 'docs_weekly', today);
-  const { results: cats } = await env.DB.prepare('SELECT DISTINCT c.* FROM doc_categories c JOIN doc_needs n ON n.category_id = c.category_id').all();
+  const { results: cats } = await env.DB.prepare(`SELECT DISTINCT c.* FROM doc_categories c JOIN doc_needs n ON n.category_id = c.category_id WHERE ${LIVE_SQL}`).all();
   const outstanding = await outstandingFor(env, cats.map((c) => c.category_id));
   const teams = new Map();
   for (const c of cats.filter((x) => outstanding.get(x.category_id)?.length)) {
@@ -836,7 +853,7 @@ export async function mustAllowDone(env, issueKeyOrId) {
 
 // An order's Documentation Check Phase can't be done while any of its categories' documents aren't finished.
 export async function mustAllowOrderDone(env, epicKey) {
-  const cats = (await env.DB.prepare('SELECT category_id, category_key FROM doc_categories WHERE epic_key = ?').bind(String(epicKey)).all().catch(() => ({ results: [] }))).results || [];
+  const cats = (await env.DB.prepare(`SELECT category_id, category_key FROM doc_categories c WHERE epic_key = ? AND ${LIVE_SQL}`).bind(String(epicKey)).all().catch(() => ({ results: [] }))).results || [];
   if (!cats.length) return;
   const out = await outstandingFor(env, cats.map((c) => c.category_id));
   const left = cats.filter((c) => out.get(String(c.category_id))?.length).map((c) => `${c.category_key} (${out.get(String(c.category_id)).map((x) => x.name).join(', ')})`);

@@ -57,7 +57,8 @@ function asOption(issue, { next = null } = {}) {
 }
 
 async function issuesFor(env, jql, { next = null, limit = 60 } = {}) {
-  const issues = await searchJql(env, jql, LIST_FIELDS, { limit });
+  // Cancelled items aren't offered for time.
+  const issues = (await searchJql(env, jql, LIST_FIELDS, { limit })).filter((i) => !/cancel/i.test(String(i.fields?.status?.name || '')));
   return issues.map((i) => asOption(i, { next: next ? `${next}:${i.key}` : null }));
 }
 

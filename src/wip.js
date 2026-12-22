@@ -832,6 +832,7 @@ async function liveRows(env, region, month) {
   const keep = `${shiftMonth(month, -1)}-01`;
   const { results } = await env.DB.prepare(
     `SELECT * FROM wip_orders WHERE region = ? AND gone = 0 AND customer_item = 0
+       AND lower(COALESCE(status, '')) NOT LIKE '%cancel%'
        AND (status_cat IS NOT 'done' OR done_at >= ?)`
   ).bind(region, keep).all();
   const orders = results.filter((o) => inMonth(o, month));

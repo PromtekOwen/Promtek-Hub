@@ -2745,6 +2745,9 @@ function quoterSettingsHtml() {
       <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
       <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(d.lastRefusal.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() },
         received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() } })), null, 2))}</textarea></details>` : ''}
+    ${d.lastPicture ? `<details class="sub-fold"><summary>Last change with a picture ScalePad accepted (${esc(new Date(d.lastPicture.at).toLocaleString('en-GB'))})</summary>
+      <p class="help">${esc(d.lastPicture.method)} ${esc(d.lastPicture.path)}: what the hub sent, to set beside a refused one with a picture in.</p>
+      <textarea rows="12" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify((() => { try { return JSON.parse(d.lastPicture.request); } catch { return d.lastPicture.request; } })(), null, 2))}</textarea></details>` : ''}
     ${d.lastAccepted ? `<details class="sub-fold"><summary>Last quote ScalePad accepted (${esc(new Date(d.lastAccepted.at).toLocaleString('en-GB'))})</summary>
       <p class="help">What the hub sent for the last quote ScalePad did make, to set beside a refusal.</p>
       <textarea rows="16" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify((() => { try { return JSON.parse(d.lastAccepted.request); } catch { return d.lastAccepted.request; } })(), null, 2))}</textarea></details>` : ''}

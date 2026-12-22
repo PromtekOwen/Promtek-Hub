@@ -1172,7 +1172,8 @@ async function route(request, env, url, user) {
         const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;
         return json({ settings: await Qr.settings(env), configured: Qr.configured(env), via: Qr.viaScalePad(env) ? 'scalepad' : 'quoter', templates,
           lastRefusal: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastRefusal(env) : null,
-          lastAccepted: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastAccepted(env) : null, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
+          lastAccepted: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastAccepted(env) : null,
+          lastPicture: Qr.viaScalePad(env) ? await (await import('./scalepad.js')).lastPictureAccepted(env) : null, keys: Qr.TEMPLATE_KEYS, per: Qr.PER, marker: Qr.MARKER,
           items: await Qr.itemCount(env), itemsAt: await getState(env, 'quoter_items_at'),
           labourItems: ((await env.DB.prepare("SELECT DISTINCT name FROM quoter_items WHERE COALESCE(category, '') NOT IN ('Hardware', 'Invoicing') ORDER BY name").all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),
           allItems: ((await env.DB.prepare('SELECT DISTINCT name FROM quoter_items ORDER BY name LIMIT 5000').all().catch(() => ({ results: [] }))).results || []).map((r) => r.name),

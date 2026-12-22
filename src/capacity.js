@@ -96,7 +96,9 @@ export async function run(env, { force = false } = {}) {
   try {
     if (force || Date.now() - last >= SYNC_EVERY_MS) {
       const now = new Date().toISOString();
-      const { issues, more } = await search(b, JQL, FIELDS, { pages: 25 });
+      const { issues: found, more } = await search(b, JQL, FIELDS, { pages: 25 });
+      // Cancelled items don't count towards anyone's load.
+      const issues = found.filter((i) => !/cancel/i.test(String(i.fields?.status?.name || '')));
       for (const part of chunk(issues.map((i) => itemStatement(env, i, now)), 50)) await env.DB.batch(part);
       // Anything not seen is done or no longer assigned. A search cut short leaves the rest alone.
       // Unchanged items aren't rewritten, so what's gone is worked out from the ids.

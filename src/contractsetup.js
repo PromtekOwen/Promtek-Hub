@@ -725,6 +725,8 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
         blocks: Q.viaScalePad(env) ? { introductory: [{ name: `${d.country === 'sa' ? '' : 'UK '}${spec.tier} Maintenance Contract Cover`, html: P.letterHtml(spec, settings.prices, { imageUrl: settings.tiersImage || (d.country === 'uk' ? UK_TIERS_IMAGE : '') }) }] } : null }, budget);
       job.quoterId = String(made.id);
       if (made.letterNote) job.notes.push(made.letterNote);
+      const dropped = Q.droppedPictures(budget);
+      if (dropped) job.notes.push(`The configuration went on without its tier comparison picture: ScalePad's filter turned away every version with the picture in (${dropped}), whichever address it has. The rest of it is there.`);
       if (made.blocksRefused) job.notes.push(`Quoter wouldn't take the configuration with the quote (${made.blocksRefused}), so it's tried again now the quote's made.`);
       job.stage = Q.viaScalePad(env) ? (made.blocksPlaced ? 'descriptions' : 'letter') : 'lines';
       if (!Q.viaScalePad(env)) job.legacy = true;

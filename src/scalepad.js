@@ -59,7 +59,13 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
         [3, eachHtml(safe, (h) => asAttributes(h, false)), 'no pictures', hasPicture(body)],
       ].filter(([lvl, , , use]) => use && lvl > reshaped);
       for (const [lvl, next, how] of tries) {
-        try { const out = await sp(env, path, { method, body: next, budget, reshaped: 3 }); await noteReshaped(env, path, how); return out; }
+        try {
+          const out = await sp(env, path, { method, body: next, budget, reshaped: 3 });
+          await noteReshaped(env, path, how);
+          // Kept with the run, so what was left out (a picture, say) can be said on the quote's notes.
+          if (budget) (budget.reshaped ||= []).push({ path: path.split('?')[0], how, pictures: (JSON.stringify(body).match(/<img[^>]*src=\\?"([^"\\]+)/gi) || []).map((x) => x.replace(/^.*src=\\?"/i, '')) });
+          return out;
+        }
         catch (err) { if (err.outOfCalls || err.upstream !== 403) throw err; }
       }
     }
@@ -82,6 +88,10 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
         : r.status === 403 ? `ScalePad turned ${what} away (403${size})${said ? `: ${said}` : ' without saying why'}. When other changes to the same quote go through, it's what was sent that was refused rather than the API key; when nothing can be made at all, the key needs write access to Quoter quotes, contacts, line items and items. The full exchange is under Last refusals from ScalePad in Quote Creation, in the Sales tile's Quote settings.`
         : `ScalePad said: ${said || `error ${r.status}`} (${what}, ${r.status}${reqId ? `, request ${reqId}` : ''}). The full exchange is under Last refusals from ScalePad in Quote Creation, in the Sales tile's Quote settings.`;
       throw Object.assign(new Error(msg), { status: r.status >= 500 ? 502 : 400, upstream: r.status });
+    }
+    // The last request with a picture in that ScalePad accepted, kept to set beside a refused one.
+    if (method !== 'GET' && body && /<img\b/i.test(JSON.stringify(body))) {
+      try { const { setState } = await import('./sync.js'); await setState(env, 'scalepad_last_picture_ok', JSON.stringify({ at: new Date().toISOString(), method, path: path.split('?')[0], request: JSON.stringify(body).slice(0, 6000) })); } catch { /* best effort */ }
     }
     // The last quote ScalePad accepted, kept to set beside a refusal.
     if (method === 'POST' && path.split('?')[0] === '/quotes') {
@@ -113,6 +123,9 @@ async function recordRefusal(env, x) {
     list.unshift({ ...x, request: x.request == null ? null : JSON.stringify(x.request).slice(0, 6000) });
     await setState(env, 'scalepad_last_refusal', JSON.stringify(list.slice(0, 6)));
   } catch { /* best effort */ }
+}
+export async function lastPictureAccepted(env) {
+  try { const { getState } = await import('./sync.js'); return JSON.parse((await getState(env, 'scalepad_last_picture_ok')) || 'null'); } catch { return null; }
 }
 export async function lastAccepted(env) {
   try { const { getState } = await import('./sync.js'); return JSON.parse((await getState(env, 'scalepad_last_quote_accepted')) || 'null'); } catch { return null; }

@@ -34,6 +34,10 @@ const staffOf = (issue) => {
 // Every open order in the customer projects, with its categories. Orders from
 // before categories were used ("legacy" orders) have their items straight under
 // the order instead; those come back as legacy items.
+// A Jira item cancelled rather than finished ("Cancelled", "Order Cancelled" and the like): left out of the
+// hub's job lists, quick tasks and timelines, as if it had gone.
+export const isCancelled = (issue) => /cancel/i.test(String(issue?.fields?.status?.name ?? issue?.status ?? ''));
+
 export async function activeJobs(env) {
   // Start and due dates, for the timeline: the Start date field is found by its name.
   const sf = await (await import('./stock.js')).startField(env).catch(() => null);
@@ -41,6 +45,10 @@ export async function activeJobs(env) {
   const datesOf = (i) => ({ start: (sf && i?.fields?.[sf]) || null, due: i?.fields?.duedate || null });
   const epics = await searchJql(env, `${customerFilter} AND issuetype = Epic AND statusCategory != Done ORDER BY updated DESC`,
     [...ALL_FIELDS, 'assignee', STAFF_FIELD, ...dateFields], { limit: 300 });
+  const cancelledOrders = epics.filter(isCancelled).map((e) => e.key);
+  for (let i = epics.length - 1; i >= 0; i--) if (isCancelled(epics[i])) epics.splice(i, 1);
+  const cancelledCats = [];
+  const seenUnder = new Map();
   const byId = new Map(epics.map((e) => [String(e.id), e]));
   const categories = [];
   const children = new Map();
@@ -49,6 +57,9 @@ export async function activeJobs(env) {
     for (const item of items) {
       const epic = byId.get(String(item.fields?.parent?.id));
       if (!epic) continue;
+      if (!seenUnder.has(epic.key)) seenUnder.set(epic.key, new Set());
+      seenUnder.get(epic.key).add(String(item.id));
+      if (isCancelled(item)) { cancelledCats.push(String(item.id)); continue; }
       if (!children.has(String(epic.id))) children.set(String(epic.id), []);
       children.get(String(epic.id)).push(item);
       if (!disciplineOf(item)) continue;
@@ -88,6 +99,8 @@ export async function activeJobs(env) {
   }
   // Noted for the documents each category needs, so they can be chased after it's finished.
   try { await (await import('./docs.js')).noteCategories(env, categories); } catch (err) { console.warn('Job documents not noted:', err.message); }
+  // Categories cancelled, under a cancelled order, or no longer under their order (deleted in Jira) stop being chased for documents.
+  try { await (await import('./docs.js')).noteGone(env, { cancelledOrders, cancelledCats, seenUnder }); } catch (err) { console.warn('Gone job documents not noted:', err.message); }
   return { categories, legacy, orderInfo };
 }
 
@@ -243,7 +256,7 @@ export async function subtasksOf(env, keys) {
     for (const i of items) {
       const f = i.fields || {};
       const parent = f.parent?.key;
-      if (!parent) continue;
+      if (!parent || isCancelled(i)) continue;
       (byParent[parent] ||= []).push({ id: String(i.id), key: i.key, summary: f.summary || '', type: f.issuetype?.name || '', status: f.status?.name || '',
         statusCat: f.status?.statusCategory?.key || null, estimateSeconds: num(f.timeoriginalestimate), loggedSeconds: num(f.timespent) || 0,
         assignee: f.assignee?.displayName || null, assigneeId: f.assignee?.accountId || null });

@@ -716,6 +716,13 @@ async function spMakeContact(env, c, country, budget) {
 // Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found (or
 // made) from its email and organisation, the quote can carry its own number (the Jira key), and it's
 // put in the name of whoever made it, if they're a Quoter user.
+// The pictures ScalePad's filter made the hub leave out in this run, for a note: their addresses, or null.
+export function droppedPictures(budget) {
+  const pics = [...new Set((budget?.reshaped || []).filter((r) => r.how === 'no pictures').flatMap((r) => r.pictures))];
+  if (budget) budget.reshaped = (budget.reshaped || []).filter((r) => r.how !== 'no pictures');
+  return pics.length ? pics.join(', ') : null;
+}
+
 // Rich text as full as fits in one of Quoter's content blocks (10,000 characters).
 export function fitBody(html) {
   for (const f of [(h) => h, (h) => plainer(h, 1), (h) => asAttributes(h, true), (h) => asAttributes(h, false), (h) => plainer(h, 2), (h) => plainer(h, 3), (h) => textOnly(h)]) {
@@ -942,7 +949,7 @@ export async function pricePatches(env, quoterId, intended, budget) {
 // bold text rather than headings, so they sit with the line's own text.
 export function tidyDescription(html) {
   return String(html || '')
-    .replace(/<img\b([^>]*)>/gi, (m, attrs) => `<img${attrs.replace(/\s(width|height|style)="[^"]*"/gi, '')} width="320" style="width:320px;max-width:50%;height:auto;">`)
+    .replace(/<img\b([^>]*?)\s*\/?>/gi, (m, attrs) => `<img${attrs.replace(/\s(width|height|style)="[^"]*"/gi, '')} width="320" style="width:320px;max-width:50%;height:auto;">`)
     .replace(/<h[1-6]\b[^>]*>/gi, '<p><strong>').replace(/<\/h[1-6]>/gi, '</strong></p>');
 }
 
@@ -976,6 +983,8 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [],
         caseToDo: viaScalePad(env) && Boolean(letter) && !made.blocksPlaced, template: templateTitle };
       if (made.blocksRefused) pending.notes.push(`Quoter wouldn't take the Business Case with the quote (${made.blocksRefused}), so it's tried again now the quote's made.`);
+      const dropped = droppedPictures(budget);
+      if (dropped) pending.notes.push(`The Business Case went on without its picture: ScalePad's filter turned away every version with the picture in (${dropped}), whichever address it has. The rest of it is there.`);
       // Through ScalePad the lines go in a section for each part of the quote (Software, Hardware, Site visit and so on).
       if (viaScalePad(env)) pending.groups = sectionGroups(all);
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
