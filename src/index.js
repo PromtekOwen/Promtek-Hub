@@ -1062,7 +1062,8 @@ async function route(request, env, url, user) {
     if (method === 'POST' && sub === 'check') return json(await QS.checkQuoter(env, user));
     if (method === 'POST' && sub === 'sample') {
       if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);
-      return json(await (await import('./scalepad.js')).sample(env));
+      const SPm = await import('./scalepad.js');
+      return json(body?.number ? await SPm.sampleOne(env, body.number) : await SPm.sample(env));
     }
     if (method === 'POST' && sub === 'pull') {
       if (!user.isAdmin) return json({ error: 'Only admins can do that.' }, 403);

@@ -191,16 +191,28 @@ const looksDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) |
 const asIso = (v) => (v == null ? null : typeof v === 'number' ? new Date(v > 1e12 ? v : v * 1000).toISOString() : String(v));
 export const dateOf = (q, names, re) => asIso(pickField(q, names, re, looksDate));
 
+// Published or sent, and how far a sent one has got, from whichever of ScalePad's fields say so: an email
+// status, or the dates it was sent, opened (viewed) or clicked.
+export function sentStage(q) {
+  const email = String(pickField(q, ['email_status', 'last_email_status', 'delivery_status', 'email_delivery_status', 'tracking_status', 'email_tracking_status', 'sent_status'],
+    /email.*status|deliver.*status|track.*status|sent.*status/i, (v) => typeof v === 'string') || '').toLowerCase();
+  const sentAt = dateOf(q, ['email_first_sent_at', 'first_sent_at', 'sent_at', 'last_sent_at', 'email_sent_at', 'emailed_at', 'email_last_sent_at'], /(^|_)sent_(at|on|date)$|(^|_)emailed(_|$)/i);
+  const clicked = dateOf(q, ['first_clicked_at', 'clicked_at', 'last_clicked_at', 'email_clicked_at', 'link_clicked_at'], /(^|_)clicked(_|$)/i);
+  const opened = dateOf(q, ['first_viewed_at', 'viewed_at', 'last_viewed_at', 'first_opened_at', 'opened_at', 'last_opened_at', 'email_opened_at'], /(^|_)(viewed|opened)(_|$)/i);
+  if (/click/.test(email) || clicked) return 'Sent: clicked';
+  if (/open|view/.test(email) || opened) return 'Sent: opened';
+  if (/undeliver|bounce/.test(email)) return 'Sent: undeliverable';
+  if (/deliver/.test(email)) return 'Sent: delivered';
+  if (/sent/.test(email) || sentAt) return 'Sent';
+  return 'Published';
+}
+
 // A quote from ScalePad, in the shape Quoter's webhook sends, so one path saves both.
 export function toHookShape(q, { withLines = false } = {}) {
   const st0 = stageOf(pickField(q, ['status', 'quote_status', 'state', 'status_name', 'stage', 'quoteStatus'], /status|state/i, (v) => typeof v === 'string'));
   // Quoter says pending for published and sent alike; whether the email went, and how far, says which.
   const st = { ...st0 };
-  if (st.status === 'pending' && !st.stage) {
-    const email = String(q.email_status || '').toLowerCase();
-    st.stage = q.email_first_sent_at || /deliver|open|click|sent|bounce|undeliver/.test(email)
-      ? `Sent${email && !/^sent$/.test(email) ? `: ${email.replace(/_/g, ' ')}` : ''}` : 'Published';
-  }
+  if (st.status === 'pending' && !st.stage) st.stage = sentStage(q);
   const contact = q.contact || q.person || q.primary_contact || {};
   const owner = q.owner || q.quote_owner || q.user || {};
   const totals = q.totals || q.total || {};
@@ -232,6 +244,17 @@ export function toHookShape(q, { withLines = false } = {}) {
 }
 
 // One quote as the list gives it, and one made since June 2025 as fetched on its own, values shortened.
+// One quote by its number, as ScalePad gives it: every field to do with its status, sending and tracking,
+// and how the hub reads it.
+export async function sampleOne(env, number) {
+  const row = await env.DB.prepare('SELECT quoter_id FROM quoter_quotes WHERE UPPER(number) = UPPER(?) AND quoter_id IS NOT NULL ORDER BY id DESC').bind(String(number).trim()).first();
+  if (!row) return { error: `The hub has no quote from Quoter numbered ${number}.` };
+  const one = await sp(env, `/quotes/${encodeURIComponent(row.quoter_id)}`);
+  const q = one?.data || one;
+  const fields = Object.fromEntries(Object.entries(q || {}).filter(([k]) => /status|stage|state|sent|email|view|open|click|deliver|publish|track|draft|primary/i.test(k)));
+  return { number, id: row.quoter_id, fields, readAs: (({ status, stage, published_at, updated_at }) => ({ status, stage, published_at, updated_at }))(toHookShape(q)), allFieldNames: Object.keys(q || {}) };
+}
+
 export async function sample(env) {
   const short = (v, d = 0) => {
     if (v == null || typeof v !== 'object') return typeof v === 'string' && v.length > 80 ? `${v.slice(0, 80)}…` : v;

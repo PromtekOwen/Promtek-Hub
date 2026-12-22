@@ -2700,6 +2700,7 @@ function quoteHookHtml() {
         ${a.error ? `<p class="bad">${esc(a.error)}</p>` : ''}
         ${a.linesError ? `<p class="muted small">Quotes' lines (for the invoicing milestones) couldn't be read: ${esc(a.linesError)}</p>` : ''}
         <p class="row"><button class="btn secondary" data-qh-pull>Read from Quoter now</button><button class="btn secondary" data-qh-sample>What ScalePad sends</button></p>
+        <p class="row"><input type="text" data-qh-sample-number placeholder="Quote number, e.g. FWF-1669" style="max-width:16rem" aria-label="Quote number"><button class="btn secondary" data-qh-sample-one>What ScalePad sends for this quote</button></p>
         ${spSample ? `<div class="qh-sample">${spSample.error ? `<p class="bad">${esc(spSample.error)}</p>` : `
           <p class="help">One quote as ScalePad lists it, then as it gives a single quote. Copy this to check the field names.</p>
           <textarea rows="14" readonly data-qh-sample-text>${esc(JSON.stringify(spSample, null, 2))}</textarea>`}</div>` : ''}`; })()}
@@ -2824,6 +2825,14 @@ function foldQuoterSections(html) {
 async function quoterSettingsClick(event) {
   if (listEditorClick(event)) return true;
   const t = (sel) => event.target.closest(sel);
+  if (t('[data-qh-sample-one]')) {
+    const btn = t('[data-qh-sample-one]'); const number = view.querySelector('[data-qh-sample-number]')?.value.trim();
+    if (!number) { toast('Type a quote number first.'); return true; }
+    btn.disabled = true; btn.textContent = 'Asking ScalePad…';
+    try { spSample = await api('/api/quote-status/sample', { method: 'POST', body: JSON.stringify({ number }) }); } catch (err) { spSample = { error: err.message }; }
+    render();
+    return true;
+  }
   if (t('[data-qh-sample]')) {
     const btn = t('[data-qh-sample]'); btn.disabled = true; btn.textContent = 'Asking ScalePad…';
     try { spSample = await api('/api/quote-status/sample', { method: 'POST', body: '{}' }); } catch (err) { spSample = { error: err.message }; }
