@@ -609,9 +609,7 @@ const pages = {
         <button class="tab${reportView === 'quoting' ? ' on' : ''}" data-view="quoting">Quoting</button>
         <button class="tab${reportView === 'stages' ? ' on' : ''}" data-view="stages">Stages</button>
         <button class="tab${reportView === 'elo' ? ' on' : ''}" data-view="elo">ELO</button>
-        <button class="tab${reportView === 'condor' ? ' on' : ''}" data-view="condor">Condor</button>
-      </div>${reportView === 'condor' ? '' : teamPickerHtml(reportTeam, 'data-report-team')}`;
-      if (reportView === 'condor') return tabs + condorReportHtml(await api(`/api/reports/condor?region=${condorReportRegion}`));
+      </div>${teamPickerHtml(reportTeam, 'data-report-team')}`;
       if (reportView === 'elo') return tabs + eloReportHtml(await api(`/api/reports/elo?weeks=${eloWeeks}${reportTeam ? `&team=${encodeURIComponent(reportTeam)}` : ''}`));
       if (reportView === 'stages') {
         const params = new URLSearchParams();
@@ -2591,6 +2589,13 @@ async function orgDownload() {
 function foldSettings(route) {
   let open = {};
   try { open = JSON.parse(localStorage.getItem('settings-open') || '{}'); } catch { open = {}; }
+  for (const d of view.querySelectorAll('details[data-keep-fold]')) {
+    const key = `${route}|sub|${d.dataset.keepFold}`;
+    d.open = Boolean(open[key]);
+    d.addEventListener('toggle', () => {
+      try { const o = JSON.parse(localStorage.getItem('settings-open') || '{}'); if (d.open) o[key] = 1; else delete o[key]; localStorage.setItem('settings-open', JSON.stringify(o)); } catch { /* kept for this visit only */ }
+    });
+  }
   for (const card of view.querySelectorAll('.card')) {
     const h = card.firstElementChild;
     if (!h || h.tagName !== 'H2' || card.closest('details.set-fold') || card.tagName === 'DETAILS') continue;
@@ -2653,21 +2658,22 @@ async function renderSettings(route) {
 
 function settingsQuotesHtml() {
   const c = settingsData.quoteConfig;
-  const box = (id, label, value, hint) => `<label style="margin-top:1rem">${label}<small class="muted" style="display:block;font-weight:400">${hint}</small>
-    <textarea rows="5" data-qcfg="${id}">${esc(value)}</textarea></label>`;
+  // Each list as entries with Edit and Delete, and Add at the bottom; saved together with Save below.
+  const list = (id, name, label, help, lines) => `<div class="qcfg-list"><h4>${label}</h4>${help ? `<p class="help">${help}</p>` : ''}
+    ${listEditorHtml(name, `data-qcfg="${id}"`, lines.join('\n'))}</div>`;
   const sections = ['software', 'hardware', 'engineering', 'condor'].map((d) => `<details class="sub-fold">
       <summary><h3>${DISCIPLINE_NAMES[d]}</h3></summary>
-      ${d === 'engineering' ? box(`${d}.jobTypes`, 'Kinds of visit', (c[d].jobTypes || []).join('\n'), 'One per line.') : ''}
-      ${box(`${d}.counts`, 'Counts', c[d].counts.map(([k, l]) => `${k}: ${l}`).join('\n'), 'One per line, as a short name, a colon, then the label. Keep the short name the same once quotes use it, or their history stops matching.')}
-      ${box(`${d}.chips`, 'Conditions', c[d].chips.join('\n'), 'One per line.')}</details>`).join('');
+      ${d === 'engineering' ? list(`${d}.jobTypes`, 'visits', 'Kinds of visit', 'The kinds of site visit the quote builder offers.', c[d].jobTypes || []) : ''}
+      ${list(`${d}.counts`, 'counts', 'Counts', 'The numbers the quote builder asks for, such as how many PLCs or screens.', c[d].counts.map(([k, l]) => `${k}: ${l}`))}
+      ${list(`${d}.chips`, 'conditions', 'Conditions', 'Things that make a job harder or easier, ticked on the quote.', c[d].chips)}</details>`).join('');
   return `<div class="card"><h2 style="margin-top:0">What the quote builder asks about</h2>
       <p>The counts and conditions the quote builder asks about for each category. The ones that best explain how long jobs take are worth keeping; the learned estimate uses all of them.</p>
-      ${box('common', 'Conditions for every category', (c.common || []).join('\n'), 'One per line.')}
+      ${list('common', 'conditions', 'Conditions for every category', 'Asked about on every kind of work.', c.common || [])}
       ${sections}
       <div class="row" style="margin-top:1rem"><button class="btn" data-qcfg-save="1">Save</button></div>
       <div class="result" id="qcfg-result" role="status"></div></div>
-    ${quoteHookHtml()}
-    ${quoterSettingsHtml()}`;
+    ${quoterSettingsHtml()}
+    ${quoteHookHtml()}`;
 }
 
 // Quoter: the item list, and how a hub quote is built there.
@@ -2727,13 +2733,13 @@ function cashflowHtml() {
 function quoterSettingsHtml() {
   const d = settingsData.quoter;
   if (!d) return '';
-  if (d.error) return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2><p class="bad">${esc(d.error)}</p></div>`;
+  if (d.error) return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quote Creation</h2><p class="bad">${esc(d.error)}</p></div>`;
   const st = d.settings;
   const tpl = Array.isArray(d.templates) ? d.templates : null;
   const tplField = (k) => tpl ? `<select data-qr-template="${k}">${tpl.map((t) => `<option${t.title === st.templates[k] ? ' selected' : ''}>${esc(t.title)}</option>`).join('')}</select>`
     : `<input data-qr-template="${k}" value="${esc(st.templates[k] || '')}">`;
   const titles = [...new Set(Object.values(st.templates).filter(Boolean))];
-  return `<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quoter</h2>
+  return foldQuoterSections(`<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quote Creation</h2>
     <p class="help" style="margin-top:0">${d.configured ? `Connected to Quoter${d.via === 'scalepad' ? ' through the ScalePad API' : ''}.` : 'Not connected yet: the Worker needs the secret SCALEPAD_API_KEY, made by a ScalePad Administrator under their API keys.'}
     ${d.lastRefusal?.length ? `<details class="sub-fold"><summary>Last refusals from ScalePad (${d.lastRefusal.length})</summary>
       <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
@@ -2795,7 +2801,21 @@ function quoterSettingsHtml() {
     <label>Picture address (optional)<input data-qr-delivery-image value="${esc(st.deliveryImage || '')}" placeholder="https://promtek.quoter.com/images/..."></label>
     <label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled${st.enabled ? ' checked' : ''}${d.configured ? '' : ' disabled'}> Build quotes in Quoter: Send to Quoter on quotes, and Make it in Quoter in the Contract builder</label>
     <div class="row" style="margin-top:1rem"><button class="btn" data-qr-save>Save</button></div>
-    <div class="result" id="qr-result" role="status"></div></div>`;
+    <div class="result" id="qr-result" role="status"></div></div>`);
+}
+
+// Each heading of the Quote Creation card folds away with what's under it, up to the switch and Save at the bottom.
+function foldQuoterSections(html) {
+  const endAt = html.indexOf('<label class="q-check" style="margin-top:1rem"><input type="checkbox" data-qr-enabled');
+  const start = html.indexOf('<h3>');
+  if (start < 0 || endAt < start) return html;
+  const parts = html.slice(start, endAt).split('<h3>').filter((x) => x.trim());
+  const folds = parts.map((part) => {
+    const close = part.indexOf('</h3>');
+    const title = part.slice(0, close);
+    return `<details class="sub-fold" data-keep-fold="${title.replace(/<[^>]*>/g, '').replace(/"/g, '')}"><summary><h3>${title}</h3></summary>${part.slice(close + 5)}</details>`;
+  }).join('');
+  return `${html.slice(0, start)}${folds}${html.slice(endAt)}`;
 }
 
 async function quoterSettingsClick(event) {

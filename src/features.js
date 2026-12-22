@@ -367,4 +367,6 @@ export const FEATURES = [
   f('jobs', 'doclearn', 'The kinds given to job files teach the hub where each kind of document is found: shown in the Jobs settings, and suggested for files with none', '2026-11-28'),
   f('jobs', 'orders', 'Accepted quotes from Quoter are set up as orders in Jira by the hub, in place of the Zaps, with a test run and a preview in the Jobs settings', '2026-11-28'),
   f('general', 'qtdifficulty', 'Quick tasks list open jobs with no difficulty rating for their team\'s lead (Service, or Projecting with Condor), scored and saved there', '2026-11-28'),
+  f('quotes', 'qcfglists', 'The quote builder settings in Quote settings are lists with Edit, Delete and Add on each count, condition and kind of visit, with short names made automatically', '2026-11-28'),
+  f('quotes', 'qcreation', 'The Quoter settings card is now Quote Creation, second in Quote settings, with each of its sections folding away', '2026-11-28'),
 ];

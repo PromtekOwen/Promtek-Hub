@@ -4597,3 +4597,6 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .qt-table th.qt-score { font-size: .78rem; line-height: 1.2; max-width: 7rem; white-space: normal; }
 .qt-table td.qt-score select { min-width: 3.6rem; }
 .qt-table .qt-elo { font-weight: 700; }
+.qcfg-list { margin-top: 1rem; }
+.qcfg-list h4 { margin: 0 0 .15rem; }
+.qcfg-list > .help { margin: 0 0 .5rem; padding: 0; }

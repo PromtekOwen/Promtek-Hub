@@ -16,7 +16,36 @@ const checklist = (noun) => ({
   adds: [['item', `Add ${noun}`], ['heading', 'Add heading']],
 });
 
+// One name a line (the quote builder's conditions and kinds of visit).
+const names = (noun, label) => ({
+  noun,
+  fields: [{ k: 'name', label, wide: true, required: true }],
+  parse: (line) => ({ name: line }),
+  format: (v) => v.name,
+  show: (v) => esc(v.name),
+  adds: [[null, `Add ${noun}`]],
+});
+// A short name made from a label: "Number of PLCs" → "plcs", kept short and plain.
+const shortName = (label) => {
+  const w = String(label || '').toLowerCase().replace(/\b(number|no|of|the|a|an|and|count|how|many)\b/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  return (w.length ? w.slice(0, 3).map((x, i) => (i ? x[0].toUpperCase() + x.slice(1) : x)).join('') : 'count').slice(0, 24);
+};
+
 export const LISTS = {
+  conditions: names('condition', 'Condition'),
+  visits: names('kind of visit', 'Kind of visit'),
+  // A count the quote builder asks for: its label, and the short name quotes keep it under.
+  counts: {
+    noun: 'count',
+    fields: [
+      { k: 'label', label: 'What it asks for', wide: true, required: true },
+      { k: 'key', label: 'Short name (made for you if left empty; keep it the same once quotes use it)' },
+    ],
+    parse: (line) => { const i = line.indexOf(':'); return i > 0 ? { key: line.slice(0, i).trim(), label: line.slice(i + 1).trim() } : { key: '', label: line.trim() }; },
+    format: (v) => `${(v.key || shortName(v.label)).replace(/[^A-Za-z0-9_]/g, '')}: ${v.label}`,
+    show: (v) => `<span>${esc(v.label)}</span> <small class="muted">${esc(v.key)}</small>`,
+    adds: [[null, 'Add count']],
+  },
   condor: checklist('item'),
   spares: checklist('spare'),
   options: {
@@ -118,7 +147,7 @@ export function listEditorClick(event) {
   if (btn.matches('[data-ll-del]')) {
     const i = Number(btn.dataset.llDel);
     const v = spec.parse(lines[i]);
-    if (!confirm(`Delete ${v.name || v.option || 'this'}?`)) return true;
+    if (!confirm(`Delete ${v.name || v.label || v.option || 'this'}?`)) return true;
     lines.splice(i, 1); commit(lines); s.editing = null; draw(root); return true;
   }
   if (btn.matches('[data-ll-move]')) {
@@ -130,6 +159,14 @@ export function listEditorClick(event) {
     const form = btn.closest('[data-ll-form]');
     const v = Object.fromEntries([...form.querySelectorAll('[data-ll-field]')].map((el) => [el.dataset.llField, el.value.replace(/[|\n>]/g, ' ').replace(/\s+/g, ' ').trim()]));
     if (spec === LISTS.sites) v.url = form.querySelector('[data-ll-field="url"]').value.trim();
+    if (spec === LISTS.counts) {
+      v.key = (v.key || '').replace(/[^A-Za-z0-9_]/g, '');
+      // A short name already used by another count on the list gets a number on the end.
+      const taken = new Set(lines.map((l) => spec.parse(l).key).filter((k, i) => String(i) !== form.dataset.llForm));
+      let key = v.key || shortName(v.label);
+      for (let n = 2; taken.has(key); n++) key = `${(v.key || shortName(v.label)).replace(/\d+$/, '')}${n}`;
+      v.key = key;
+    }
     const missing = spec.fields.find((f) => f.required && !v[f.k]);
     const err = form.querySelector('.ll-error');
     if (missing) { err.textContent = `Fill in ${missing.label.split(',')[0].toLowerCase()}.`; err.hidden = false; return true; }
