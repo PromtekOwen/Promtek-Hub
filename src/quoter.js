@@ -621,7 +621,10 @@ export async function categoryIds(env, budget) {
 // (the template's Business Case, say), or first in the section before the line items. The blocks already
 // on the quote are kept. The section names are read from the quote; if it has none yet, the likely ones
 // are tried in turn. Sent plainer (no pictures, then no formatting) if ScalePad turns it away outright.
-const BLOCK_KEYS = [['before_line_items', 'after_line_items'], ['before', 'after'], ['intro', 'terms'], ['top', 'bottom'], ['pre_line_items', 'post_line_items'], ['header', 'footer']];
+// ScalePad's own names are introductory (before the line items) and closing; a block's name has to be one
+// in Quoter's content-block library, and its body at most 10,000 characters.
+const BODY_MAX = 10000;
+const BLOCK_KEYS = [['introductory', 'closing'], ['before_line_items', 'after_line_items'], ['before', 'after'], ['intro', 'terms'], ['top', 'bottom'], ['pre_line_items', 'post_line_items'], ['header', 'footer']];
 export async function putContentBlock(env, quoterId, { name, html, match = null }, budget) {
   const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
   const now = (q?.data || q)?.content_blocks;
@@ -630,16 +633,21 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
   const keys = have ? Object.keys(have) : [];
   const tries = keys.length ? [[keys.find((k) => /before|intro|top|pre|head|open|start/i.test(k)) || keys[0]]] : BLOCK_KEYS.map((pair) => [pair[0]]);
   const reasons = [];
+  let cut = false;
   for (const [key] of tries) {
     for (let level = 0; level <= 4; level++) {
-      const body = level === 4 ? textOnly(html) : level ? plainer(html, level) : html;
+      let body = level === 4 ? textOnly(html) : level ? plainer(html, level) : html;
+      // Over ScalePad's limit: straight on to the next plainer version, and the plain text is cut to fit.
+      if (body.length > BODY_MAX && level < 4) continue;
+      if (body.length > BODY_MAX) { body = `${body.slice(0, BODY_MAX - 20).replace(/<[^>]*$/, '')}</p>`; cut = true; }
       const next = have ? JSON.parse(JSON.stringify(have)) : {};
       let placed = false;
       if (match) for (const k of Object.keys(next)) for (const b of next[k]) if (!placed && match.test(b.name)) { b.body = body; placed = true; }
       if (!placed) next[key] = [{ name, body }, ...(next[key] || [])];
       try {
         await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { method: 'PATCH', budget, body: { content_blocks: next } });
-        return { ok: true, key, level, note: level ? `${name} went ${level === 1 ? 'without its pictures' : level === 4 ? 'as plain text' : 'without its formatting'}, as ScalePad turned it away.` : null };
+        return { ok: true, key, level, note: cut ? `${name} was longer than Quoter allows in a block (10,000 characters), so it went as plain text and was cut short: check the end of it in Quoter.`
+          : level ? `${name} went ${level === 1 ? 'without its pictures' : level === 4 ? 'as plain text' : 'without its formatting'}, as ScalePad turned it away or it was longer than Quoter allows.` : null };
       } catch (err) {
         if (err.outOfCalls) throw err;
         reasons.push(String(err.message).slice(0, 400));

@@ -734,7 +734,14 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
       // Without one the block goes without a picture, rather than with one the PDF can't show.
       const imageUrl = settings.tiersImage || (d.country === 'uk' ? UK_TIERS_IMAGE : '');
       if (!imageUrl) job.notes.push('No tier comparison picture is set in the Contract builder settings, so the configuration went without one.');
-      const r = await Q.putContentBlock(env, qid, { name: `${spec.tier} Maintenance Contract Configuration`, html: P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
+      // It fills in the tier's block the template put on the quote ("UK Gold Maintenance Contract Cover"); with
+      // none there, it goes on under that library name, as Quoter only takes blocks named in its library.
+      const tierWord = String(spec.tier || '').replace(/[^A-Za-z ]/g, '');
+      const r = await Q.putContentBlock(env, qid, {
+        name: `${d.country === 'sa' ? '' : 'UK '}${spec.tier} Maintenance Contract Cover`,
+        match: new RegExp(`${tierWord}\\s+maintenance\\s+contract\\s+(cover|configuration)`, 'i'),
+        html: P.letterHtml(spec, settings.prices, { imageUrl }),
+      }, budget);
       if (r.note) job.notes.push(r.note);
       job.stage = 'descriptions';
       await save();
