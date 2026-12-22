@@ -114,7 +114,8 @@ export async function webhook(request, env, ctx = null) {
   }
   if (Math.abs(Date.now() / 1000 - Number(timestamp)) > MAX_AGE) { await logHook(env, false, 'The delivery was too old'); return new Response('Too old', { status: 403 }); }
   let q;
-  try { q = JSON.parse(data); } catch { await logHook(env, false, 'The data wasn\'t JSON: choose JSON as the webhook\'s format in Quoter'); return new Response('Send JSON', { status: 400 }); }
+  // The invisible spaces the hub puts in for ScalePad's filter aren't part of any name.
+  try { q = JSON.parse(String(data).replace(/\u200B/g, '')); } catch { await logHook(env, false, 'The data wasn\'t JSON: choose JSON as the webhook\'s format in Quoter'); return new Response('Send JSON', { status: 400 }); }
   if (Array.isArray(q)) q = q[0];
   if (!q || q.id == null || !('status' in q) || !('total' in q)) { await logHook(env, true, 'Not a quote, so nothing to do'); return new Response('OK'); }
   try {

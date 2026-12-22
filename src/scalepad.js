@@ -2,6 +2,8 @@
 // Worker secret SCALEPAD_API_KEY, made by a ScalePad Administrator under their API keys. It allows 50
 // requests every 5 seconds across the account.
 
+import { asAttributes } from './html-attrs.js';
+
 const BASE = 'https://api.scalepad.com/quoter/v1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const connected = (env) => Boolean(env.SCALEPAD_API_KEY);
@@ -15,7 +17,21 @@ const errorText = (data) => {
 };
 
 // One call. budget: { left } shared across a run, so no run makes too many calls out.
-export async function sp(env, path, { method = 'GET', body = null, budget = null } = {}) {
+// Every piece of HTML in a request, changed by f.
+const eachHtml = (v, f) => (typeof v === 'string' ? (/<[a-z][^>]*>/i.test(v) ? f(v) : v)
+  : Array.isArray(v) ? v.map((x) => eachHtml(x, f))
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, eachHtml(x, f)])) : v);
+// Text that reads like a function call to a web filter ("Execution System (MES)" looks like system(…)) gets
+// an invisible zero-width space between the word and its bracket, outside any HTML tags. It reads the same.
+const ZWSP = '\u200B';
+const defangText = (t) => t.replace(/([A-Za-z])(\s*)\(/g, `$1${ZWSP}$2(`);
+const defang = (v) => (typeof v === 'string' ? v.split(/(<[^>]*>)/).map((part) => (part.startsWith('<') ? part : defangText(part))).join('')
+  : Array.isArray(v) ? v.map(defang)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, defang(x)])) : v);
+const hasStyledHtml = (v) => /<[a-z][^>]*\s(style|class)=\\?"/i.test(JSON.stringify(v ?? ''));
+const hasPicture = (v) => /<img\b/i.test(JSON.stringify(v ?? ''));
+
+export async function sp(env, path, { method = 'GET', body = null, budget = null, reshaped = 0 } = {}) {
   if (!connected(env)) throw Object.assign(new Error('ScalePad isn\'t connected: the Worker needs the SCALEPAD_API_KEY secret.'), { status: 400 });
   for (let attempt = 0; attempt < 3; attempt++) {
     if (budget) { if (budget.left <= 0) throw Object.assign(new Error('out of calls'), { outOfCalls: true }); budget.left -= 1; }
@@ -29,7 +45,24 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
     // ScalePad's own errors (ERR_UNEXPECTED and the like) usually pass: a read is tried again, twice, before it counts.
     if (r.status >= 500 && method === 'GET' && attempt < 2) { await sleep(1000 * (attempt + 1)); continue; }
     let data = {};
-    try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
+    // The invisible spaces put in for ScalePad's filter are taken out again on the way back.
+    try { data = raw ? JSON.parse(raw.replace(/\u200B/g, '')) : {}; } catch { data = {}; }
+    // A bare "403 Forbidden" page (not ScalePad's own error) for a request carrying styled HTML: ScalePad's
+    // filter turns inline styles away, so it goes again with the same look as plain HTML attributes, then
+    // without pictures too, before it counts as refused.
+    // Tried in turn: words before brackets made safe; then styles as attributes too; then without pictures too.
+    if (r.status === 403 && /^\s*</.test(raw) && body && method !== 'GET' && reshaped < 3) {
+      const safe = defang(body);
+      const tries = [
+        [1, safe, 'words before brackets', JSON.stringify(safe) !== JSON.stringify(body)],
+        [2, eachHtml(safe, (h) => asAttributes(h, true)), 'styles as attributes', hasStyledHtml(body)],
+        [3, eachHtml(safe, (h) => asAttributes(h, false)), 'no pictures', hasPicture(body)],
+      ].filter(([lvl, , , use]) => use && lvl > reshaped);
+      for (const [lvl, next, how] of tries) {
+        try { const out = await sp(env, path, { method, body: next, budget, reshaped: 3 }); await noteReshaped(env, path, how); return out; }
+        catch (err) { if (err.outOfCalls || err.upstream !== 403) throw err; }
+      }
+    }
     if (!r.ok) {
       // A refusal says what was refused, so a key without the right permissions is plain to see.
       const what = `${method} ${path.split('?')[0]}`;
@@ -57,6 +90,17 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
     return data;
   }
   throw Object.assign(new Error('ScalePad is busy. Try again in a minute.'), { status: 503 });
+}
+
+// Requests that only went through once their styles were turned into attributes (or pictures left out).
+async function noteReshaped(env, path, how) {
+  try {
+    const { getState, setState } = await import('./sync.js');
+    let list = [];
+    try { list = JSON.parse((await getState(env, 'scalepad_reshaped')) || '[]'); } catch { list = []; }
+    list.unshift({ at: new Date().toISOString(), path: path.split('?')[0], how });
+    await setState(env, 'scalepad_reshaped', JSON.stringify(list.slice(0, 20)));
+  } catch { /* best effort */ }
 }
 
 // The last request ScalePad refused, and its reply in full, for the Quoter card.

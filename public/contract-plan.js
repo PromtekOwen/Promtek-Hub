@@ -200,31 +200,32 @@ export function configuration(spec, prices = defaultPrices(spec.country)) {
 // comparison, the configuration chosen, the equipment and weighers covered, and the visit schedule.
 export function letterHtml(spec, prices = defaultPrices(spec.country), { imageUrl = '' } = {}) {
   const tier = escHtml(spec.tier);
-  const cell = 'style="border:1px solid #d9d9d9;padding:4px 8px;text-align:left"';
-  const head = 'style="border:1px solid #d9d9d9;padding:4px 8px;text-align:left;background:#f2f2f2"';
+  const cell = 'style="border:1px solid #dddddd;padding:4px 8px;text-align:left"';
+  const head = 'style="border:1px solid #dddddd;padding:6px 8px;text-align:left;background:#efefef"';
+  const h2 = (text) => `<h2 style="color:#4594c9">${text}</h2>`;
   const table = (heads, rows) => `<table style="width:100%;border-collapse:collapse"><thead><tr>${heads.map((h) => `<th ${head}>${escHtml(h)}</th>`).join('')}</tr></thead>
 <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td ${cell}>${escHtml(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
   const out = [];
   if (imageUrl) out.push(`<p><img src="${escHtml(imageUrl)}" alt="Maintenance contract tiers" style="width: 462px;" class="fr-fic fr-dib fr-fil"></p>`);
-  out.push(`<h2>PROMTEK ${tier.toUpperCase()} MAINTENANCE CONTRACT</h2>`,
+  out.push(h2(`PROMTEK ${tier.toUpperCase()} MAINTENANCE CONTRACT`),
     `<p>Following our discovery session the ${tier} maintenance contract was selected as the most suitable contract type for your current business needs.</p>`,
     '<p>This is the configuration that was selected:</p>',
     `<ul>${configuration(spec, prices).map(([k, v]) => `<li>${escHtml(k)}: <strong>${escHtml(v)}</strong></li>`).join('')}</ul>`,
     `<ul><li>Contract Start Date: <strong>${dmy(spec.start)}</strong></li><li>Contract End Date: <strong>${dmy(spec.end)}</strong></li></ul>`);
   const equipment = (spec.equipment || []).filter((e) => String(e.name || '').trim());
-  out.push('<h2>1. EQUIPMENT COVERED</h2>', '<p>Below is a list of the Promtek equipment covered.</p>',
+  out.push(h2('1. EQUIPMENT COVERED'), '<p>Below is a list of the Promtek equipment covered.</p>',
     table(['EQUIPMENT', 'LOCATION'], equipment.length ? equipment.map((e) => [e.name, e.location || 'TBC']) : [['To be confirmed', 'TBC']]));
   const weighers = (spec.weighers || []).filter((w) => String(w.ref || '').trim());
-  out.push('<h2>2. WEIGHERS COVERED</h2>');
-  if (weighers.length) out.push('<p>Below is a list of the weighers covered.</p>', table(['WEIGHER', 'SIZE', 'AMPLIFIER'], weighers.map((w) => [w.ref, w.size || '', w.amplifier || ''])));
+  out.push(h2('2. WEIGHERS COVERED'));
+  if (weighers.length) out.push('<p>Below is a list of the weighers covered where applicable.</p>', table(['WEIGHER / METRE REF', 'SIZE (KG)', 'AMPLIFIER TYPE'], weighers.map((w) => [w.ref, w.size || '', w.amplifier || ''])));
   else if (!num(spec.calibration?.visits)) out.push('<p>We understand that a calibration service is already provided via a third party.</p>');
   else out.push('<p>The weighers to be calibrated will be confirmed with the site contact.</p>');
   out.push('<p>We understand that Trading Standard Weights can be obtained by the site contact as and when required.</p>');
   const sched = spec.schedule && Object.values(spec.schedule).some((v) => v?.length) ? spec.schedule : suggestSchedule(spec);
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-  out.push('<h2>3. SERVICE &amp; CALIBRATION SCHEDULE</h2>',
-    `<table style="width:100%;border-collapse:collapse;table-layout:fixed"><thead><tr>${MONTHS.map((m) => `<th style="border:1px solid #d9d9d9;padding:4px;text-align:center;background:#f2f2f2">${m}</th>`).join('')}</tr></thead>
-<tbody><tr>${MONTHS.map((_, i) => `<td style="border:1px solid #d9d9d9;padding:6px 2px;text-align:center;height:28px">${escHtml((sched[i + 1] || []).join(' '))}</td>`).join('')}</tr></tbody></table>`);
+  out.push(h2('3. SERVICE &amp; CALIBRATION SCHEDULE'),
+    `<table style="width:100%;border-collapse:collapse;table-layout:fixed"><thead><tr>${MONTHS.map((m) => `<th style="border:1px solid #dddddd;padding:4px;text-align:center;background:#efefef">${m}</th>`).join('')}</tr></thead>
+<tbody><tr>${MONTHS.map((_, i) => `<td style="border:1px solid #dddddd;padding:6px 2px;text-align:center;height:28px">${escHtml((sched[i + 1] || []).join(' '))}</td>`).join('')}</tr></tbody></table>`);
   return out.join('\n');
 }
 

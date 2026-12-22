@@ -572,6 +572,8 @@ export function textOnly(html) {
     .replace(/&nbsp;/g, ' ').split('\n').map((x) => x.replace(/\s*\|\s*$/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
   return t.map((x) => `<p>${x}</p>`).join('');
 }
+export { asAttributes } from './html-attrs.js';
+import { asAttributes } from './html-attrs.js';
 const refusedOutright = (err) => err?.upstream === 403;
 export { refusedOutright };
 
@@ -634,11 +636,24 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
   const tries = keys.length ? [[keys.find((k) => /before|intro|top|pre|head|open|start/i.test(k)) || keys[0]]] : BLOCK_KEYS.map((pair) => [pair[0]]);
   const reasons = [];
   let cut = false;
+  // Each version keeps as much as it can: as written; without the picture; with the formatting as plain HTML
+  // attributes (borders, shading, colours) instead of styles, with and then without the picture; then plainer
+  // still.
+  const VARIANTS = [
+    ['full', (h) => h, null],
+    ['nopic', (h) => plainer(h, 1), 'without its picture'],
+    ['attrs', (h) => asAttributes(h, true), 'with its formatting simplified'],
+    ['attrs-nopic', (h) => asAttributes(h, false), 'without its picture and with its formatting simplified'],
+    ['plain', (h) => plainer(h, 2), 'without its formatting'],
+    ['plainer', (h) => plainer(h, 3), 'without its formatting or tables'],
+    ['text', (h) => textOnly(h), 'as plain text'],
+  ];
+  const order = VARIANTS;
   for (const [key] of tries) {
-    for (let level = 0; level <= 4; level++) {
-      let body = level === 4 ? textOnly(html) : level ? plainer(html, level) : html;
-      // Over ScalePad's limit: straight on to the next plainer version, and the plain text is cut to fit.
-      if (body.length > BODY_MAX && level < 4) continue;
+    for (const [id, make, said] of order) {
+      let body = make(html);
+      // Over ScalePad's limit: straight on to the next version, and the plain text is cut to fit.
+      if (body.length > BODY_MAX && id !== 'text') continue;
       if (body.length > BODY_MAX) { body = `${body.slice(0, BODY_MAX - 20).replace(/<[^>]*$/, '')}</p>`; cut = true; }
       const next = have ? JSON.parse(JSON.stringify(have)) : {};
       let placed = false;
@@ -646,12 +661,12 @@ export async function putContentBlock(env, quoterId, { name, html, match = null 
       if (!placed) next[key] = [{ name, body }, ...(next[key] || [])];
       try {
         await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { method: 'PATCH', budget, body: { content_blocks: next } });
-        return { ok: true, key, level, note: cut ? `${name} was longer than Quoter allows in a block (10,000 characters), so it went as plain text and was cut short: check the end of it in Quoter.`
-          : level ? `${name} went ${level === 1 ? 'without its pictures' : level === 4 ? 'as plain text' : 'without its formatting'}, as ScalePad turned it away or it was longer than Quoter allows.` : null };
+        return { ok: true, key, level: id, note: cut ? `${name} was longer than Quoter allows in a block (10,000 characters), so it went as plain text and was cut short: check the end of it in Quoter.`
+          : said ? `${name} went ${said}, as ScalePad turned the fuller versions away or they were longer than Quoter allows.` : null };
       } catch (err) {
         if (err.outOfCalls) throw err;
         reasons.push(String(err.message).slice(0, 400));
-        if (err.upstream === 403) continue;          // turned away outright: plainer
+        if (err.upstream === 403) continue;          // turned away outright: the next version
         break;                                       // anything else: the next section name, if there is one
       }
     }
