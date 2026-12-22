@@ -719,11 +719,14 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
       const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
         city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
         templateId: tpl.id, templateName: tpl.title, name: `${spec.customer} ${title}`, currency: d.country === 'sa' ? 'ZAR' : 'GBP', country: d.country, owner: viewer.email || null,
-        // Through ScalePad the template's cover page is kept, and the configuration goes on as a content block next.
-        letter: Q.viaScalePad(env) ? null : P.letterHtml(spec, settings.prices, { imageUrl }) }, budget);
+        // Through ScalePad the template's cover page is kept, and the configuration goes on with the quote as its
+        // introductory content block (the tier's library block), so the template's closing blocks (the terms) stay.
+        letter: Q.viaScalePad(env) ? null : P.letterHtml(spec, settings.prices, { imageUrl }),
+        blocks: Q.viaScalePad(env) ? { introductory: [{ name: `${d.country === 'sa' ? '' : 'UK '}${spec.tier} Maintenance Contract Cover`, html: P.letterHtml(spec, settings.prices, { imageUrl: settings.tiersImage || (d.country === 'uk' ? UK_TIERS_IMAGE : '') }) }] } : null }, budget);
       job.quoterId = String(made.id);
       if (made.letterNote) job.notes.push(made.letterNote);
-      job.stage = Q.viaScalePad(env) ? 'letter' : 'lines';
+      if (made.blocksRefused) job.notes.push(`Quoter wouldn't take the configuration with the quote (${made.blocksRefused}), so it's tried again now the quote's made.`);
+      job.stage = Q.viaScalePad(env) ? (made.blocksPlaced ? 'descriptions' : 'letter') : 'lines';
       if (!Q.viaScalePad(env)) job.legacy = true;
       await env.DB.prepare('UPDATE contract_drafts SET quoter_id = ?, quote_number = COALESCE(?, quote_number), status = ?, quoter_error = NULL, updated_at = ? WHERE id = ?')
         .bind(job.quoterId, made.number || null, 'sent', now(), d.id).run();

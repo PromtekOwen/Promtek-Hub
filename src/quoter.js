@@ -630,7 +630,14 @@ const BLOCK_KEYS = [['introductory', 'closing'], ['before_line_items', 'after_li
 export async function putContentBlock(env, quoterId, { name, html, match = null }, budget) {
   const q = await call(env, `/quotes/${encodeURIComponent(quoterId)}`, { budget });
   const now = (q?.data || q)?.content_blocks;
-  const shape = (x) => ({ name: String(x.name ?? x.title ?? '').slice(0, 200), body: x.body ?? x.content ?? x.html ?? '' });
+  // A block's library name, under whichever field ScalePad gives it.
+  const nameOf = (x) => {
+    const direct = [x.name, x.title, x.label, x.content_block_name, x.block_name, x.library_name, x.content_block?.name, x.block?.name, x.library?.name, x.library_block?.name].find((v) => typeof v === 'string' && v.trim());
+    if (direct) return direct;
+    const k = Object.keys(x || {}).find((key) => /name|title/i.test(key) && typeof x[key] === 'string' && x[key].trim());
+    return k ? x[k] : '';
+  };
+  const shape = (x) => ({ name: String(nameOf(x)).slice(0, 255), body: x.body ?? x.content ?? x.html ?? '' });
   const have = now && typeof now === 'object' && !Array.isArray(now) ? Object.fromEntries(Object.entries(now).map(([k, v]) => [k, (Array.isArray(v) ? v : []).map(shape)])) : null;
   const keys = have ? Object.keys(have) : [];
   const tries = keys.length ? [[keys.find((k) => /before|intro|top|pre|head|open|start/i.test(k)) || keys[0]]] : BLOCK_KEYS.map((pair) => [pair[0]]);
@@ -709,7 +716,19 @@ async function spMakeContact(env, c, country, budget) {
 // Makes a draft quote, through ScalePad or Quoter's own API. Through ScalePad the contact is found (or
 // made) from its email and organisation, the quote can carry its own number (the Jira key), and it's
 // put in the name of whoever made it, if they're a Quoter user.
-export async function createQuote(env, { contact: c, templateId, templateName = '', name, currency, letter = null, number = null, country = 'uk', owner = null }, budget) {
+// Rich text as full as fits in one of Quoter's content blocks (10,000 characters).
+export function fitBody(html) {
+  for (const f of [(h) => h, (h) => plainer(h, 1), (h) => asAttributes(h, true), (h) => asAttributes(h, false), (h) => plainer(h, 2), (h) => plainer(h, 3), (h) => textOnly(h)]) {
+    const b = f(html);
+    if (b.length <= 10000) return b;
+  }
+  return `${textOnly(html).slice(0, 9980).replace(/<[^>]*$/, '')}</p>`;
+}
+
+// blocks: content blocks for the new quote by section ({ introductory: [{ name, html }] }). Given when the quote's
+// made, a section's blocks take the place of the template's in that section and every other section is kept as
+// the template has it (its terms and conditions, say), which a later change can't do: a change replaces them all.
+export async function createQuote(env, { contact: c, templateId, templateName = '', name, currency, letter = null, number = null, country = 'uk', owner = null, blocks = null }, budget) {
   if (viaScalePad(env)) {
     // The contact goes by email and organisation name, as the Contract builder's always have: Quoter matches it to
     // the contact it has, or makes it. Nothing is looked up first.
@@ -722,16 +741,19 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
         billing_address: fullAddress ? spAddress(c, country) : { country_code: spAddress(c, country).country_code },
         ...(withOwner && owner ? { owner: { email: owner } } : {}),
         ...(letter && plainer(letter, opts.letterLevel) ? { cover_page: { content: plainer(letter, opts.letterLevel) } } : {}),
+        ...(blocks && opts.withBlocks ? { content_blocks: Object.fromEntries(Object.entries(blocks).map(([section, list]) => [section, list.map((b) => ({ name: String(b.name).slice(0, 255), body: fitBody(b.html) }))])) } : {}),
       } });
     };
     let made = null;
-    const opts = { withOwner: true, fullAddress: true, letterLevel: 0, withNumber: true };
+    const opts = { withOwner: true, fullAddress: true, letterLevel: 0, withNumber: true, withBlocks: Boolean(blocks) };
     const tried = [];
     for (let attempt = 0; attempt < 10 && !made; attempt++) {
       try { made = await make(opts); } catch (err) {
         const m = String(err.message);
         // Turned away outright: the cover letter is sent plainer and plainer, then not at all.
         if (refusedOutright(err) && letter && opts.letterLevel < 4) { opts.letterLevel += 1; continue; }
+        // The content blocks turned away: the quote's made without them, and they're tried again once it's made.
+        if (opts.withBlocks && (refusedOutright(err) || /content.?block/i.test(m))) { opts.withBlocks = false; opts.blocksRefused = m.replace(/^ScalePad said: /, '').slice(0, 200); continue; }
         if (opts.withOwner && owner && /owner/i.test(m)) { opts.withOwner = false; continue; }      // not a Quoter user: the API key's user owns it
         if (opts.fullAddress && /address/i.test(m)) { opts.fullAddress = false; continue; }
         tried.push(m.replace(/^ScalePad said: /, '').slice(0, 120));
@@ -750,7 +772,8 @@ export async function createQuote(env, { contact: c, templateId, templateName = 
     const letterNote0 = opts.letterLevel ? ['', 'The cover letter went without its pictures, as ScalePad turned them away.', 'The cover letter went without its pictures or formatting, as ScalePad turned them away.',
       'The cover letter went as plain text, as ScalePad turned the formatting away.', 'The cover letter didn\'t go, as ScalePad turned it away: add it in Quoter.'][opts.letterLevel] : null;
     const letterNote = [letterNote0, leftOff.length ? `Quoter only took the quote ${leftOff.join(', ')} (it refused the rest): add ${leftOff.length > 1 ? 'those' : 'that'} in Quoter.` : ''].filter(Boolean).join(' ') || null;
-    return { id: String(q.id ?? q.public_id), number: (opts.withNumber ? q.custom_number : null) || q.quote_number || (opts.withNumber ? number : null) || null, letterNote };
+    return { id: String(q.id ?? q.public_id), number: (opts.withNumber ? q.custom_number : null) || q.quote_number || (opts.withNumber ? number : null) || null, letterNote,
+      blocksPlaced: Boolean(blocks && opts.withBlocks), blocksRefused: opts.blocksRefused || null };
   }
   const cid = await contactId(env, c, budget);
   const made = await call(env, '/quotes', { method: 'POST', budget, body: { contact_id: cid, template_id: templateId, name, currency_abbr: currency, ...(letter ? { cover_letter: letter } : {}) } });
@@ -944,9 +967,15 @@ export async function build(env, viewer, { quote, all, lines, country, templateT
       const letter = businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
         { deliveryProcess: s.deliveryProcess, imageUrl: s.deliveryImage || (origin ? `${origin}${DELIVERY_IMAGE_PATH}` : '') });
       // Through ScalePad the Business Case is the quote's content block, not its cover page, so it goes on once the quote's made.
-      const made = await createQuote(env, { contact: c, templateId: tpl.id, templateName: tpl.title, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null }, budget);
+      // Through ScalePad the Business Case goes on with the quote, as its introductory content block: the
+      // template's terms and other closing blocks are kept, which changing the blocks afterwards can't do.
+      const caseBlock = viaScalePad(env) && letter ? businessCase(s.businessCase[templateTitle], quote.business_case || quote.description,
+        { deliveryProcess: s.deliveryProcess && Boolean(s.deliveryImage || DELIVERY_IMAGE_QUOTER), imageUrl: s.deliveryProcess ? (s.deliveryImage || DELIVERY_IMAGE_QUOTER) : '' }) : null;
+      const made = await createQuote(env, { contact: c, templateId: tpl.id, templateName: tpl.title, name: quote.title, currency: country === 'sa' ? 'ZAR' : 'GBP', letter: viaScalePad(env) ? null : letter, number: quote.quote_key || null, country, owner: viewer.email || null,
+        blocks: caseBlock ? { introductory: [{ name: 'Business Case', html: caseBlock }] } : null }, budget);
       pending = { quoterId: String(made.id), number: made.number || null, newItems: newItems.map((l) => l.id), lines: all.map((l) => lineBody(String(made.id), l)), done: 0, notes: made.letterNote ? [made.letterNote] : [],
-        caseToDo: viaScalePad(env) && Boolean(letter), template: templateTitle };
+        caseToDo: viaScalePad(env) && Boolean(letter) && !made.blocksPlaced, template: templateTitle };
+      if (made.blocksRefused) pending.notes.push(`Quoter wouldn't take the Business Case with the quote (${made.blocksRefused}), so it's tried again now the quote's made.`);
       // Through ScalePad the lines go in a section for each part of the quote (Software, Hardware, Site visit and so on).
       if (viaScalePad(env)) pending.groups = sectionGroups(all);
       await save({ quoter_id: pending.quoterId, quoter_number: pending.number, quoter_pending: JSON.stringify(pending), quoter_error: null });
