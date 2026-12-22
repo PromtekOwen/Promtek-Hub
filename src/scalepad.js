@@ -247,12 +247,20 @@ export function toHookShape(q, { withLines = false } = {}) {
 // One quote by its number, as ScalePad gives it: every field to do with its status, sending and tracking,
 // and how the hub reads it.
 export async function sampleOne(env, number) {
-  const row = await env.DB.prepare('SELECT quoter_id FROM quoter_quotes WHERE UPPER(number) = UPPER(?) AND quoter_id IS NOT NULL ORDER BY id DESC').bind(String(number).trim()).first();
-  if (!row) return { error: `The hub has no quote from Quoter numbered ${number}.` };
-  const one = await sp(env, `/quotes/${encodeURIComponent(row.quoter_id)}`);
-  const q = one?.data || one;
-  const fields = Object.fromEntries(Object.entries(q || {}).filter(([k]) => /status|stage|state|sent|email|view|open|click|deliver|publish|track|draft|primary/i.test(k)));
-  return { number, id: row.quoter_id, fields, readAs: (({ status, stage, published_at, updated_at }) => ({ status, stage, published_at, updated_at }))(toHookShape(q)), allFieldNames: Object.keys(q || {}) };
+  // Every row the hub has with that number, and what ScalePad gives for each one's id.
+  const { results: rows } = await env.DB.prepare(`SELECT id, quoter_id, number, name, status, stage, one_time, created_at, published_at, quoter_updated_at, hidden, source
+      FROM quoter_quotes WHERE UPPER(number) = UPPER(?) ORDER BY id`).bind(String(number).trim()).all();
+  if (!rows.length) return { error: `The hub has no quote numbered ${number}.` };
+  const out = { number, hubRows: rows, fromScalePad: [] };
+  for (const r of rows.filter((x) => x.quoter_id)) {
+    try {
+      const one = await sp(env, `/quotes/${encodeURIComponent(r.quoter_id)}`);
+      const q = one?.data || one;
+      const fields = Object.fromEntries(Object.entries(q || {}).filter(([k]) => /status|stage|state|sent|email|view|open|click|deliver|publish|track|draft|primary|revision|parent|total|number/i.test(k)));
+      out.fromScalePad.push({ hubRow: r.id, id: r.quoter_id, fields, readAs: (({ status, stage, published_at, updated_at, total }) => ({ status, stage, published_at, updated_at, total }))(toHookShape(q)), allFieldNames: Object.keys(q || {}) });
+    } catch (err) { out.fromScalePad.push({ hubRow: r.id, id: r.quoter_id, error: err.message }); }
+  }
+  return out;
 }
 
 export async function sample(env) {

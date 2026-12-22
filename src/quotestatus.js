@@ -205,6 +205,9 @@ export async function saveFromQuoter(env, q) {
   // ScalePad's read moves a Draft on to Published or Sent; a webhook can still mark it won or lost.
   const fromHook = q.stage === undefined;
   if (fromHook && (!row || row.status === 'draft') && (v.status === 'pending' || v.status === 'draft' || !v.status)) { v.status = 'draft'; v.stage = 'Draft'; }
+  // A quote once sent stays sent: a read that only says published (ScalePad doesn't always carry the email's
+  // progress) doesn't move it back.
+  if (row && row.status === 'pending' && /^sent/i.test(row.stage || '') && v.status === 'pending' && /^(published|draft)$/i.test(v.stage || '')) v.stage = row.stage;
   if (!row) {
     const r = await env.DB.prepare(`INSERT INTO quoter_quotes (quoter_id, number, name, customer, owner_name, owner_email, status, won_date, one_time, monthly, currency, revision, parent_quoter_id, expiry_date,
         contact_name, contact_email, created_at, published_at, quoter_updated_at, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quoter')`)
@@ -291,7 +294,9 @@ async function poundsRow(env, r) {
 export const canManage = (viewer) => Boolean(viewer?.isAdmin || viewer?.tileAdmin?.includes('sales'));
 
 // How far a status is along: of quotes sharing a number, the furthest along is the one that counts.
-const RANK = (st) => (WON.includes(st) ? 3 : st === 'pending' ? 2 : st === 'draft' ? 0 : 1);
+// Won, then sent, then published but not sent, then lost or expired, then a draft: so of a quote and its
+// unsent copy or revision with the same number, the one actually sent to the customer is the one listed.
+const RANK = (r) => (WON.includes(r.status) ? 4 : r.status === 'pending' ? (/^sent/i.test(r.stage || '') ? 3 : 2) : r.status === 'draft' ? 0 : 1);
 export const STALE_MONTHS = 2;
 const dayOf = (v) => String(v || '').slice(0, 10);
 
@@ -325,7 +330,12 @@ export async function annotate(env, rows, today = new Date().toISOString().slice
   }
   for (const g of groups.values()) {
     if (g.length < 2) continue;
-    g.sort((a, b) => RANK(b.status) - RANK(a.status) || String(b.last_update || '').localeCompare(String(a.last_update || '')) || b.id - a.id);
+    // Quoter keeps each revision of a quote (V1, V2…) as its own record under the same number, and its own list
+    // shows the current one: so the latest revision that isn't a draft is listed, the earlier ones under it.
+    const rev = (r) => Number(r.revision) || 1;
+    g.sort((a, b) => (a.status === 'draft') - (b.status === 'draft') || rev(b) - rev(a)
+      || String(b.created_at || '').localeCompare(String(a.created_at || '')) || RANK(b) - RANK(a)
+      || String(b.last_update || '').localeCompare(String(a.last_update || '')) || b.id - a.id);
     for (const r of g.slice(1)) r.dup_of = g[0].id;
     g[0].dups = g.slice(1).map((r) => ({ id: r.id, status: r.status, name: r.name, one_time: r.one_time, created: dayOf(r.published_at || r.created_at) }));
   }

@@ -166,11 +166,16 @@ function quotesHtml() {
 // When searching: quotes that match but aren't in the list, and why (another country, removed, under another
 // quote with the same number, not sent, outside the period or the person or team chosen); or that nothing in
 // the hub matches at all.
-function whyNotListed(r) {
+function whyNotListed(r, rows = []) {
   if (r.country !== S.country) return `on the ${r.country === 'sa' ? 'South Africa' : 'UK'} tab`;
   if (r.hidden) return 'removed (under Removed)';
   if (r.not_in_quoter) return 'not found in Quoter at the last check (under Not found in Quoter)';
-  if (r.dup_of) { const top = (S.data.rows || []).find((x) => x.id === r.dup_of); return `listed under ${top ? `${number(top)} ${top.name ? `(${top.name})` : ''}` : 'another quote'}, which has the same number and is further along`; }
+  if (r.dup_of) {
+    const top = (S.data.rows || []).find((x) => x.id === r.dup_of);
+    if (!top) return 'an earlier version of a quote with the same number';
+    const where = rows.some((x) => x.id === top.id) ? 'listed above' : whyNotListed(top, rows);
+    return `an earlier version; the current version (${number(top)}, ${STATUS_NAMES[top.status] || top.status || 'no status'}${top.stage ? `: ${top.stage}` : ''}) is ${where}`;
+  }
   if (r.stale && !S.showStale) return 'pending with no update for 2 months or more (shown by "Include them" above)';
   if (!inPeriod(created(r))) return `${created(r) ? `dated ${created(r)}` : 'with no date'}, outside ${periodName()}`;
   if (S.owner && r.owner_name !== S.owner) return `quoted by ${r.owner_name || 'nobody named'}, not ${S.owner}`;
@@ -185,7 +190,7 @@ function elsewhereHtml(rows) {
   const others = (S.data?.rows || []).filter((r) => !listed.has(r.id) && matches(r, q));
   if (!others.length) return rows.length ? '' : `<p class="help">Nothing in the hub matches "${esc(S.search.trim())}" at all. Check Quoter reads every quote in Quoter and adds any that are missing.</p>`;
   return `<div class="qs-elsewhere"><p class="help" style="margin-bottom:.3rem">${others.length === 1 ? 'One more quote matches' : `${others.length} more quotes match`} but ${others.length === 1 ? 'isn\'t' : 'aren\'t'} listed here:</p>
-    <ul class="help" style="margin-top:0">${others.slice(0, 20).map((r) => `<li><button type="button" class="linklike" data-qs-open="${r.id}">${esc(number(r))}</button>${r.name ? ` ${esc(r.name)}` : ''}: ${esc(whyNotListed(r))}</li>`).join('')}</ul></div>`;
+    <ul class="help" style="margin-top:0">${others.slice(0, 20).map((r) => `<li><button type="button" class="linklike" data-qs-open="${r.id}">${esc(number(r))}</button>${r.name ? ` ${esc(r.name)}` : ''}: ${esc(whyNotListed(r, rows))}</li>`).join('')}</ul></div>`;
 }
 function tableHtml(rows) {
   const body = rows.slice(0, 400).map((r) => {
