@@ -4664,3 +4664,6 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .rn-date-row .rn-date { margin: 0; }
 .rn-date-off { margin: 0 0 .4rem; font-size: .85rem; }
 .rn-date-row { margin-bottom: 1.4rem; }
+.fb-messages li { display: block; border-top: 0; }
+.fb-messages li > .sub { display: block; white-space: normal; writing-mode: horizontal-tb; }
+.fb-messages li > p { display: block; text-align: left; overflow-wrap: anywhere; }
