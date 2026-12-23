@@ -1,0 +1,1 @@
+ALTER TABLE mes_release_notes ADD COLUMN hide_date INTEGER NOT NULL DEFAULT 0;

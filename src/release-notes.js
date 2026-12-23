@@ -359,7 +359,7 @@ export async function view(env, viewer, { versionId = null, refresh = false } = 
   return {
     releases: list,
     version: { ...version, releaseDate, displayName: displayName(version.name),
-      number: note?.version_number || versionNumberFrom(releaseDate), numberSet: Boolean(note?.version_number) },
+      number: note?.version_number || versionNumberFrom(releaseDate), numberSet: Boolean(note?.version_number), hideDate: Boolean(note?.hide_date) },
     readAt: note?.read_at || null, error: readError || listError,
     intro: note?.intro ?? null, introDefault: defaultIntro(version.name, doc),
     document: doc,
@@ -375,6 +375,16 @@ export async function view(env, viewer, { versionId = null, refresh = false } = 
     },
     headings: HEADINGS,
   };
+}
+
+// Whether the Expected Release Date line shows at the top, in the preview and the downloads.
+export async function setDateShown(env, viewer, { versionId, shown }) {
+  const v = String(versionId || '');
+  if (!v) throw new Error('Which release?');
+  await env.DB.prepare(`INSERT INTO mes_release_notes (version_id, hide_date, updated_by, updated_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(version_id) DO UPDATE SET hide_date = excluded.hide_date, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+    .bind(v, shown ? 0 : 1, viewer.email, new Date().toISOString()).run();
+  return { ok: true };
 }
 
 // ---------- marking a release as released ----------

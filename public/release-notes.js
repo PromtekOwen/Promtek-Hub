@@ -131,7 +131,7 @@ export async function makePdf(data, { srcFor, header, onProgress } = {}) {
     pdf.text(`Condor Release Notes - ${data.version.displayName || data.version.name}`, left, y, { size: 20, bold: true, colour: BLUE });
     y -= 30;
   }
-  if (data.version.releaseDate) {
+  if (data.version.releaseDate && !data.version.hideDate) {
     pdf.text(`Expected Release Date: ${data.version.releaseDate}`, left, y, { size: 10.5, bold: true, colour: TEXT });
     y -= 34;
   }

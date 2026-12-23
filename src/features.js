@@ -387,6 +387,7 @@ export const FEATURES = [
   f('condor', 'rnsections', 'Release notes preview sections can be edited: rename the heading, add an introduction, change the heading over the one-line changes, reorder the notes and move the section up or down', '2026-11-28'),
   f('condor', 'rnreleased', 'A release can be marked as released in Jira from the Release notes tab, with the option to move its unfinished tickets to another release', '2026-11-28'),
   f('condor', 'rnkeys', 'Each note in the release notes preview shows its MES ticket as a link; the PDF and help-page downloads leave them out', '2026-11-28'),
+  f('condor', 'rndate', 'The Expected Release Date at the top of the release notes can be removed for a release, and shown again', '2026-11-28'),
   f('condor', 'midcurrent', 'Mid-release review is only offered for the release under way, the unreleased one due soonest', '2026-11-28'),
   f('capacity', 'capdrill', 'The figures at the top of Capacity open the list of what they count, and each team has a six-week timeline of booked and free time from open work and its estimates', '2026-11-28'),
 ];

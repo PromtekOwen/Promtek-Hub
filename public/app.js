@@ -10592,7 +10592,9 @@ function rnPreviewHtml(data) {
     <article class="rn-doc" aria-label="Release notes preview">
       <header class="rn-band"><img src="/release-notes-header.jpg" alt="Promtek"><h1>Condor Release Notes - ${esc(v.displayName || v.name)}</h1></header>
       <div class="rn-page">
-        ${v.releaseDate ? `<p class="rn-date">Expected Release Date: ${esc(v.releaseDate)}</p>` : ''}
+        ${v.releaseDate ? (v.hideDate
+          ? `<p class="rn-date-off"><button class="linklike" data-rn-date="1">Show the Expected Release Date</button></p>`
+          : `<div class="rn-hover rn-date-row"><p class="rn-date">Expected Release Date: ${esc(v.releaseDate)}</p><button class="rn-edit" data-rn-date="0" aria-label="Remove the Expected Release Date">Remove</button></div>`) : ''}
         ${top}
         ${body}
       </div></article>`;
@@ -10747,6 +10749,15 @@ async function rnClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (t('[data-rn-view]')) { rn.view = t('[data-rn-view]').dataset.rnView; rn.editing = null; rn.section = null; return render(); }
   if (t('[data-rn-mine]')) { rn.mine = t('[data-rn-mine]').dataset.rnMine === '1'; rn.view = 'write'; return render(); }
+  const dateBtn = t('[data-rn-date]');
+  if (dateBtn) {
+    dateBtn.disabled = true;
+    try {
+      await api('/api/mes/notes/date', { method: 'POST', body: JSON.stringify({ versionId: rn.data.version.id, shown: dateBtn.dataset.rnDate === '1' }) });
+      rn.stale = true; return render();
+    } catch (err) { toast(err.message); dateBtn.disabled = false; }
+    return true;
+  }
   if (t('[data-rn-release]')) { rn.releasing = true; rn.releaseMove = ''; return render(); }
   if (t('[data-rn-release-cancel]')) { rn.releasing = false; return render(); }
   const relGo = t('[data-rn-release-go]');

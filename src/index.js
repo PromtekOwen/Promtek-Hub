@@ -575,6 +575,7 @@ async function route(request, env, url, user) {
       }
       if (method === 'POST' && pathname === '/api/mes/notes/write') return json(await Notes.write(env, user, body));
       if (method === 'POST' && pathname === '/api/mes/notes/intro') return json(await Notes.saveIntro(env, user, body));
+      if (method === 'POST' && pathname === '/api/mes/notes/date') return json(await Notes.setDateShown(env, user, body));
       if (method === 'POST' && pathname === '/api/mes/notes/released') {
         const r = await Notes.markReleased(env, user, body);
         await Audit.record(env, user, { area: 'Condor releases', action: `Release ${r.name} marked as released`, subjectType: 'mes-release', subjectId: String(body.versionId || ''), label: r.name,
