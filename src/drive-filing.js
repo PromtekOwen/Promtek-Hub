@@ -287,6 +287,12 @@ export async function filedFor(env, attachmentIds) {
 
 // A job's own folder in the shared drive (named by its key), found once and remembered; null when
 // there's no such folder or the hub can't look.
+// A customer's own folder in the projects folder (named as their Jira project), if it's there. Never made here.
+export async function customerFolder(env, root, name) {
+  if (!env.GOOGLE_SERVICE_ACCOUNT || !root || !name) return null;
+  return folderId(env, `customer:${root}:${String(name).trim()}`, String(name).trim(), root);
+}
+
 export async function jobFolder(env, key) {
   if (!env.GOOGLE_SERVICE_ACCOUNT) return null;
   return folderId(env, key, key, null);

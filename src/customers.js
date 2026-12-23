@@ -218,6 +218,7 @@ export async function list(env, viewer) {
   for (const c of people) peopleBy.set(c.project_key, [...(peopleBy.get(c.project_key) || []), c]);
   const H = await import('./handover.js');
   const handover = await H.progressAll(env);
+  const logos = await H.logosAll(env);
   const rows = customers.map((c) => {
     const k = c.project_key;
     const active = contracts.filter((x) => x.project_key === k && isActiveContract(x));
@@ -228,6 +229,7 @@ export async function list(env, viewer) {
       lastUpdate: maxIso(c.last_update, quotes.get(k)?.last, pscs.get(k)?.last, jobs.get(k)?.last, lastItem.get(k)),
       contact: contactOut(primaryOf(peopleBy.get(k) || [])), primaries: primariesOf(peopleBy.get(k) || []).length,
       handover: handover.get(k) || { filled: 0, total: H.COUNTED_TOTAL, last: null, stale: false },
+      logo: logos.get(k) || null,
     };
   });
   return { customers: rows, syncedAt: Number((await getState(env, 'customers_at')) || 0) || null, canStats: canStats(viewer), bothCountries: !only };
@@ -300,6 +302,7 @@ export async function detail(env, viewer, raw) {
     quotes: quotes.map((q) => ({ key: q.issue_key, summary: q.summary, status: q.status, assignee: q.assignee_name, updated: q.updated_at })),
     pscs: pscs.map((p) => ({ key: p.issue_key, summary: p.summary, type: p.issuetype, status: p.status, assignee: p.assignee_name, updated: p.updated_at })),
     about: await (await import('./prospects.js')).aboutCustomer(env, k).catch(() => null),
+    logo: (await (await import('./handover.js')).logosAll(env).catch(() => new Map())).get(k) || null,
     canStats: canStats(viewer), canManage: canManage(viewer), canPortal: Boolean(viewer?.isAdmin || viewer?.can?.customerPortal),
   };
 }

@@ -4712,3 +4712,46 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .rich-doc p { margin: .3rem 0; }
 .rich-doc blockquote { margin: .4rem 0; padding: .3rem .8rem; border-left: 3px solid var(--tint); color: var(--muted); }
 .ho-uploading { display: inline-block; padding: .2rem .5rem; border-radius: 6px; background: var(--tint); font-size: .85rem; }
+.ho-items { display: flex; flex-direction: column; gap: .6rem; margin-top: .5rem; }
+.ho-item { position: relative; border: 1px solid var(--line); border-radius: 12px; padding: .7rem 2.4rem .7rem .8rem; background: var(--surface); }
+.ho-item.ho-contact, .ho-item.ho-condor { padding-right: .8rem; }
+.ho-item-fields, .ho-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .5rem .8rem; }
+.ho-fields { margin-top: .5rem; }
+.ho-field { display: flex; flex-direction: column; gap: .2rem; margin: 0; font-size: .82rem; font-weight: 600; color: var(--muted); }
+.ho-field input, .ho-field textarea, .ho-field select { font-weight: 400; color: var(--ink); width: 100%; }
+.ho-field textarea { resize: vertical; min-height: 2.4rem; line-height: 1.4; }
+.ho-field input + input { margin-top: .3rem; }
+.ho-url { display: flex; gap: .4rem; align-items: center; }
+.ho-x { position: absolute; top: .45rem; right: .45rem; width: 1.7rem; height: 1.7rem; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 1.05rem; line-height: 1; cursor: pointer; }
+.ho-x:hover { color: var(--danger); border-color: var(--danger); }
+.ho-add { margin-top: .6rem; }
+.ho-bullets { margin: .5rem 0 0; padding-left: 1.2rem; display: flex; flex-direction: column; gap: .35rem; }
+.ho-bullets li { position: relative; padding-right: 2.2rem; }
+.ho-bullets li::marker { color: var(--blue-deep); }
+.ho-bullets input { width: 100%; }
+.ho-bullets .ho-x { top: 50%; transform: translateY(-50%); right: 0; }
+.ho-team { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .4rem .8rem; }
+.ho-team li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 10px; }
+.ho-contact-who { margin-bottom: .5rem; }
+.ho-condor-head { display: flex; justify-content: space-between; gap: .8rem; flex-wrap: wrap; align-items: baseline; margin-bottom: .5rem; }
+.ho-condor-name { font-weight: 700; }
+.ho-condor .ho-facts { margin-bottom: .6rem; }
+.ho-pulled-inline { margin-top: .5rem; padding: .7rem .8rem; border: 1px dashed var(--line); border-radius: 12px; background: var(--bg); }
+.ho-fold { margin-top: .7rem; border: 1px solid var(--line); border-radius: 12px; padding: .5rem .8rem; background: var(--bg); }
+.ho-fold > summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: .5rem; }
+.ho-links { margin: .5rem 0 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: .25rem; }
+.ho-groups { list-style: none; margin: .3rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+.ho-groups > li > details > summary { cursor: pointer; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.ho-groups .linklike { margin: .3rem 0 .2rem 1.1rem; }
+.ho-find { display: flex; gap: .5rem; margin-top: .6rem; }
+.ho-find input { flex: 1; }
+.ho-found { list-style: none; margin: .4rem 0 0; padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: .3rem; }
+.ho-earlier { margin-top: .7rem; font-size: .9rem; }
+.ho-earlier > summary { cursor: pointer; color: var(--muted); }
+.cust-logo { margin-left: auto; max-height: 2.6rem; max-width: 6.5rem; object-fit: contain; flex: none; }
+.cust-logo.big { max-height: 3.6rem; max-width: 10rem; }
+.ho-logo { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; }
+.ho-logo-box { width: 11rem; height: 6rem; border: 1px dashed var(--line); border-radius: 12px; display: flex; align-items: center; justify-content: center; background: #fff; padding: .5rem; }
+.ho-logo-box img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ho-logo-side { flex: 1; min-width: 14rem; }
+.ho-logo + .ho-top { margin-top: .75rem; }

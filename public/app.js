@@ -5133,6 +5133,7 @@ async function customersHtml() {
       <div class="cust-card-top">
         <span class="cust-badge" title="${c.contract ? `Service contract: ${esc(c.contract.status)}${c.contract.tier ? `, ${esc(c.contract.tier)}` : ''}` : 'No active service contract'}">${CUST_SHIELD(Boolean(c.contract))}</span>
         <div class="cust-name"><strong>${esc(c.name)}</strong><span class="muted">${esc(c.key)}${c.region === 'sa' ? ' · South Africa' : ''}</span></div>
+        ${c.logo ? `<img class="cust-logo" src="${esc(c.logo)}" alt="" loading="lazy">` : ''}
       </div>
       <div class="cust-counts">${pill(c.quotes, c.quotes === 1 ? 'quote' : 'quotes')}${pill(c.pscs, c.pscs === 1 ? 'PSC' : 'PSCs')}${pill(c.jobs, c.jobs === 1 ? 'job' : 'jobs')}</div>
       <p class="cust-when ${quiet(c) ? 'bad' : 'muted'}">Last update ${esc(custWhen(c.lastUpdate))}${quiet(c) ? `, ${quietMonths(c.lastUpdate)} months ago` : ''}</p>
@@ -5161,7 +5162,8 @@ async function customerHtml() {
   const head = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-cust-back="1">All customers</button></div>
     <section class="card cust-head">
       <div class="cust-card-top"><span class="cust-badge big">${CUST_SHIELD(Boolean(active))}</span>
-        <div class="cust-name"><h2 style="margin:0">${esc(d.name)}</h2><span class="muted">${esc(d.key)}${d.region === 'sa' ? ' · South Africa' : ''} · last update ${esc(custWhen(d.lastUpdate))}</span></div></div>
+        <div class="cust-name"><h2 style="margin:0">${esc(d.name)}</h2><span class="muted">${esc(d.key)}${d.region === 'sa' ? ' · South Africa' : ''} · last update ${esc(custWhen(d.lastUpdate))}</span></div>
+        ${d.logo ? `<img class="cust-logo big" src="${esc(d.logo)}" alt="${esc(d.name)} logo">` : ''}</div>
       <dl class="psc-facts cust-facts">
         <div><dt>Service contract${d.contracts.filter((c) => c.active).length > 1 ? 's' : ''}</dt><dd>${active ? d.contracts.filter((c) => c.active).map((c) => `<span class="cust-contract-line">${custJira(c.key)} ${esc(c.status)}${c.tier ? `, ${esc(c.tier)}` : ''}${c.end ? `, until ${esc(fullDate(c.end))}` : ''}</span>`).join('') : 'None active'}</dd></div>
         <div><dt>Primary contact${(d.primaries || []).length > 1 ? 's' : ''}</dt><dd>${(d.primaries || []).length
@@ -5180,7 +5182,12 @@ let handoverMod = null;
 async function handoverUi() {
   handoverMod ||= await import('./handover-ui.js');
   handoverMod.init({ api, esc, toast, render, jiraBase: () => me.jiraBaseUrl, fullDate, timeOf, agoText, contactHtml: (c) => custContactHtml(c),
-    openTab: (t) => { custTab = t; window.scrollTo(0, 0); render(); } });
+    openTab: (t) => { custTab = t; window.scrollTo(0, 0); render(); },
+    logoChanged: (key, src) => {
+      if (custOne?.key === key) custOne.logo = src;
+      const c = custData?.customers?.find((x) => x.key === key); if (c) c.logo = src;
+      const img = view.querySelector('.cust-head .cust-logo'); if (img && src) img.src = src;
+    } });
   return handoverMod;
 }
 

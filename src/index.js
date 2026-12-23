@@ -1510,11 +1510,27 @@ async function route(request, env, url, user) {
       }
       return json({ error: 'Not found' }, 404);
     }
+    if (pathname === '/api/customers/logo') {
+      const Ho = await import('./handover.js');
+      if (method === 'GET') return Ho.logo(env, user, q('key'));
+      if (method === 'POST') {
+        const r = await Ho.setLogo(env, user, q('key'), request);
+        await Audit.record(env, user, { area: 'Customers', action: 'changed the company logo', subjectType: 'customer', subjectId: String(q('key') || '').toUpperCase(), label: r.label }).catch(() => {});
+        return json(r);
+      }
+      if (method === 'DELETE') {
+        const r = await Ho.removeLogo(env, user, q('key'));
+        await Audit.record(env, user, { area: 'Customers', action: 'removed the company logo', subjectType: 'customer', subjectId: String(q('key') || '').toUpperCase(), label: r.label }).catch(() => {});
+        return json(r);
+      }
+    }
     if (pathname.startsWith('/api/customers/handover')) {
       const Ho = await import('./handover.js');
       if (method === 'GET' && pathname === '/api/customers/handover') return json(await Ho.view(env, user, q('key')));
       if (method === 'GET' && pathname === '/api/customers/handover/image') return Ho.image(env, user, q('id'));
       if (method === 'POST' && pathname === '/api/customers/handover/image') return json(await Ho.addImage(env, user, q('key'), request));
+      if (method === 'GET' && pathname === '/api/customers/handover/live') return json(await Ho.live(env, user, q('key'), { fresh: q('fresh') === '1' }));
+      if (method === 'GET' && pathname === '/api/customers/handover/find') return json(await Ho.findIssue(env, user, { key: q('key'), q: q('q') }));
       if (method === 'POST' && pathname === '/api/customers/handover/miles') return json(await Ho.workOutMiles(env, user, (await request.json().catch(() => ({}))).key));
       if (method === 'POST' && pathname === '/api/customers/handover/save') {
         const b = await request.json().catch(() => ({}));
