@@ -4655,3 +4655,9 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .mes-psc-actions { margin-top: .5rem; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .rn-section-editor .rn-field { display: block; }
 .rn-section-editor .rn-field input[type="text"] { display: block; width: 100%; margin-top: .3rem; }
+.rn-key { font: 600 .72rem var(--font); }
+.rn-key a { color: var(--muted); text-decoration: none; border: 1px solid var(--line); border-radius: 6px; padding: .05rem .35rem; background: #fff; }
+.rn-key a:hover { color: var(--blue-deep); border-color: var(--blue-deep); }
+.rn-feature > .rn-key { display: block; margin: 1rem 0 -.6rem; }
+:where(:root[data-theme="dark"]) .rn-key a { background: var(--surface); }
+.rn-release { margin: .6rem 0 1rem; }

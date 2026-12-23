@@ -385,5 +385,8 @@ export const FEATURES = [
   f('psc', 'condortriage', 'Sending a PSC to Condor now goes to the Condor team to decide on, with an optional note for them; one they send back returns here marked Not for MES, with their reason', '2026-11-28'),
   f('condor', 'triagecarry', 'Triage for a release also brings up tickets an earlier release hasn\'t finished, labelled with the release they came from', '2026-11-28'),
   f('condor', 'rnsections', 'Release notes preview sections can be edited: rename the heading, add an introduction, change the heading over the one-line changes, reorder the notes and move the section up or down', '2026-11-28'),
+  f('condor', 'rnreleased', 'A release can be marked as released in Jira from the Release notes tab, with the option to move its unfinished tickets to another release', '2026-11-28'),
+  f('condor', 'rnkeys', 'Each note in the release notes preview shows its MES ticket as a link; the PDF and help-page downloads leave them out', '2026-11-28'),
+  f('condor', 'midcurrent', 'Mid-release review is only offered for the release under way, the unreleased one due soonest', '2026-11-28'),
   f('capacity', 'capdrill', 'The figures at the top of Capacity open the list of what they count, and each team has a six-week timeline of booked and free time from open work and its estimates', '2026-11-28'),
 ];

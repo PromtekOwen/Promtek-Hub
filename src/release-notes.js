@@ -377,6 +377,27 @@ export async function view(env, viewer, { versionId = null, refresh = false } = 
   };
 }
 
+// ---------- marking a release as released ----------
+
+// Marks the Fix Version released in Jira, dated today. Unfinished tickets can go to another
+// unreleased version as it's released; otherwise they keep it, as Jira allows.
+export async function markReleased(env, viewer, { versionId, moveTo = null }) {
+  if (!viewer.can?.condorPlan) throw Object.assign(new Error('A Condor lead, management or an admin marks a release as released.'), { status: 403 });
+  const list = (await jira(env, `/rest/api/3/project/${PROJECT}/versions`)) || [];
+  const v = list.find((x) => String(x.id) === String(versionId || ''));
+  if (!v) throw new Error('That release isn\'t in MES any more.');
+  if (v.released) throw new Error(`${v.name} is already released.`);
+  const body = { released: true, releaseDate: londonDate() };
+  if (moveTo) {
+    const to = list.find((x) => String(x.id) === String(moveTo) && !x.released && !x.archived && String(x.id) !== String(v.id));
+    if (!to) throw new Error('Choose an unreleased version to move the unfinished tickets to.');
+    body.moveUnfixedIssuesTo = to.self || `${env.JIRA_BASE_URL}/rest/api/3/version/${to.id}`;
+  }
+  await jira(env, `/rest/api/3/version/${encodeURIComponent(v.id)}`, { method: 'PUT', body: JSON.stringify(body) });
+  await env.DB.prepare('UPDATE mes_release_notes SET release_date = ?, read_at = NULL WHERE version_id = ?').bind(body.releaseDate, String(v.id)).run().catch(() => {});
+  return { ok: true, name: v.name, releaseDate: body.releaseDate, moved: Boolean(moveTo) };
+}
+
 // ---------- changes made in the hub ----------
 
 async function itemFor(env, issueId) {

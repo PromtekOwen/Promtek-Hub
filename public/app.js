@@ -10090,13 +10090,16 @@ async function mesTriageHtml() {
   if (!mesTriage.versionId || !versions.some((v) => v.id === mesTriage.versionId)) mesTriage.versionId = versions[0].id;
   const version = versions.find((v) => v.id === mesTriage.versionId);
   const started = version.startDate && version.startDate <= todayIso();
-  if (!mesTriage.mode) mesTriage.mode = started ? 'mid' : 'new';
+  // A mid-release review is only for the release under way: the unreleased one due soonest.
+  const current = version.id === versions[0].id;
+  if (!current) mesTriage.mode = 'new';
+  else if (!mesTriage.mode) mesTriage.mode = started ? 'mid' : 'new';
   const mid = mesTriage.mode === 'mid';
   const top = `<div class="card tri-top">
       <label>Release<select data-mes-version>${versions.map((v) => `<option value="${esc(v.id)}"${v.id === version.id ? ' selected' : ''}>${esc(v.name)}${v.releaseDate ? `, due ${shortDate(v.releaseDate)}` : ''}</option>`).join('')}
         <option value="new">Start a new release</option></select></label>
-      <span class="segment" role="group" aria-label="What to triage">${[['new', 'New tickets'], ['mid', 'Mid-release review']].map(([k, l]) =>
-        `<button class="seg${mesTriage.mode === k ? ' on' : ''}" data-tri-mode="${k}" aria-pressed="${mesTriage.mode === k}">${l}</button>`).join('')}</span>
+      ${current ? `<span class="segment" role="group" aria-label="What to triage">${[['new', 'New tickets'], ['mid', 'Mid-release review']].map(([k, l]) =>
+        `<button class="seg${mesTriage.mode === k ? ' on' : ''}" data-tri-mode="${k}" aria-pressed="${mesTriage.mode === k}">${l}</button>`).join('')}</span>` : ''}
       <p class="help" style="margin:0">${mid
         ? `What's left of ${esc(version.name)}, one ticket at a time, furthest along first, to reassess what still fits before ${version.releaseDate ? shortDate(version.releaseDate) : 'the release'}.`
         : `Open tickets not yet decided for ${esc(version.name)}, then anything an earlier release hasn't finished.`}</p></div>`;
@@ -10572,7 +10575,7 @@ function rnPreviewHtml(data) {
       ${m.features.map((f) => {
         const item = rnItem(f.id);
         if (rn.editing === f.id && item) return rnEditorHtml(item);
-        return `<section class="rn-feature rn-hover" data-rn-item="${esc(f.id)}"><h3${f.titleFromSummary ? ' class="rn-from-summary"' : ''}>${esc(f.title)}</h3>
+        return `<section class="rn-feature rn-hover" data-rn-item="${esc(f.id)}"><span class="rn-key">${mesLink(f.key)}</span><h3${f.titleFromSummary ? ' class="rn-from-summary"' : ''}>${esc(f.title)}</h3>
           ${f.blocks.map((b) => b.type === 'text' ? `<div class="${b.fromSummary ? 'rn-from-summary' : ''}">${rnParaHtml(b.text)}</div>`
             : `<figure class="rn-figure"><img src="${esc(rnImg(f.id, b))}" alt="${esc(b.caption || f.title)}" loading="lazy">${b.caption ? `<figcaption>${esc(b.caption)}</figcaption>` : ''}</figure>`).join('')}
           ${editBtn(f)}</section>`;
@@ -10580,7 +10583,7 @@ function rnPreviewHtml(data) {
       ${m.bullets.length ? `${m.features.length ? `<h3>${esc(m.additional || rnAdditional(m.name))}</h3>` : ''}<ul class="rn-bullets">${m.bullets.map((b) => {
         const item = rnItem(b.id);
         if (rn.editing === b.id && item) return `<li class="rn-editing">${rnEditorHtml(item)}</li>`;
-        return `<li class="rn-item rn-hover" data-rn-item="${esc(b.id)}"><p class="rn-bullet${b.fromSummary ? ' rn-from-summary' : ''}">${esc(b.text)}</p>${editBtn(b)}</li>`;
+        return `<li class="rn-item rn-hover" data-rn-item="${esc(b.id)}"><p class="rn-bullet${b.fromSummary ? ' rn-from-summary' : ''}">${esc(b.text)} <span class="rn-key">${mesLink(b.key)}</span></p>${editBtn(b)}</li>`;
       }).join('')}</ul>` : ''}`).join('')
     : '<p class="rn-empty">Nothing is in the release notes yet. Tickets appear here once they\'re finished and marked for the release notes.</p>';
   return `<div class="rn-downloads"><button class="btn" data-rn-pdf${data.counts.inDocument ? '' : ' disabled'}>Download PDF</button>
@@ -10651,8 +10654,20 @@ async function rnHtml() {
   const picker = `<label>Release<select data-rn-version>${data.releases.map((v) => `<option value="${esc(v.id)}"${v.id === data.version.id ? ' selected' : ''}>${esc(v.name)}${v.released ? ', released' : v.releaseDate ? `, due ${shortDate(v.releaseDate)}` : ''}</option>`).join('')}</select></label>`;
   const c = data.counts;
   const tabs = [['write', `To write${c.toWrite ? ` (${n(c.toWrite)})` : ''}`], ['preview', 'Preview'], ['tickets', 'All tickets']];
+  const canRelease = Boolean(me.user.can?.condorPlan) && !data.version.released;
+  const unfinished = data.items.filter((i) => !i.done).length;
+  const others = data.releases.filter((v) => !v.released && v.id !== data.version.id);
+  const releasePanel = canRelease && rn.releasing ? `<div class="card rn-release">
+      <p style="margin-top:0"><strong>Mark ${esc(data.version.name)} as released in Jira?</strong> It's dated today, and leaves Triage and the Plan.</p>
+      ${unfinished ? `<p>${n(unfinished)} ${unfinished === 1 ? 'ticket in it isn\'t' : 'tickets in it aren\'t'} finished.</p>
+        ${others.length ? `<label>Unfinished tickets<select data-rn-release-move><option value="">Leave them in ${esc(data.version.name)}</option>${others.map((v) =>
+          `<option value="${esc(v.id)}"${rn.releaseMove === v.id ? ' selected' : ''}>Move them to ${esc(v.name)}</option>`).join('')}</select></label>` : ''}` : ''}
+      <div class="row"><button class="btn" data-rn-release-go>Mark as released</button><button class="btn secondary" data-rn-release-cancel>Cancel</button></div>
+      <div class="result" id="rn-release-result" role="status"></div></div>` : '';
   return `<div class="row rn-tools">${picker}
-      <button class="btn secondary" data-rn-read>Read from Jira again</button></div>
+      <button class="btn secondary" data-rn-read>Read from Jira again</button>
+      ${canRelease && !rn.releasing ? '<button class="btn secondary" data-rn-release>Mark as released</button>' : ''}</div>
+    ${releasePanel}
     <p class="muted rn-status">${data.readAt ? `Read from Jira at ${hhmm(data.readAt)}${new Date(data.readAt).toDateString() !== new Date().toDateString() ? ` on ${shortDate(data.readAt.slice(0, 10))}` : ''}. ` : ''}${n(c.inDocument)} ${c.inDocument === 1 ? 'note' : 'notes'} in the preview${c.undecided ? `, ${n(c.undecided)} ${c.undecided === 1 ? 'ticket' : 'tickets'} not decided` : ''}.</p>
     ${data.error ? `<div class="card notice"><p style="margin:0">Jira couldn't be read just now, so this is from the last time it was. ${esc(data.error)}</p></div>` : ''}
     <div class="rn-bar"><span class="segment" role="tablist">${tabs.map(([k, l]) => `<button class="seg${rn.view === k ? ' on' : ''}" data-rn-view="${k}" aria-pressed="${rn.view === k}">${l}</button>`).join('')}</span></div>
@@ -10732,6 +10747,18 @@ async function rnClick(event) {
   const t = (sel) => event.target.closest(sel);
   if (t('[data-rn-view]')) { rn.view = t('[data-rn-view]').dataset.rnView; rn.editing = null; rn.section = null; return render(); }
   if (t('[data-rn-mine]')) { rn.mine = t('[data-rn-mine]').dataset.rnMine === '1'; rn.view = 'write'; return render(); }
+  if (t('[data-rn-release]')) { rn.releasing = true; rn.releaseMove = ''; return render(); }
+  if (t('[data-rn-release-cancel]')) { rn.releasing = false; return render(); }
+  const relGo = t('[data-rn-release-go]');
+  if (relGo) {
+    relGo.disabled = true;
+    try {
+      const r = await api('/api/mes/notes/released', { method: 'POST', body: JSON.stringify({ versionId: rn.data.version.id, moveTo: rn.releaseMove || null }) });
+      toast(`${r.name} marked as released${r.moved ? ', with its unfinished tickets moved' : ''}`);
+      rn.releasing = false; rn.refresh = true; rn.stale = true; return render();
+    } catch (err) { document.getElementById('rn-release-result').textContent = err.message; relGo.disabled = false; }
+    return true;
+  }
   if (t('[data-rn-read]')) { rn.refresh = true; rn.stale = true; rn.editing = null; rn.drafts = {}; return render(); }
   if (t('[data-rn-pdf]')) { await rnExport('pdf', t('[data-rn-pdf]')); return true; }
   if (t('[data-rn-md]')) { await rnExport('md', t('[data-rn-md]')); return true; }
@@ -10871,7 +10898,7 @@ async function rnSetKind(issueId, kind) {
 
 function rnInput(event) {
   const el = event.target;
-  if (el.matches('[data-rn-version]')) { rn.versionId = el.value; rn.stale = true; rn.editing = null; rn.intro = null; rn.section = null; rn.drafts = {}; render(); return true; }
+  if (el.matches('[data-rn-version]')) { rn.versionId = el.value; rn.stale = true; rn.editing = null; rn.intro = null; rn.section = null; rn.releasing = false; rn.drafts = {}; render(); return true; }
   if (el.dataset.rnKind != null) { rnSetKind(el.dataset.rnKind, el.value); return true; }
   if (el.dataset.rnWtext != null) { rnDraftFor(rnItem(el.dataset.rnWtext)).text = el.value; return true; }
   if (el.dataset.rnWtitle != null) { rnDraftFor(rnItem(el.dataset.rnWtitle)).title = el.value; return true; }
@@ -10880,6 +10907,7 @@ function rnInput(event) {
   if (el.matches('[data-rn-title]') && rn.draft) { rn.draft.title = el.value; return true; }
   if (el.matches('[data-rn-other]') && rn.draft) { rn.draft.otherHeading = el.value || true; return true; }
   if (el.matches('[data-rn-number]')) { rn.number = el.value; return true; }
+  if (el.matches('[data-rn-release-move]')) { rn.releaseMove = el.value; return true; }
   if (el.matches('[data-rn-sec-title]') && rn.section) { rn.section.title = el.value; return true; }
   if (el.matches('[data-rn-sec-intro]') && rn.section) { rn.section.intro = el.value; return true; }
   if (el.matches('[data-rn-sec-additional]') && rn.section) { rn.section.additional = el.value; return true; }
