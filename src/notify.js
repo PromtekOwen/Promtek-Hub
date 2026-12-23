@@ -60,6 +60,7 @@ export const EVENTS = {
   time: [
     { id: 'tracker', label: 'Timer still running', about: 'Your timer is still going in the evening', app: true, email: true },
     { id: 'overtime', label: 'Over contracted hours', about: 'Someone in your team logs more than their contracted hours in a week', app: true, email: true },
+    { id: 'xp-modifier', label: 'XP modifiers to review', about: 'Someone in your team marks a time log with an XP modifier, such as working while unwell, for you to review and check in on', app: true, email: true },
   ],
   condor: [
     { id: 'condor-portal', label: 'Raised by a customer', about: 'A customer raises a Condor bug or question on their portal page', app: true, email: true },

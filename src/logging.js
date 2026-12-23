@@ -348,7 +348,7 @@ export async function createWorklog(env, viewer, { issueId, issueKey, seconds, d
   }
   // An XP modifier (its bonus waits for a team lead) and "not work hours", kept in the hub against the log.
   let marked = null;
-  if (modifier || notWorkHours) marked = await (await import('./xp-modifiers.js')).setMarks(env, viewer, worklog.tempoWorklogId, { modifier: modifier || null, notWorkHours: Boolean(notWorkHours) }).catch((err) => { console.warn('Time log marks not saved:', err.message); return null; });
+  if (modifier || notWorkHours) marked = await (await import('./xp-modifiers.js')).setMarks(env, viewer, worklog.tempoWorklogId, { modifier: modifier || null, notWorkHours: Boolean(notWorkHours), log: { work_date: day, issue_key: issueKey } }).catch((err) => { console.warn('Time log marks not saved:', err.message); return null; });
   return { worklogId: String(worklog.tempoWorklogId), issueKey, seconds: secs, date: day, modifier: marked ? modifier || null : null, notWorkHours: Boolean(marked && notWorkHours) };
 }
 

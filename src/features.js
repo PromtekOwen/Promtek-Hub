@@ -381,6 +381,7 @@ export const FEATURES = [
   f('time', 'endtime', 'Logging time has an End time under the hours and minutes: it fills in from the start and how long, or type when you finished to set how long', '2026-11-28'),
   f('time', 'xpmods', 'Time logs can carry an XP modifier (helping an apprentice, out of hours, a call-out, working while unwell and more): the usual XP comes straight away, and the bonus once a team lead approves it in Quick tasks', '2026-11-28'),
   f('time', 'notworkhours', 'A time log can be kept out of work hours, for overlapping or non-working time: it still counts on the job, but not towards the day, week, overtime or capacity', '2026-11-28'),
+  f('time', 'modalerts', 'Choosing an XP modifier tells your team lead, to review it; for working while unwell or going through a difficult time, they\'re asked to check in with you too', '2026-11-28'),
   f('condor', 'psctriage', 'PSCs sent to Condor wait in the Condor tile\'s PSC tab for the Condor team to add to MES or send back to the service team with a reason, which shows on the PSC', '2026-11-28'),
   f('psc', 'condortriage', 'Sending a PSC to Condor now goes to the Condor team to decide on, with an optional note for them; one they send back returns here marked Not for MES, with their reason', '2026-11-28'),
   f('condor', 'triagecarry', 'Triage for a release also brings up tickets an earlier release hasn\'t finished, labelled with the release they came from', '2026-11-28'),

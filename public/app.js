@@ -6292,8 +6292,8 @@ function logExtrasHtml(e = {}) {
         <label>End time <input id="log-end" type="time" aria-describedby="log-end-help"></label>
       </div>
       <p class="help" id="log-end-help" style="margin:.2rem 0 0">Fills in from the start and how long, or type when you finished.</p>
-      <label style="margin-top:.75rem">XP modifier <select id="log-mod" data-value="${esc(e.modifier || '')}"><option value="">None</option>${(logModifiers || []).map((m) =>
-        `<option value="${esc(m.id)}"${m.id === e.modifier ? ' selected' : ''}>${esc(m.name)} (+${Math.round(m.bonus * 100)}%)</option>`).join('')}</select></label>
+      <label style="margin-top:.75rem">XP modifier <select id="log-mod" data-value="${esc(e.modifier || '')}"><option value="">None</option>${(logModifiers || []).filter((m) => !m.retired || m.id === e.modifier).map((m) =>
+        `<option value="${esc(m.id)}"${m.id === e.modifier ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <p class="help" id="log-mod-help" style="margin:.2rem 0 0">${e.modifier && e.bonus_status ? esc(bonusStatusText(e)) : 'The time earns its usual XP straight away; the bonus is added once your team lead approves it.'}</p>
       <label class="q-check log-nwh" style="margin-top:.75rem"><input type="checkbox" id="log-nwh"${e.not_work_hours ? ' checked' : ''}><span>Don't include in work hours
         <small class="muted" style="display:block;font-weight:400">For time that overlaps other time, or isn't working time. It still counts on the job, but not towards your day, week or overtime.</small></span></label>`;
@@ -6304,7 +6304,7 @@ async function ensureModifiers() {
   const sel = document.getElementById('log-mod');
   if (sel && sel.options.length <= 1 && logModifiers.length) {
     const want = sel.dataset.value || '';
-    sel.insertAdjacentHTML('beforeend', logModifiers.map((m) => `<option value="${esc(m.id)}"${m.id === want ? ' selected' : ''}>${esc(m.name)} (+${Math.round(m.bonus * 100)}%)</option>`).join(''));
+    sel.insertAdjacentHTML('beforeend', logModifiers.filter((m) => !m.retired || m.id === want).map((m) => `<option value="${esc(m.id)}"${m.id === want ? ' selected' : ''}>${esc(m.name)}</option>`).join(''));
   }
   updateXpPreview();
 }
@@ -6399,7 +6399,7 @@ function updateXpPreview(fromEnd = false) {
     + (Number(document.getElementById('log-minutes')?.value) || 0);
   const mod = (logModifiers || []).find((m) => m.id === document.getElementById('log-mod')?.value);
   const xp = mins && logChosen ? xpPreview(mins) : 0;
-  el.textContent = xp ? `Worth about ${n(xp)} XP${mod ? `, plus about ${n(Math.round(xp * mod.bonus))} XP once your team lead approves "${mod.name}"` : ''}` : '';
+  el.textContent = xp ? `Worth about ${n(xp)} XP${mod ? `, plus a bonus once your team lead approves "${mod.name}"` : ''}` : '';
 }
 
 async function loadStageHint() {
@@ -20371,7 +20371,7 @@ view.addEventListener('input', (event) => {
   if (event.target.id === 'log-mod' || event.target.id === 'log-nwh') {
     const mod = (logModifiers || []).find((m) => m.id === document.getElementById('log-mod')?.value);
     const help = document.getElementById('log-mod-help');
-    if (help && event.target.id === 'log-mod') help.textContent = mod ? `${mod.about} The time earns its usual XP straight away; the bonus is added once your team lead approves it.` : 'The time earns its usual XP straight away; the bonus is added once your team lead approves it.';
+    if (help && event.target.id === 'log-mod') help.textContent = mod ? `${mod.about ? `${mod.about} ` : ''}The time earns its usual XP straight away; the bonus is added once your team lead approves it.${mod.checkIn ? ' Your team lead is told, so they can check in with you.' : ''}` : 'The time earns its usual XP straight away; the bonus is added once your team lead approves it.';
     return updateXpPreview();
   }
   if (event.target.id === 'log-start') { event.target.dataset.touched = '1'; syncLogEnd(); return drawLogDay(); }

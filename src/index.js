@@ -387,7 +387,7 @@ async function route(request, env, url, user) {
       return json(result);
     }
     if (method === 'POST' && pathname === '/api/log/worklog-edit') return json(await updateWorklog(env, user, body));
-    if (method === 'GET' && pathname === '/api/log/modifiers') return json({ modifiers: (await import('./xp-modifiers.js')).MODIFIERS });
+    if (method === 'GET' && pathname === '/api/log/modifiers') return json({ modifiers: (await import('./xp-modifiers.js')).offeredList() });
     if (method === 'POST' && pathname === '/api/log/bonus-decide') return json(await (await import('./xp-modifiers.js')).decide(env, user, body));
     if (method === 'POST' && pathname === '/api/log/worklog-delete') return json(await deleteWorklog(env, user, body.worklogId));
     if (method === 'POST' && pathname === '/api/log/psc') return json(await createPsc(env, user, body));
