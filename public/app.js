@@ -12622,7 +12622,7 @@ async function fbLoadThread(id) {
       <label>${t.asWriter ? 'Message the admins' : 'Reply to the writer'} <textarea rows="3" maxlength="2000" data-fb-reply="${esc(id)}" placeholder="${t.asWriter ? 'Your name isn\'t sent with this.' : 'They\'ll see this next time they open Feedback.'}"></textarea></label>
       ${t.asWriter ? '<p class="fb-check" id="fb-check-reply" role="status" hidden></p>' : ''}
       <div class="row fb-send-row"><button class="btn secondary" data-fb-send-reply="${esc(id)}">Send</button>
-        ${t.canShowName ? `<label class="q-check fb-showname"><input type="checkbox" data-fb-showname="${esc(id)}"><span>Show my name <small>On this reply only, so the writer can see who is approving or giving guidance. Your other replies stay anonymous.</small></span></label>` : ''}</div>`;
+        ${t.canShowName ? `<label class="q-check fb-showname"><input type="checkbox" data-fb-showname="${esc(id)}"><span>Show my name <small>On this reply only. Your other replies stay anonymous.</small></span></label>` : ''}</div>`;
     // Reading it clears the new marker.
     view.querySelector(`[data-fb-post="${CSS.escape(id)}"]`)?.classList.remove('unread');
     view.querySelector(`[data-fb-post="${CSS.escape(id)}"] .fb-new`)?.remove();
