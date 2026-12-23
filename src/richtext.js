@@ -105,3 +105,112 @@ export function templateToHtml(text) {
     return `${head ? `<h2>${encode(lines[0])}</h2>` : ''}${rest.length ? `<p>${rest.map(encode).join('<br>')}</p>` : ''}`;
   }).join('');
 }
+
+// ---------- richer text: the customer handover ----------
+// Headings, bold, italic, underline, strike, colour and size, lists, links, tables and pictures held
+// in the hub. Only these tags and attributes survive; everything else is dropped, keeping its text.
+const RICH_TAGS = new Set(['p', 'br', 'strong', 'em', 'u', 's', 'ul', 'ol', 'li', 'h2', 'h3', 'h4', 'a', 'span', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'blockquote', 'hr', 'sub', 'sup']);
+const RICH_RENAME = { b: 'strong', i: 'em', strike: 's', del: 's', div: 'p', h1: 'h2', h5: 'h4', h6: 'h4' };
+const VOID = new Set(['br', 'img', 'hr']);
+const COLOUR = /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*[\d.]+\s*)?\))$/i;
+const SIZE = /^(\d{1,2}(\.\d)?(px|pt|em|rem)|small|medium|large|x-large|xx-large|smaller|larger)$/i;
+const ALIGN = /^(left|right|center|justify)$/i;
+
+function attrsOf(raw) {
+  const out = {};
+  const re = /([a-z][a-z0-9-]*)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+  let m;
+  while ((m = re.exec(raw || ''))) out[m[1].toLowerCase()] = decode(m[3] ?? m[4] ?? m[5] ?? '');
+  return out;
+}
+const attr = (k, v) => ` ${k}="${encode(String(v)).replace(/"/g, '&quot;')}"`;
+
+function styleOf(raw, keep) {
+  const parts = [];
+  for (const piece of String(raw || '').split(';')) {
+    const [k, ...rest] = piece.split(':');
+    const key = String(k || '').trim().toLowerCase(); const v = rest.join(':').trim();
+    if (!keep.includes(key) || !v) continue;
+    if ((key === 'color' || key === 'background-color') && COLOUR.test(v)) parts.push(`${key}: ${v}`);
+    else if (key === 'font-size' && SIZE.test(v)) parts.push(`${key}: ${v}`);
+    else if (key === 'text-align' && ALIGN.test(v)) parts.push(`${key}: ${v.toLowerCase()}`);
+    else if (key === 'width' && /^\d{1,4}(px|%)$/.test(v)) parts.push(`${key}: ${v}`);
+  }
+  return parts.join('; ');
+}
+
+export function sanitizeRich(html, { imageOk = () => false, max = 200000 } = {}) {
+  const src = String(html || '').slice(0, max * 2).replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style|head|title|template|svg|math)[\s\S]*?<\/\1\s*>/gi, '');
+  const out = []; const open = [];
+  const re = /<\s*(\/?)\s*([a-z][a-z0-9]*)([^>]*?)(\/?)\s*>|([^<]+)|(<)/gi;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m[5] != null || m[6] != null) { out.push(encode(decode(m[5] ?? '<'))); continue; }
+    let tag = m[2].toLowerCase();
+    tag = RICH_RENAME[tag] || tag;
+    if (tag === 'font') tag = 'span';
+    if (!RICH_TAGS.has(tag)) continue;
+    if (m[1]) {
+      if (VOID.has(tag)) continue;
+      const at = tag === 'span' ? Math.max(open.lastIndexOf('span'), open.lastIndexOf('__skip')) : open.lastIndexOf(tag);
+      if (at < 0) continue;
+      while (open.length > at) { const t = open.pop(); if (t !== '__skip') out.push(`</${t}>`); }
+      continue;
+    }
+    const a = attrsOf(m[3]);
+    let extra = '';
+    if (tag === 'a') {
+      const href = String(a.href || '').trim();
+      if (!/^(https?:|mailto:|tel:)/i.test(href)) continue;
+      extra = `${attr('href', href)} target="_blank" rel="noopener noreferrer"`;
+    } else if (tag === 'img') {
+      const s = String(a.src || '').trim();
+      if (!imageOk(s)) continue;
+      const w = /^\d{1,4}$/.test(a.width || '') ? attr('width', a.width) : '';
+      const st = styleOf(a.style, ['width']);
+      out.push(`<img${attr('src', s)}${a.alt ? attr('alt', a.alt.slice(0, 200)) : ' alt=""'}${w}${st ? attr('style', st) : ''}>`);
+      continue;
+    } else if (tag === 'td' || tag === 'th') {
+      for (const k of ['colspan', 'rowspan']) if (/^\d{1,2}$/.test(a[k] || '')) extra += attr(k, a[k]);
+      const st = styleOf(a.style, ['background-color', 'text-align', 'width']);
+      if (st) extra += attr('style', st);
+    } else if (tag === 'span') {
+      let st = styleOf(a.style, ['color', 'background-color', 'font-size']);
+      if (m[2].toLowerCase() === 'font') {
+        const bits = [];
+        if (a.color && COLOUR.test(a.color)) bits.push(`color: ${a.color}`);
+        const sz = { 1: 'x-small', 2: 'small', 3: 'medium', 4: 'large', 5: 'x-large', 6: 'xx-large', 7: 'xx-large' }[a.size];
+        if (sz) bits.push(`font-size: ${sz}`);
+        st = [st, ...bits].filter(Boolean).join('; ');
+      }
+      if (!st) { open.push('__skip'); continue; }
+      extra = attr('style', st);
+    } else if (['strong', 'em', 'u', 's', 'sub', 'sup'].includes(tag)) {
+      const st = styleOf(a.style, ['color', 'background-color', 'font-size']);
+      if (st) extra = attr('style', st);
+    } else if (['p', 'h2', 'h3', 'h4', 'li'].includes(tag)) {
+      const st = styleOf(a.style, ['text-align']);
+      if (st) extra = attr('style', st);
+    }
+    if (VOID.has(tag)) { out.push(`<${tag}>`); continue; }
+    if (['p', 'h2', 'h3', 'h4', 'ul', 'ol', 'table', 'blockquote'].includes(tag)) {
+      while (open.length && ['p', 'h2', 'h3', 'h4', '__skip'].includes(open[open.length - 1])) { const t = open.pop(); if (t !== '__skip') out.push(`</${t}>`); }
+    }
+    out.push(`<${tag}${extra}>`);
+    open.push(tag);
+  }
+  while (open.length) { const t = open.pop(); if (t !== '__skip') out.push(`</${t}>`); }
+  // Closing tags for spans that kept no style ("__skip") have no opening tag: take them out again.
+  let html2 = out.join('');
+  html2 = balanceSpans(html2);
+  return html2.replace(/<(p|h2|h3|h4|strong|em|u|s|span)(\s[^>]*)?>\s*<\/\1>/g, '').trim().slice(0, max);
+}
+
+// Drops </span> tags with no open <span> before them.
+function balanceSpans(html) {
+  let depth = 0;
+  return html.replace(/<span\b[^>]*>|<\/span>/g, (t) => {
+    if (t.startsWith('</')) { if (!depth) return ''; depth--; return t; }
+    depth++; return t;
+  });
+}

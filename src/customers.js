@@ -216,6 +216,8 @@ export async function list(env, viewer) {
   const { results: people } = await env.DB.prepare('SELECT * FROM customer_contacts WHERE hidden = 0').all();
   const peopleBy = new Map();
   for (const c of people) peopleBy.set(c.project_key, [...(peopleBy.get(c.project_key) || []), c]);
+  const H = await import('./handover.js');
+  const handover = await H.progressAll(env);
   const rows = customers.map((c) => {
     const k = c.project_key;
     const active = contracts.filter((x) => x.project_key === k && isActiveContract(x));
@@ -225,6 +227,7 @@ export async function list(env, viewer) {
       contract: active.length ? { key: active[0].issue_key, status: active[0].status, tier: active[0].tier || null, end: active[0].end_date || null } : null,
       lastUpdate: maxIso(c.last_update, quotes.get(k)?.last, pscs.get(k)?.last, jobs.get(k)?.last, lastItem.get(k)),
       contact: contactOut(primaryOf(peopleBy.get(k) || [])), primaries: primariesOf(peopleBy.get(k) || []).length,
+      handover: handover.get(k) || { filled: 0, total: H.COUNTED_TOTAL, last: null, stale: false },
     };
   });
   return { customers: rows, syncedAt: Number((await getState(env, 'customers_at')) || 0) || null, canStats: canStats(viewer), bothCountries: !only };

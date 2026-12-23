@@ -1510,6 +1510,20 @@ async function route(request, env, url, user) {
       }
       return json({ error: 'Not found' }, 404);
     }
+    if (pathname.startsWith('/api/customers/handover')) {
+      const Ho = await import('./handover.js');
+      if (method === 'GET' && pathname === '/api/customers/handover') return json(await Ho.view(env, user, q('key')));
+      if (method === 'GET' && pathname === '/api/customers/handover/image') return Ho.image(env, user, q('id'));
+      if (method === 'POST' && pathname === '/api/customers/handover/image') return json(await Ho.addImage(env, user, q('key'), request));
+      if (method === 'POST' && pathname === '/api/customers/handover/miles') return json(await Ho.workOutMiles(env, user, (await request.json().catch(() => ({}))).key));
+      if (method === 'POST' && pathname === '/api/customers/handover/save') {
+        const b = await request.json().catch(() => ({}));
+        const r = await Ho.save(env, user, b);
+        await Audit.record(env, user, { area: 'Customers', action: `updated the handover: ${r.title}`, subjectType: 'customer', subjectId: String(b.key || '').toUpperCase(), label: r.label }).catch(() => {});
+        return json(r);
+      }
+      return json({ error: 'Not found' }, 404);
+    }
     if (method === 'GET' && pathname === '/api/customers/stats') return json(await Cu.stats(env, user, q('key'), { fresh: q('fresh') === '1' }));
     if (method === 'GET' && pathname === '/api/customers/comms') return json(await Cu.comms(env, user, q('key'), { fresh: q('fresh') === '1' }));
     const post = { 'site-save': Cu.saveSite, 'site-remove': Cu.removeSite, 'contact-save': Cu.saveContact, 'contact-remove': Cu.removeContact, 'contact-primary': Cu.setPrimary };

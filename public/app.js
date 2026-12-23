@@ -5088,7 +5088,7 @@ view.addEventListener('click', async (event) => {
 let custData = null;
 let custDataAt = 0;
 let custOpen = null;            // the project key open
-let custTab = 'overview';       // 'overview' or 'stats' on a customer
+let custTab = 'overview';       // 'overview', 'handover' or 'stats' on a customer
 let custOne = null;             // the customer open
 let custStats = null;           // its statistics
 let custComms = null;           // its recent emails, once that section is opened
@@ -5136,6 +5136,8 @@ async function customersHtml() {
       </div>
       <div class="cust-counts">${pill(c.quotes, c.quotes === 1 ? 'quote' : 'quotes')}${pill(c.pscs, c.pscs === 1 ? 'PSC' : 'PSCs')}${pill(c.jobs, c.jobs === 1 ? 'job' : 'jobs')}</div>
       <p class="cust-when ${quiet(c) ? 'bad' : 'muted'}">Last update ${esc(custWhen(c.lastUpdate))}${quiet(c) ? `, ${quietMonths(c.lastUpdate)} months ago` : ''}</p>
+      ${c.handover ? `<p class="cust-ho${c.handover.stale ? ' stale' : ''}"><span class="bar"><span style="width:${c.handover.total ? Math.round((c.handover.filled / c.handover.total) * 100) : 0}%"></span></span>
+        <small>Handover ${c.handover.filled} of ${c.handover.total}${c.handover.stale ? ', not updated in 6 months' : ''}</small></p>` : ''}
       <div class="cust-card-contact">${c.contact?.primaryFor ? `<small class="cust-primary-for">${esc(c.contact.primaryFor)}</small>` : ''}${custContactHtml(c.contact, { compact: true })}${c.primaries > 1 ? `<small class="muted">and ${c.primaries - 1} more primary contact${c.primaries === 2 ? '' : 's'}</small>` : ''}</div>
     </article>`;
   const shows = custData.bothCountries === false ? [['all', 'All'], ['psc', 'Open PSCs']] : [['all', 'All'], ['uk', 'UK'], ['sa', 'Africa'], ['psc', 'Open PSCs']];
@@ -5150,10 +5152,11 @@ async function customersHtml() {
 }
 
 async function customerHtml() {
-  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; custPortal = null; custPortalDocs = null; }
+  if (!custOne || custOne.key !== custOpen) { custOne = await api(`/api/customers/one?key=${encodeURIComponent(custOpen)}`); custStats = null; custComms = null; custEdit = null; custPortal = null; custPortalDocs = null; handoverMod?.forget(); }
   const d = custOne;
   if (d.canPortal && (!custPortal || custPortal.key !== d.key)) custPortal = { key: d.key, ...(await api(`/api/customers/portal?key=${encodeURIComponent(d.key)}`).catch((err) => ({ error: err.message }))) };
   if (custTab === 'stats' && !d.canStats) custTab = 'overview';
+  if (handoverMod) handoverMod.keep();
   const active = d.contracts.find((c) => c.active);
   const head = `<div class="row" style="margin-bottom:1rem"><button class="btn secondary" data-cust-back="1">All customers</button></div>
     <section class="card cust-head">
@@ -5167,8 +5170,18 @@ async function customerHtml() {
         <div><dt>Open</dt><dd>${d.quotes.length} quote${d.quotes.length === 1 ? '' : 's'}, ${d.pscs.length} PSC${d.pscs.length === 1 ? '' : 's'}, ${d.jobs.length} job${d.jobs.length === 1 ? '' : 's'}</dd></div>
       </dl>
     </section>
-    ${d.canStats ? `<div class="tabs cust-tabs">${[['overview', 'Overview'], ['stats', 'Statistics']].map(([k, l]) => `<button class="tab${custTab === k ? ' on' : ''}" data-cust-tab="${k}">${l}</button>`).join('')}</div>` : ''}`;
+    <div class="tabs cust-tabs">${[['overview', 'Overview'], ['handover', 'Handover'], ...(d.canStats ? [['stats', 'Statistics']] : [])].map(([k, l]) => `<button class="tab${custTab === k ? ' on' : ''}" data-cust-tab="${k}">${l}</button>`).join('')}</div>`;
+  if (custTab === 'handover') return head + await (await handoverUi()).html(d);
   return head + (custTab === 'stats' ? await customerStatsHtml(d) : customerOverviewHtml(d));
+}
+
+// A customer's Handover tab, in its own module.
+let handoverMod = null;
+async function handoverUi() {
+  handoverMod ||= await import('./handover-ui.js');
+  handoverMod.init({ api, esc, toast, render, jiraBase: () => me.jiraBaseUrl, fullDate, timeOf, agoText, contactHtml: (c) => custContactHtml(c),
+    openTab: (t) => { custTab = t; window.scrollTo(0, 0); render(); } });
+  return handoverMod;
 }
 
 function custSitesHtml(d) {
