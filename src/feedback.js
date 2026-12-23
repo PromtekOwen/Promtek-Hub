@@ -177,7 +177,7 @@ export async function thread(env, viewer, id) {
   const mine = (await ownOf(env, viewer, [r])).has(r.id);
   const admin = isAdmin(viewer);
   if (!mine && !admin) throw refuse('Only the person who wrote this and the admins can see its conversation.', 403);
-  const { results } = await env.DB.prepare('SELECT id, from_admin, admin_name, body, day FROM feedback_messages WHERE feedback_id = ? ORDER BY id').bind(r.id).all();
+  const { results } = await env.DB.prepare('SELECT * FROM feedback_messages WHERE feedback_id = ? ORDER BY id').bind(r.id).all();
   // Reading it clears what was new for whoever is reading. Viewing the hub as someone changes nothing.
   if (!viewer.viewingAs) {
     if (mine && r.author_unread) await env.DB.prepare('UPDATE feedback SET author_unread = 0 WHERE id = ?').bind(r.id).run();
@@ -192,7 +192,10 @@ export async function thread(env, viewer, id) {
     post: shape(r, { mine, admin }),
     asWriter: mine,
     writerName: names.get('writer'),
-    messages: results.map((m) => ({ id: m.id, fromAdmin: Boolean(m.from_admin), by: names.get(keyOf(m)), you: isMe(m), body: m.body, day: m.day })),
+    // An admin who chose to show their name on a reply (management giving approval or guidance, say) shows by it.
+    messages: results.map((m) => ({ id: m.id, fromAdmin: Boolean(m.from_admin), by: (m.from_admin && m.shown_name) || names.get(keyOf(m)), named: Boolean(m.from_admin && m.shown_name),
+      you: isMe(m), body: m.body, day: m.day })),
+    canShowName: admin && !mine,
   };
 }
 
@@ -300,7 +303,7 @@ export async function vote(env, viewer, { id, vote: v }) {
 
 // A reply on a post, from an admin or from its writer: everyone shows under a name made up for that post's
 // conversation, admins marked as admins. The writer's replies go through the same filter.
-export async function reply(env, viewer, { id, body }) {
+export async function reply(env, viewer, { id, body, showName = false }) {
   const r = await postFor(env, id);
   const mine = (await ownOf(env, viewer, [r])).has(r.id);
   const admin = isAdmin(viewer);
@@ -316,7 +319,8 @@ export async function reply(env, viewer, { id, body }) {
     ]);
   } else {
     await env.DB.batch([
-      env.DB.prepare('INSERT INTO feedback_messages (feedback_id, from_admin, admin_name, body, day) VALUES (?, 1, ?, ?, ?)').bind(r.id, await replierTag(env, r.id, whoOf(viewer) || 'admin'), text, day),
+      env.DB.prepare('INSERT INTO feedback_messages (feedback_id, from_admin, admin_name, body, day, shown_name) VALUES (?, 1, ?, ?, ?, ?)')
+        .bind(r.id, await replierTag(env, r.id, whoOf(viewer) || 'admin'), text, day, showName ? (viewer.employee?.name || viewer.email || null) : null),
       env.DB.prepare('UPDATE feedback SET author_unread = 1 WHERE id = ?').bind(r.id),
     ]);
   }

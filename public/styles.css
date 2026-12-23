@@ -4667,3 +4667,6 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .fb-messages li { display: block; border-top: 0; }
 .fb-messages li > .sub { display: block; white-space: normal; writing-mode: horizontal-tb; }
 .fb-messages li > p { display: block; text-align: left; overflow-wrap: anywhere; }
+.fb-send-row { align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.fb-showname { margin: .35rem 0 0; max-width: 36rem; }
+.fb-named { font-size: .72rem; font-weight: 700; color: var(--blue-deep); background: var(--tint); border-radius: 999px; padding: .02rem .45rem; }

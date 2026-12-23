@@ -12616,12 +12616,13 @@ async function fbLoadThread(id) {
   try {
     const t = await api(`/api/feedback/thread?id=${encodeURIComponent(id)}`);
     box.innerHTML = `${t.messages.length ? `<ul class="fb-messages">${t.messages.map((m) => `<li class="${m.fromAdmin ? 'admin' : 'writer'}">
-        <span class="sub"><strong>${esc(m.you ? `You (${m.by})` : m.by)}</strong>${m.fromAdmin ? ', admin' : ', the writer'}, ${esc(fbDay(m.day))}</span>
+        <span class="sub"><strong>${esc(m.you ? `You (${m.by})` : m.by)}</strong>${m.fromAdmin ? ', admin' : ', the writer'}${m.named ? ' <span class="fb-named">Named</span>' : ''}, ${esc(fbDay(m.day))}</span>
         <p class="pre-wrap">${esc(m.body)}</p></li>`).join('')}</ul>`
       : `<p class="muted">${t.asWriter ? `No messages yet. Anything you send goes to the admins only, as ${esc(t.writerName || 'the writer')}, a name made up for this conversation.` : 'No messages yet. Your reply shows under a name made up for this conversation, not yours, and the writer answers the same way.'}</p>`}
       <label>${t.asWriter ? 'Message the admins' : 'Reply to the writer'} <textarea rows="3" maxlength="2000" data-fb-reply="${esc(id)}" placeholder="${t.asWriter ? 'Your name isn\'t sent with this.' : 'They\'ll see this next time they open Feedback.'}"></textarea></label>
       ${t.asWriter ? '<p class="fb-check" id="fb-check-reply" role="status" hidden></p>' : ''}
-      <div class="row"><button class="btn secondary" data-fb-send-reply="${esc(id)}">Send</button></div>`;
+      <div class="row fb-send-row"><button class="btn secondary" data-fb-send-reply="${esc(id)}">Send</button>
+        ${t.canShowName ? `<label class="q-check fb-showname"><input type="checkbox" data-fb-showname="${esc(id)}"><span>Show my name <small>On this reply only, so the writer can see who is approving or giving guidance. Your other replies stay anonymous.</small></span></label>` : ''}</div>`;
     // Reading it clears the new marker.
     view.querySelector(`[data-fb-post="${CSS.escape(id)}"]`)?.classList.remove('unread');
     view.querySelector(`[data-fb-post="${CSS.escape(id)}"] .fb-new`)?.remove();
@@ -12700,7 +12701,8 @@ async function feedbackClick(event) {
     const box = view.querySelector(`[data-fb-reply="${CSS.escape(id)}"]`);
     sr.disabled = true;
     try {
-      await api('/api/feedback/reply', { method: 'POST', body: JSON.stringify({ id, body: box.value }) });
+      const showName = Boolean(view.querySelector(`[data-fb-showname="${CSS.escape(id)}"]`)?.checked);
+      await api('/api/feedback/reply', { method: 'POST', body: JSON.stringify({ id, body: box.value, showName }) });
       toast('Sent');
       await fbLoadThread(id);
     } catch (err) { toast(err.message); sr.disabled = false; }
