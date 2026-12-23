@@ -178,7 +178,8 @@ export async function overview(env, viewer, { team = null } = {}) {
   const logs = [];
   for (const part of chunk(ids, IN - 2)) {
     logs.push(...(await env.DB.prepare(
-      `SELECT l.account_id, l.issue_id, l.work_date, l.seconds, j.issue_key, j.summary FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+      `SELECT l.account_id, l.issue_id, l.work_date, l.seconds, j.issue_key, j.summary, COALESCE(m.not_work_hours, 0) AS not_work_hours
+         FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id LEFT JOIN worklog_marks m ON m.worklog_id = l.worklog_id
         WHERE l.account_id IN (${marks(part.length)}) AND l.work_date >= ? AND l.work_date <= ?`
     ).bind(...part, since, today).all()).results);
   }
@@ -216,8 +217,9 @@ export async function overview(env, viewer, { team = null } = {}) {
     const away = parse(p.away, []);
     const awayNow = awayOn(away, today);
     const nextAway = away.filter((a) => a.from > today).sort((a, b) => a.from.localeCompare(b.from))[0] || null;
-    const week = mine.logs.filter((l) => l.work_date >= monday).reduce((t, l) => t + l.seconds, 0);
-    const fourWeeks = mine.logs.reduce((t, l) => t + l.seconds, 0) / 4;
+    // Time marked "not work hours" isn't counted towards anyone's week.
+    const week = mine.logs.filter((l) => l.work_date >= monday && !l.not_work_hours).reduce((t, l) => t + l.seconds, 0);
+    const fourWeeks = mine.logs.filter((l) => !l.not_work_hours).reduce((t, l) => t + l.seconds, 0) / 4;
     // What they're on: the items with the latest time logged, and assigned items changed lately.
     const touched = new Map();
     for (const l of mine.logs.filter((x) => x.work_date >= recentSince)) {

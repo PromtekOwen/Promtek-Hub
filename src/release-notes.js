@@ -282,6 +282,48 @@ export function documentFrom(items) {
   return [...groups.values()].sort((a, b) => { const [ra, ka] = headingRank(a.name), [rb, kb] = headingRank(b.name); return ra - rb || ka.localeCompare(kb); });
 }
 
+// The team's changes to a section for one release: its heading, a few words under it,
+// the heading over its one-line changes, the order of its notes, and where it comes.
+export function withSections(doc, sections = []) {
+  const by = new Map(sections.map((r) => [r.heading, r]));
+  const out = doc.map((m, i) => {
+    const r = by.get(m.name);
+    let order = []; try { order = JSON.parse(r?.item_order || '[]').map(String); } catch { /* as read */ }
+    const rank = (x) => { const k = order.indexOf(String(x.id)); return k < 0 ? order.length + 1 : k; };
+    const sorted = (list) => list.map((x, j) => [x, j]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([x]) => x);
+    return { ...m, heading: m.name, name: r?.title || m.name, intro: r?.intro || null, additional: r?.additional || null,
+      edited: Boolean(r && (r.title || r.intro || r.additional || order.length)), features: sorted(m.features), bullets: sorted(m.bullets),
+      _pos: r?.position ?? null, _i: i };
+  });
+  const placed = out.some((m) => m._pos != null);
+  if (placed) out.sort((a, b) => (a._pos ?? 1000 + a._i) - (b._pos ?? 1000 + b._i));
+  return out.map(({ _pos, _i, ...m }) => m);
+}
+
+export async function saveSection(env, viewer, input) {
+  const v = String(input.versionId || '');
+  const heading = clean(input.heading, 80);
+  if (!v || !heading) throw new Error('Which section?');
+  const now = new Date().toISOString();
+  if (Array.isArray(input.sections)) {
+    const list = input.sections.map((h) => clean(h, 80)).filter(Boolean).slice(0, 60);
+    for (const [i, h] of list.entries()) {
+      await env.DB.prepare(`INSERT INTO mes_note_sections (version_id, heading, position, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(version_id, heading) DO UPDATE SET position = excluded.position, updated_by = excluded.updated_by, updated_at = excluded.updated_at`).bind(v, h, i, viewer.email, now).run();
+    }
+    return { ok: true };
+  }
+  const reset = input.reset === true;
+  const title = reset ? null : clean(input.title, 120) || null;
+  const intro = reset ? null : clean(input.intro, 3000) || null;
+  const additional = reset ? null : clean(input.additional, 160) || null;
+  const order = reset ? null : Array.isArray(input.order) ? JSON.stringify(input.order.map((x) => String(x).slice(0, 40)).slice(0, 200)) : null;
+  await env.DB.prepare(`INSERT INTO mes_note_sections (version_id, heading, title, intro, additional, item_order, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(version_id, heading) DO UPDATE SET title = excluded.title, intro = excluded.intro, additional = excluded.additional, item_order = excluded.item_order,
+      updated_by = excluded.updated_by, updated_at = excluded.updated_at`).bind(v, heading, title, intro, additional, order, viewer.email, now).run();
+  return { ok: true };
+}
+
 export async function view(env, viewer, { versionId = null, refresh = false } = {}) {
   let list = [], listError = null;
   try { list = await releases(env); } catch (err) { listError = err.message; }
@@ -309,7 +351,8 @@ export async function view(env, viewer, { versionId = null, refresh = false } = 
     .sort((a, b) => (Number(a.key.split('-')[1]) || 0) - (Number(b.key.split('-')[1]) || 0));
 
   const inDoc = items.filter((i) => i.include === 'yes' && i.done);
-  const doc = documentFrom(inDoc);
+  const { results: sections } = await env.DB.prepare('SELECT * FROM mes_note_sections WHERE version_id = ?').bind(version.id).all().catch(() => ({ results: [] }));
+  const doc = withSections(documentFrom(inDoc), sections);
   const toWrite = items.filter((i) => i.kind && i.kind !== 'none' && i.missing.length);
   const me = viewer.accountId || null;
   const releaseDate = version.releaseDate || note?.release_date || null;

@@ -313,7 +313,7 @@ export async function stageHint(env, issueKey) {
 
 // ---------- Writing the worklog ----------
 
-export async function createWorklog(env, viewer, { issueId, issueKey, seconds, date, startTime, description, chargeable }) {
+export async function createWorklog(env, viewer, { issueId, issueKey, seconds, date, startTime, description, chargeable, modifier, notWorkHours }) {
   if (!viewer.accountId) throw new Error("Your account isn't linked to an employee record yet.");
   if (!issueId) throw new Error('Choose something to log against.');
   const secs = Math.round(Number(seconds));
@@ -346,7 +346,10 @@ export async function createWorklog(env, viewer, { issueId, issueKey, seconds, d
     const onContract = await env.DB.prepare('SELECT issue_key FROM contracts WHERE issue_id = ?').bind(String(issueId)).first().catch(() => null);
     if (onContract) await (await import('./contracts.js')).saveTimeCharge(env, viewer, worklog.tempoWorklogId, issueId, chargeable);
   }
-  return { worklogId: String(worklog.tempoWorklogId), issueKey, seconds: secs, date: day };
+  // An XP modifier (its bonus waits for a team lead) and "not work hours", kept in the hub against the log.
+  let marked = null;
+  if (modifier || notWorkHours) marked = await (await import('./xp-modifiers.js')).setMarks(env, viewer, worklog.tempoWorklogId, { modifier: modifier || null, notWorkHours: Boolean(notWorkHours) }).catch((err) => { console.warn('Time log marks not saved:', err.message); return null; });
+  return { worklogId: String(worklog.tempoWorklogId), issueKey, seconds: secs, date: day, modifier: marked ? modifier || null : null, notWorkHours: Boolean(marked && notWorkHours) };
 }
 
 // Engineers can raise service items, and nothing else.
@@ -398,8 +401,8 @@ export async function dayLogs(env, viewer, date) {
   const day = isDay(date) ? date : londonDate();
   if (!viewer.accountId) return { date: day, entries: [] };
   const { results } = await env.DB.prepare(
-    `SELECT l.worklog_id, l.work_date, l.start_time, l.seconds, l.description, j.issue_key, j.summary
-       FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+    `SELECT l.worklog_id, l.work_date, l.start_time, l.seconds, l.description, j.issue_key, j.summary, m.modifier, m.bonus_status, COALESCE(m.not_work_hours, 0) AS not_work_hours
+       FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id LEFT JOIN worklog_marks m ON m.worklog_id = l.worklog_id
       WHERE l.account_id = ? AND l.work_date = ? ORDER BY COALESCE(l.start_time, '99:99'), l.logged_at`
   ).bind(viewer.accountId, day).all();
   const emp = await env.DB.prepare('SELECT weekly_hours, work_days FROM employees WHERE account_id = ?').bind(viewer.accountId).first();
@@ -428,7 +431,7 @@ async function ownWorklog(env, viewer, worklogId) {
   return { id, row, wl };
 }
 
-export async function updateWorklog(env, viewer, { worklogId, seconds, date, startTime, description }) {
+export async function updateWorklog(env, viewer, { worklogId, seconds, date, startTime, description, modifier, notWorkHours }) {
   const { id, row, wl } = await ownWorklog(env, viewer, worklogId);
   const secs = Math.round(Number(seconds));
   if (!Number.isFinite(secs) || secs < 60) throw refuse('Log at least a minute.');
@@ -450,6 +453,11 @@ export async function updateWorklog(env, viewer, { worklogId, seconds, date, sta
   const res = await fetch(`${TEMPO}/worklogs/${id}`, { method: 'PUT', headers: tempoHeaders(env), body: JSON.stringify(body) });
   if (!res.ok) throw new Error(`Tempo wouldn't accept that (${res.status}): ${(await res.text()).slice(0, 200)}`);
   const saved = normalise(await res.json());
+  // The marks go with the log: to its new ID if Tempo gave it one, and changed if asked.
+  const XM = await import('./xp-modifiers.js');
+  if (saved.id && saved.id !== id) await env.DB.prepare('UPDATE worklog_marks SET worklog_id = ? WHERE worklog_id = ?').bind(saved.id, id).run().catch(() => {});
+  const marked = (modifier !== undefined || notWorkHours !== undefined)
+    ? await XM.setMarks(env, viewer, saved.id || id, { modifier, notWorkHours }).catch((err) => { console.warn('Time log marks not saved:', err.message); return null; }) : null;
   // Tempo can save a change as a new worklog: the old one goes, so it isn't counted twice.
   if (saved.id && saved.id !== id) {
     await env.DB.batch([
@@ -459,6 +467,9 @@ export async function updateWorklog(env, viewer, { worklogId, seconds, date, sta
     await noteDeleted(env, [row]);
   }
   await processWorklogs(env, [saved]);
+  // A bonus taken off, or the log moved in or out of work hours: its XP and its week's hours are worked out again.
+  if (marked?.xpChanged) await XM.rework(env, [saved.id || id]).catch(() => {});
+  if (marked?.hoursChanged) { await applyOvertime(env, [{ accountId: viewer.accountId, monday: mondayOfDay(day) }]).catch(() => {}); await ledgerChanged(env); }
   // Moved out of today or before: the week it left is worked out again too.
   if (mondayOfDay(row.work_date) !== mondayOfDay(day)) await applyOvertime(env, [{ accountId: viewer.accountId, monday: mondayOfDay(row.work_date) }]).catch(() => {});
   await record(env, viewer, { area: 'My time', action: 'changed a time log', subjectType: 'worklog', subjectId: id, label: row.description || id,

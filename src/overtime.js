@@ -46,14 +46,18 @@ export async function applyOvertime(env, weeks) {
     const emp = await env.DB.prepare('SELECT * FROM employees WHERE account_id = ?').bind(w.accountId).first();
     if (!emp) continue;
     const limit = weekHoursOf(emp) * 3600;
+    // Time logs marked "not work hours" don't count towards the week's hours either.
     const { results } = await env.DB.prepare(
-      `SELECT worklog_id, issue_id, seconds, rate, xp, overtime_seconds FROM xp_ledger WHERE account_id = ? AND work_date BETWEEN ? AND ?
-        ORDER BY work_date, COALESCE(start_time, '99:99'), logged_at, worklog_id`
-    ).bind(w.accountId, w.monday, addDays(w.monday, 6)).all();
+      `SELECT l.worklog_id, l.issue_id, l.seconds, l.rate, l.xp, l.overtime_seconds, COALESCE(m.not_work_hours, 0) AS not_work_hours
+         FROM xp_ledger l LEFT JOIN worklog_marks m ON m.worklog_id = l.worklog_id WHERE l.account_id = ? AND l.work_date BETWEEN ? AND ?
+        ORDER BY l.work_date, COALESCE(l.start_time, '99:99'), l.logged_at, l.worklog_id`
+    ).bind(w.accountId, w.monday, addDays(w.monday, 6)).all().catch(() => env.DB.prepare(
+      `SELECT worklog_id, issue_id, seconds, rate, xp, overtime_seconds, 0 AS not_work_hours FROM xp_ledger WHERE account_id = ? AND work_date BETWEEN ? AND ?
+        ORDER BY work_date, COALESCE(start_time, '99:99'), logged_at, worklog_id`).bind(w.accountId, w.monday, addDays(w.monday, 6)).all());
     let total = 0;
     const stmts = [];
     for (const r of results) {
-      const isLunch = lunch && String(r.issue_id) === String(lunch);
+      const isLunch = (lunch && String(r.issue_id) === String(lunch)) || Boolean(r.not_work_hours);
       const before = total;
       if (!isLunch) total += r.seconds;
       const ot = isLunch ? 0 : Math.max(0, total - Math.max(limit, before));

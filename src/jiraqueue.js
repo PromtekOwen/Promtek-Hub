@@ -21,7 +21,7 @@ const QUEUES = {
   },
   handoff: {
     area: 'PSC to Condor or a quote',
-    sql: "SELECT issue_key AS id, issue_key AS key, CASE kind WHEN 'condor' THEN 'Copying to Condor Dev (MES)' WHEN 'prospect' THEN 'Making a prospect' ELSE 'Making a quote' END AS what, attempts, error, created_at AS since, created_name AS who FROM psc_handoffs WHERE status != 'done' ORDER BY created_at DESC LIMIT 200",
+    sql: "SELECT issue_key AS id, issue_key AS key, CASE kind WHEN 'condor' THEN 'Copying to Condor Dev (MES)' WHEN 'prospect' THEN 'Making a prospect' ELSE 'Making a quote' END AS what, attempts, error, created_at AS since, created_name AS who FROM psc_handoffs WHERE status = 'pending' ORDER BY created_at DESC LIMIT 200",
     stopped: (r) => r.attempts >= 10,
     retry: "UPDATE psc_handoffs SET attempts = 0, error = NULL WHERE issue_key = ?",
     drop: "UPDATE psc_handoffs SET status = 'done', done_at = ?, error = COALESCE(error, '') || ' (dropped by an admin)' WHERE issue_key = ?",

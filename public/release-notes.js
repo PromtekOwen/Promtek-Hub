@@ -158,6 +158,14 @@ export async function makePdf(data, { srcFor, header, onProgress } = {}) {
     ensure(80);
     pdf.text(m.name, left, y, { size: 16, bold: true, colour: BLUE });
     y -= 10;
+    if (m.intro) {
+      y -= 8;
+      for (const pc of pieces(m.intro)) {
+        if (pc.list) pc.list.forEach((it) => bullet(it, left + 6, width - 6));
+        else para(pc.para, left, width);
+        y -= 5;
+      }
+    }
     // The bigger changes, each a section of its own.
     for (const f of m.features) {
       y -= 16;
@@ -194,7 +202,7 @@ export async function makePdf(data, { srcFor, header, onProgress } = {}) {
     if (m.bullets.length) {
       if (m.features.length) {
         y -= 16; ensure(50);
-        pdf.text(additionalHeading(m.name), left, y, { size: 12.5, bold: true, colour: TEXT });
+        pdf.text(m.additional || additionalHeading(m.name), left, y, { size: 12.5, bold: true, colour: TEXT });
         y -= 18;
       } else y -= 8;
       for (const b of m.bullets) bullet(b.text, left, width);
@@ -283,6 +291,7 @@ export function markdown(data, imagePath) {
   if (intro) out.push(mdText(intro), '');
   for (const m of data.document) {
     out.push(`## ${mdText(m.name)}`, '');
+    if (m.intro) out.push(mdPara(m.intro), '');
     for (const f of m.features) {
       out.push(`### ${mdText(f.title)}`, '');
       for (const b of f.blocks) {
@@ -291,7 +300,7 @@ export function markdown(data, imagePath) {
       }
     }
     if (m.bullets.length) {
-      if (m.features.length) out.push(`### ${mdText(additionalHeading(m.name))}`, '');
+      if (m.features.length) out.push(`### ${mdText(m.additional || additionalHeading(m.name))}`, '');
       out.push(...m.bullets.map((b) => `- ${mdText(b.text).replace(/\n/g, ' ')}`), '');
     }
   }

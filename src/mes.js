@@ -365,21 +365,45 @@ const TICKET_SELECT = `SELECT t.*, e.hours, e.low, e.high, e.difficulty, e.timeb
 
 const shape = (r) => ({ ...r, notes_kind: kindOf(r) });
 
+// The earlier release a ticket is still in, when triaging a later one: one due before it, or one
+// that's been released or archived in Jira with the ticket still not done.
+export function carriedFrom(vs, R) {
+  if (!R) return () => null;
+  const order = new Map(vs.map((v, i) => [v.id, i]));
+  if (!order.has(R)) return () => null;
+  const earlier = (id) => id && id !== R && (!order.has(id) || order.get(id) < order.get(R));
+  const nameOf = (id, fallback) => vs.find((v) => v.id === id)?.name || fallback || 'an earlier release';
+  return (r) => {
+    if (r.version_id) return earlier(r.version_id) ? { id: r.version_id, name: nameOf(r.version_id, r.version_name), released: !order.has(r.version_id) } : null;
+    let fix = []; try { fix = JSON.parse(r.fix_versions || '[]'); } catch { /* none */ }
+    if (fix.includes(R)) return null;
+    const id = fix.find(earlier);
+    return id ? { id, name: nameOf(id), released: !order.has(id) } : null;
+  };
+}
+
 export async function outstanding(env, viewer, { filter = 'untriaged', query = '', releaseId = null, assignee = '' } = {}) {
   const { results } = await env.DB.prepare(`${TICKET_SELECT} WHERE t.done = 0 AND t.type != 'Epic' ORDER BY t.created DESC LIMIT 1000`).all();
   const q = query.trim().toLowerCase();
   const R = releaseId ? String(releaseId) : null;
+  const vs = await versions(env).catch(() => []);
+  const carried = carriedFrom(vs, R);
   const rows = results.filter((r) => {
     if (q && !`${r.issue_key} ${r.summary} ${r.module || ''}`.toLowerCase().includes(q)) return false;
     // Waiting for this release's triage: never decided, or decided for another
     // release and not settled in one (a "not this time", or moved here from it).
+    // An earlier release's tickets that aren't finished come up for this one's triage too.
     if (filter === 'untriaged') {
       if (R && JSON.parse(r.fix_versions || '[]').includes(R) && r.decided_for === R) return false;
-      return !r.priority || (r.decided_for !== R && (!r.version_id || r.version_id === R));
+      if (!r.priority) return true;
+      if (r.decided_for === R) return false;
+      return !r.version_id || r.version_id === R || Boolean(carried(r));
     }
     if (filter === 'unestimated') return r.hours == null;
     return true;
-  }).map(shape);
+  }).map((r) => { const from = filter === 'untriaged' ? carried(r) : null; return { ...shape(r), carriedFrom: from }; });
+  // New tickets first, then what an earlier release didn't finish.
+  if (filter === 'untriaged') rows.sort((a, b) => Number(Boolean(a.carriedFrom)) - Number(Boolean(b.carriedFrom)));
   // Who the tickets are assigned to, with how many each, before narrowing to one of them.
   const byAssignee = new Map();
   for (const r of rows) {
@@ -399,7 +423,8 @@ export async function outstanding(env, viewer, { filter = 'untriaged', query = '
   return {
     release: release ? { boardId: release.board_id, sprints: JSON.parse(release.sprints || '[]') } : null, inRelease,
     known, catchingUp, readUpTo: cursor ? cursor.slice(0, 10).replace(/\//g, '-') : null,
-    tickets: shown.slice(0, 200), total: shown.length, allTotal: rows.length, assignees: [...byAssignee.values()], versions: await versions(env).catch(() => []),
+    tickets: shown.slice(0, 200), total: shown.length, allTotal: rows.length, assignees: [...byAssignee.values()], versions: vs,
+    carriedOver: rows.filter((r) => r.carriedFrom).length,
     team: await condorTeam(env), noteKinds: NOTE_KINDS,
     canTriage: canTriage(viewer), canEstimate: canEstimate(viewer), priorities: PRIORITIES, tags: TAGS, hints: DIFFICULTY_HINTS,
   };
@@ -483,7 +508,16 @@ export async function triage(env, viewer, input) {
     movedTo = vs[i + 1] || null;
     version = movedTo;
     priority = 'Not this time';
-  } else priority = 'Not this time';
+  } else {
+    priority = 'Not this time';
+    // Carried over from an earlier release still open: it stays there.
+    const plan = await env.DB.prepare('SELECT version_id, version_name, priority FROM mes_plan WHERE issue_id = ?').bind(ticket.issue_id).first();
+    const from = carriedFrom(vs, releaseId)({ version_id: plan?.version_id || null, version_name: plan?.version_name || null, fix_versions: ticket.fix_versions });
+    if (from && !from.released) {
+      version = vs.find((v) => v.id === from.id) || null;
+      if (version && PRIORITIES.includes(plan?.priority)) priority = plan.priority;
+    }
+  }
 
   await env.DB.prepare(
     `INSERT INTO mes_plan (issue_id, issue_key, version_id, version_name, priority, decided_for, triaged_by, triaged_at, assignee_id, jira_synced) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)

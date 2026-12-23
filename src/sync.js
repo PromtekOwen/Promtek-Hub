@@ -176,6 +176,8 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
   // Time logged against a job's documents earns more XP.
   const { multipliersFor } = await import('./docs.js');
   const docRates = await multipliersFor(env, wls.map((w) => w.id));
+  // An XP modifier a team lead has approved (helping an apprentice, out of hours…) adds its bonus.
+  const modRates = await (await import('./xp-modifiers.js')).multipliersFor(env, wls.map((w) => w.id)).catch(() => new Map());
 
   const existing = new Map();
   for (const part of chunk(wls.map((w) => w.id), CHUNK)) {
@@ -217,7 +219,7 @@ export async function processWorklogs(env, worklogs, { backfill = false } = {}) 
     const isMes = /^MES-/i.test(job.issue_key || '');
     const engineerElo = prev?.engineer_elo
       ?? (isMes ? emp.condor_elo_week ?? emp.condor_elo : emp.elo_week ?? emp.elo) ?? DEFAULT_ELO;
-    const override = (rateFor(rateHistory.get(String(wl.issueId)), wl.startDate, job.xp_override ?? 1) ?? 1) * (docRates.get(String(wl.id)) || 1);
+    const override = (rateFor(rateHistory.get(String(wl.issueId)), wl.startDate, job.xp_override ?? 1) ?? 1) * (docRates.get(String(wl.id)) || 1) * (modRates.get(String(wl.id)) || 1);
     const jobElo = overrides.get(String(wl.issueId)) ?? (job.parent_id ? overrides.get(job.parent_id) : undefined) ?? job.job_elo;
     // How their finished work has compared with its quotes, as it stood on Monday when the time was
     // first logged. Time already in the hub keeps its figure (1 for time from before it began).
@@ -803,7 +805,7 @@ export async function snapshotWeek(env, weekStart) {
   const { results } = await env.DB.prepare(
     `SELECT e.account_id, e.opening_xp, e.elo,
             COALESCE((SELECT SUM(xp) FROM xp_ledger l WHERE l.account_id = e.account_id AND l.work_date <= ?), 0) AS xp_to_date,
-            COALESCE((SELECT SUM(seconds) FROM xp_ledger l WHERE l.account_id = e.account_id AND l.work_date BETWEEN ? AND ?), 0) AS seconds,
+            COALESCE((SELECT SUM(seconds) FROM xp_ledger l WHERE l.account_id = e.account_id AND l.work_date BETWEEN ? AND ? AND l.worklog_id NOT IN (SELECT worklog_id FROM worklog_marks WHERE not_work_hours = 1)), 0) AS seconds,
             COALESCE((SELECT COUNT(*) FROM xp_ledger l WHERE l.account_id = e.account_id AND l.work_date BETWEEN ? AND ?), 0) AS worklogs,
             COALESCE((SELECT COUNT(DISTINCT work_date) FROM xp_ledger l WHERE l.account_id = e.account_id AND l.work_date BETWEEN ? AND ?), 0) AS days_logged,
             (SELECT AVG(julianday(substr(l.logged_at, 1, 10)) - julianday(l.work_date)) FROM xp_ledger l

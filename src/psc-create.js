@@ -122,8 +122,9 @@ export async function create(env, viewer, form) {
     try {
       const r = await (await import('./psc-handoff.js')).toCondor(env, viewer, { key, type: condorType });
       out.condor = r.target || null;
-      if (!r.target) out.condorProblem = r.message || 'It waits to go to Condor Dev; the hub tries again.';
-    } catch (err) { out.condorProblem = `It wasn't sent to Condor Dev: ${err.message}`; }
+      out.condorTriage = Boolean(r.triage);
+      if (!r.target && !r.triage) out.condorProblem = r.message || 'It waits to go to Condor Dev; the hub tries again.';
+    } catch (err) { out.condorProblem = `It wasn't sent to the Condor team: ${err.message}`; }
   }
   return out;
 }

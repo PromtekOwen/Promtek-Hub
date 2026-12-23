@@ -4630,3 +4630,28 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .cap-tl thead tr { height: 1.6rem; }
 .cap-tl { width: max-content; }
 .cap-tl thead th:first-child, .cap-tl tbody th { width: 10.5rem; min-width: 10.5rem; }
+.log-tags { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .25rem; }
+.dt-block.nwh { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--blue, #3a7bd5) 35%, transparent) 0 4px, transparent 4px 8px); border: 1px dashed var(--blue, #3a7bd5); }
+.qt-bonus-btns { white-space: nowrap; }
+.psc-chip.good { background: #DDF3E4; color: #1D6B3A; }
+.psc-chip.bad { background: #FBE3E1; color: #9B2C22; }
+:where(:root[data-theme="dark"]) .psc-chip.good { background: #1f3d2a; color: #a7e0bb; }
+:where(:root[data-theme="dark"]) .psc-chip.bad { background: #4a2420; color: #f3b5ae; }
+.q-check.log-nwh { align-items: flex-start; }
+.q-check.log-nwh input { margin-top: .25rem; }
+.rn-section > h2:first-child { margin-top: 1.6rem; }
+.rn-section-intro { margin: -.2rem 0 .6rem; }
+.rn-section-editor { margin-top: 1.4rem; }
+.rn-order { margin: .3rem 0 .6rem; padding-left: 1.4rem; }
+.rn-order li { display: flex; justify-content: space-between; gap: .8rem; align-items: center; padding: .15rem 0; border-bottom: 1px solid var(--line); }
+.rn-order li > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rn-order-btns { display: flex; gap: .4rem; flex: none; }
+.rn-order-btns button { font-size: 1rem; padding: 0 .2rem; }
+.rn-order-btns button:disabled { opacity: .3; cursor: default; }
+.tri-carried { margin: .3rem 0 0; }
+.mes-psc .mes-psc-tri { display: block; }
+.mes-psc-tri .title, .mes-psc-tri .sub { display: block; }
+.mes-psc-note { display: inline-block; margin-top: .3rem; padding: .3rem .6rem; border-left: 3px solid var(--tint); background: var(--bg); color: var(--ink); border-radius: 0 6px 6px 0; }
+.mes-psc-actions { margin-top: .5rem; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.rn-section-editor .rn-field { display: block; }
+.rn-section-editor .rn-field input[type="text"] { display: block; width: 100%; margin-top: .3rem; }

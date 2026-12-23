@@ -378,5 +378,12 @@ export const FEATURES = [
   f('feedback', 'anonreplies', 'Replies in a feedback conversation are anonymous too: everyone shows under a name made up for that conversation, the same each time, admins marked as admins', '2026-11-28'),
   f('psc', 'stamptimes', 'PSC comments and history show the time after the date', '2026-11-28'),
   f('psc', 'notinhand', 'A PSC ticket can be marked Not in hand when a comment didn\'t really look at it, so it shows as New (or Late) again until someone comments, moves it on or picks it up', '2026-11-28'),
+  f('time', 'endtime', 'Logging time has an End time under the hours and minutes: it fills in from the start and how long, or type when you finished to set how long', '2026-11-28'),
+  f('time', 'xpmods', 'Time logs can carry an XP modifier (helping an apprentice, out of hours, a call-out, working while unwell and more): the usual XP comes straight away, and the bonus once a team lead approves it in Quick tasks', '2026-11-28'),
+  f('time', 'notworkhours', 'A time log can be kept out of work hours, for overlapping or non-working time: it still counts on the job, but not towards the day, week, overtime or capacity', '2026-11-28'),
+  f('condor', 'psctriage', 'PSCs sent to Condor wait in the Condor tile\'s PSC tab for the Condor team to add to MES or send back to the service team with a reason, which shows on the PSC', '2026-11-28'),
+  f('psc', 'condortriage', 'Sending a PSC to Condor now goes to the Condor team to decide on, with an optional note for them; one they send back returns here marked Not for MES, with their reason', '2026-11-28'),
+  f('condor', 'triagecarry', 'Triage for a release also brings up tickets an earlier release hasn\'t finished, labelled with the release they came from', '2026-11-28'),
+  f('condor', 'rnsections', 'Release notes preview sections can be edited: rename the heading, add an introduction, change the heading over the one-line changes, reorder the notes and move the section up or down', '2026-11-28'),
   f('capacity', 'capdrill', 'The figures at the top of Capacity open the list of what they count, and each team has a six-week timeline of booked and free time from open work and its estimates', '2026-11-28'),
 ];

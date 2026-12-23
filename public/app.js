@@ -446,6 +446,7 @@ function xpList(entries, emptyText, { editable = false } = {}) {
       <span class="title">${issue}${esc(e.summary || e.description || 'Time logged')}</span>
       <span class="xp">+${n(e.xp)}<small>${duration(e.seconds)}</small></span>
       <span class="sub">${shortDate(e.work_date)}${e.start_time ? `, from ${esc(e.start_time.slice(0, 5))}` : ''}${e.rate != null ? `. ${how}${override}${rate}` : e.description && e.summary ? `. ${esc(e.description)}` : ''}${e.overtime_seconds ? `. ${duration(e.overtime_seconds)} over contracted hours at 1.5× XP` : ''}</span>
+      ${e.modifier || e.not_work_hours ? `<span class="sub log-tags">${e.modifier ? `<span class="psc-chip ${e.bonus_status === 'approved' ? 'good' : e.bonus_status === 'declined' ? 'bad' : 'warn'}" title="${esc(bonusStatusText(e))}">${esc((logModifiers || []).find((m) => m.id === e.modifier)?.name || e.modifier)}: ${e.bonus_status === 'approved' ? 'bonus approved' : e.bonus_status === 'declined' ? 'bonus declined' : 'bonus waiting'}</span>` : ''}${e.not_work_hours ? '<span class="psc-chip">Not in work hours</span>' : ''}</span>` : ''}
       ${editable ? `<button class="chip-btn xp-edit" data-time-edit="${esc(e.worklog_id)}">Change</button>` : ''}
     </li>`;
   }).join('')}</ul>`;
@@ -539,6 +540,7 @@ const pages = {
     band: () => `<h1>My time</h1><p>Your Tempo time logs, week by week.</p>`,
     async render() {
       if (!me.linked) return notLinkedCard();
+      if (!logModifiers) { try { logModifiers = (await api('/api/log/modifiers')).modifiers || []; } catch { logModifiers = []; } }
       if (timeEdit) return timeEditHtml();
       const monday = addDays(mondayOf(todayIso()), weekOffset * 7);
       // The week is checked against Tempo first, so the balance is worked out from what's really there.
@@ -553,7 +555,7 @@ const pages = {
       const days = week.filter((d, i) => workDays.includes(String(i + 1)) || byDay[d].length);
       // Lunch and breaks show in the bars but aren't working time, so they're left out of the hours.
       const bar = days.map((d) => byDay[d].reduce((a, e) => a + e.seconds, 0));
-      const secs = days.map((d) => byDay[d].reduce((a, e) => a + (isLunch(e) ? 0 : e.seconds), 0));
+      const secs = days.map((d) => byDay[d].reduce((a, e) => a + (isLunch(e) || e.not_work_hours ? 0 : e.seconds), 0));
       const total = secs.reduce((a, b) => a + b, 0);
       const xp = data.entries.reduce((a, e) => a + e.xp, 0);
       const scale = Math.max(8 * 3600, ...bar);
@@ -1069,13 +1071,16 @@ const QT_KINDS = {
   expectedMonth: { one: 'Quote needing expected order month', many: 'Quotes needing expected order month', title: 'Quotes with no expected order month',
     help: 'Pending quotes with no expected order acceptance month: the month the order is expected, for the pipeline and the cash flow. Where a quote\'s team was only guessed, it can be set here too.' },
   // Open job categories quoted without a difficulty: Service's lead sees Service jobs, Projecting's lead Projecting and Condor jobs.
+  // XP bonuses asked for on time logs (helping an apprentice, out of hours…), for the person's team lead.
+  bonus: { one: 'XP bonus to approve', many: 'XP bonuses to approve', title: 'XP bonuses to approve',
+    help: 'Time logged with an XP modifier. The time has already earned its usual XP; approving adds the bonus shown, declining leaves it as it is.' },
   difficulty: { one: 'job needs a difficulty rating', many: 'jobs need a difficulty rating', title: 'Jobs with no difficulty rating',
     help: 'Open job categories that were quoted without a difficulty. Score each area from 1 (simple) to 5 (very hard), then Save: XP already earned is recalculated at the new job ELO, and Jira is updated.' },
 };
 const qtSource = (kind) => QT_KINDS[kind]?.source || kind;
 // UK or South Africa, for whoever has tasks from both; remembered on this device.
 let qtCountry = (() => { try { return localStorage.getItem('hub-qt-country') || ''; } catch { return ''; } })();
-const qtRegionOf = (kind, x) => (kind === 'targetEnd' || kind === 'difficulty' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
+const qtRegionOf = (kind, x) => (kind === 'targetEnd' || kind === 'difficulty' || kind === 'bonus' ? x.region : x.region || (x.currency === 'ZAR' ? 'sa' : 'uk'));
 const qtRegions = () => [...new Set(Object.keys(QT_KINDS).flatMap((k) => (homeTasks?.[qtSource(k)] || []).map((x) => qtRegionOf(qtSource(k), x))).filter(Boolean))];
 const qtList = (kind) => {
   const team = QT_KINDS[kind]?.team;
@@ -1101,7 +1106,13 @@ function quickTasksOpen(kind) {
   const d = QT_KINDS[kind];
   const list = qtList(kind);
   const scoreSel = (x, k, l) => `<select data-qt-score="${k}" aria-label="${esc(l)} for ${esc(x.key)}"><option value="">–</option>${[1, 2, 3, 4, 5].map((v) => `<option>${v}</option>`).join('')}</select>`;
-  const row = (x) => kind === 'difficulty'
+  const row = (x) => kind === 'bonus'
+    ? `<tr data-qt-row="${esc(x.id)}"><td><strong>${esc(x.person)}</strong><small class="muted">${esc(shortDate(x.date))}${x.start ? `, from ${esc(String(x.start).slice(0, 5))}` : ''}, ${esc(duration(x.seconds))}</small></td>
+        <td>${x.key ? `<strong>${esc(x.key)}</strong> ` : ''}${esc(x.summary)}${x.description ? `<small class="muted">${esc(x.description)}</small>` : ''}</td>
+        <td>${esc(x.modifierName || x.modifier)}<small class="muted">+${Math.round((x.bonus || 0) * 100)}%</small></td>
+        <td class="num">+${n(x.bonusXp)} XP<small class="muted">on ${n(x.xp)}</small></td>
+        <td class="qt-bonus-btns"><button class="btn small" data-qt-bonus="${esc(x.id)}" data-ok="1">Approve</button> <button class="btn secondary small" data-qt-bonus="${esc(x.id)}">Decline</button></td><td class="qt-done" aria-live="polite"></td></tr>`
+    : kind === 'difficulty'
     ? `<tr data-qt-row="${esc(x.id)}"><td><strong>${esc(x.key)}</strong> ${esc(DISCIPLINE_NAMES[x.discipline] || '')}<small class="muted">${esc(x.order)} ${esc(x.title)}${x.customer ? ` · ${esc(x.customer)}` : ''}${x.team ? '' : ' · no team set'}</small></td>
         ${SCORE_LABELS.map(([k, l]) => `<td class="qt-score">${scoreSel(x, k, l)}</td>`).join('')}
         <td class="num qt-elo">—</td><td><button class="btn small" data-qt-diff="${esc(x.id)}" disabled>Save</button></td><td class="qt-done" aria-live="polite"></td></tr>`
@@ -1117,8 +1128,8 @@ function quickTasksOpen(kind) {
   host.className = 'modal-backdrop';
   host.innerHTML = `<div class="modal card qt-modal" role="dialog" aria-modal="true" aria-labelledby="qt-title" data-qt-kind="${esc(kind)}">
       <h2 id="qt-title" style="margin-top:0">${esc(d.title)}${qtCountry && qtRegions().length > 1 ? ` <span class="muted">(${qtCountry === 'sa' ? 'South Africa' : 'UK'})</span>` : ''}</h2>
-      <p class="help">${esc(d.help)}${kind === 'difficulty' ? '' : ' Each one saves as soon as it\'s entered.'}</p>
-      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'difficulty' ? `<th>Job</th>${SCORE_LABELS.map(([, l]) => `<th class="qt-score">${esc(l)}</th>`).join('')}<th class="num">Job ELO</th><th></th>` : kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th>'}<th></th></tr></thead>
+      <p class="help">${esc(d.help)}${kind === 'difficulty' || kind === 'bonus' ? '' : ' Each one saves as soon as it\'s entered.'}</p>
+      <div class="table-wrap"><table class="qt-table"><thead><tr>${kind === 'bonus' ? '<th>Who</th><th>Time on</th><th>Modifier</th><th class="num">Bonus</th><th></th><th></th>' : kind === 'difficulty' ? `<th>Job</th>${SCORE_LABELS.map(([, l]) => `<th class="qt-score">${esc(l)}</th>`).join('')}<th class="num">Job ELO</th><th></th>` : kind === 'targetEnd' ? '<th>Order</th><th>Milestone</th><th class="num">Value</th><th>Target End</th>' : '<th>Quote</th><th>Customer</th><th class="num">Value</th><th>Team</th><th>Expected month</th>'}<th></th></tr></thead>
       <tbody>${list.map(row).join('') || `<tr><td colspan="${kind === 'difficulty' ? 8 : kind === 'targetEnd' ? 5 : 6}" class="muted">None left.</td></tr>`}</tbody></table></div>
       <div class="modal-actions"><button class="btn secondary" data-qt-close>Done</button></div></div>`;
   document.body.appendChild(host);
@@ -1377,6 +1388,23 @@ document.addEventListener('click', (event) => {
     return true;
   }
   if (t('[data-qt-close]')) { t('[data-qt-close]').closest('.modal-backdrop').remove(); return; }
+  if (t('[data-qt-bonus]')) {
+    const b = t('[data-qt-bonus]');
+    const approve = Boolean(b.dataset.ok);
+    const note = approve ? '' : (prompt('Why is it declined? (optional, shown to them)') ?? null);
+    if (note === null) return true;
+    const tr = b.closest('tr');
+    const mark = tr.querySelector('.qt-done');
+    tr.querySelectorAll('[data-qt-bonus]').forEach((x) => { x.disabled = true; });
+    mark.textContent = 'Saving…';
+    api('/api/log/bonus-decide', { method: 'POST', body: JSON.stringify({ worklogId: b.dataset.qtBonus, approve, note }) }).then(() => {
+      homeTasks.bonus = (homeTasks.bonus || []).filter((x) => String(x.id) !== b.dataset.qtBonus);
+      mark.innerHTML = `<span class="${approve ? 'good' : 'muted'}">${approve ? 'Approved' : 'Declined'}</span>`;
+      tr.classList.add('qt-saved');
+      if (currentRoute() === '#/') homeFeedMount();
+    }).catch((err) => { mark.innerHTML = `<span class="bad">${esc(err.message)}</span>`; tr.querySelectorAll('[data-qt-bonus]').forEach((x) => { x.disabled = false; }); });
+    return true;
+  }
   if (t('[data-qt-diff]')) {
     const b = t('[data-qt-diff]');
     const tr = b.closest('tr');
@@ -6256,6 +6284,48 @@ function xpPreview(minutes) {
   return Math.round(rate * (e.velocityXp?.factor ?? 1) * minutes);
 }
 
+
+// The end time, an XP modifier and "not work hours", under the hours and minutes on the log and change forms.
+let logModifiers = null;
+function logExtrasHtml(e = {}) {
+  return `<div class="row log-end-row" style="margin-top:.6rem">
+        <label>End time <input id="log-end" type="time" aria-describedby="log-end-help"></label>
+      </div>
+      <p class="help" id="log-end-help" style="margin:.2rem 0 0">Fills in from the start and how long, or type when you finished.</p>
+      <label style="margin-top:.75rem">XP modifier <select id="log-mod" data-value="${esc(e.modifier || '')}"><option value="">None</option>${(logModifiers || []).map((m) =>
+        `<option value="${esc(m.id)}"${m.id === e.modifier ? ' selected' : ''}>${esc(m.name)} (+${Math.round(m.bonus * 100)}%)</option>`).join('')}</select></label>
+      <p class="help" id="log-mod-help" style="margin:.2rem 0 0">${e.modifier && e.bonus_status ? esc(bonusStatusText(e)) : 'The time earns its usual XP straight away; the bonus is added once your team lead approves it.'}</p>
+      <label class="q-check log-nwh" style="margin-top:.75rem"><input type="checkbox" id="log-nwh"${e.not_work_hours ? ' checked' : ''}><span>Don't include in work hours
+        <small class="muted" style="display:block;font-weight:400">For time that overlaps other time, or isn't working time. It still counts on the job, but not towards your day, week or overtime.</small></span></label>`;
+}
+const bonusStatusText = (e) => (e.bonus_status === 'approved' ? 'Bonus approved.' : e.bonus_status === 'declined' ? `Bonus declined${e.decline_note ? `: ${e.decline_note}` : ''}.` : 'Bonus waiting for your team lead.');
+async function ensureModifiers() {
+  if (!logModifiers) { try { logModifiers = (await api('/api/log/modifiers')).modifiers || []; } catch { logModifiers = []; } }
+  const sel = document.getElementById('log-mod');
+  if (sel && sel.options.length <= 1 && logModifiers.length) {
+    const want = sel.dataset.value || '';
+    sel.insertAdjacentHTML('beforeend', logModifiers.map((m) => `<option value="${esc(m.id)}"${m.id === want ? ' selected' : ''}>${esc(m.name)} (+${Math.round(m.bonus * 100)}%)</option>`).join(''));
+  }
+  updateXpPreview();
+}
+// The end time follows the start and how long; typing an end sets how long instead.
+function syncLogEnd() {
+  const start = minsOfTime(document.getElementById('log-start')?.value);
+  const end = document.getElementById('log-end');
+  if (!end || start == null) return;
+  const mins = (Number(document.getElementById('log-hours')?.value) || 0) * 60 + (Number(document.getElementById('log-minutes')?.value) || 0);
+  end.value = mins ? clockOf(Math.min(23 * 60 + 59, start + mins)) : '';
+}
+function logEndTyped() {
+  const start = minsOfTime(document.getElementById('log-start')?.value);
+  const end = minsOfTime(document.getElementById('log-end')?.value);
+  if (start == null || end == null || end <= start) return;
+  const mins = end - start;
+  document.getElementById('log-hours').value = Math.floor(mins / 60);
+  document.getElementById('log-minutes').value = mins % 60;
+}
+const logExtrasValues = () => ({ modifier: document.getElementById('log-mod')?.value || null, notWorkHours: Boolean(document.getElementById('log-nwh')?.checked) });
+
 function logFormHtml() {
   const today = todayIso();
   const prefill = pendingCall || logPrefill;
@@ -6290,6 +6360,7 @@ function logFormHtml() {
         <label>Hours <input id="log-hours" type="number" min="0" max="16" step="1" value="${Math.floor((prefill?.seconds || 3600) / 3600)}" inputmode="numeric"></label>
         <label>Minutes <input id="log-minutes" type="number" min="0" max="59" step="5" value="${Math.round(((prefill?.seconds || 3600) % 3600) / 60)}" inputmode="numeric"></label>
       </div>
+      ${logExtrasHtml()}
       <label style="margin-top:.75rem">What did you do? <input id="log-note" value="${esc(prefill?.description || '')}" placeholder="Optional" autocomplete="off"></label>
       <div id="log-next" class="log-next"></div>
       <p id="log-xp" class="xp-preview"></p>
@@ -6319,16 +6390,20 @@ function pscFormHtml(projectKey) {
     </div>`;
 }
 
-function updateXpPreview() {
+function updateXpPreview(fromEnd = false) {
+  if (!fromEnd) syncLogEnd();
   drawLogDay();
   const el = document.getElementById('log-xp');
   if (!el) return;
   const mins = (Number(document.getElementById('log-hours')?.value) || 0) * 60
     + (Number(document.getElementById('log-minutes')?.value) || 0);
-  el.textContent = mins ? `Worth about ${n(xpPreview(mins))} XP` : '';
+  const mod = (logModifiers || []).find((m) => m.id === document.getElementById('log-mod')?.value);
+  const xp = mins && logChosen ? xpPreview(mins) : 0;
+  el.textContent = xp ? `Worth about ${n(xp)} XP${mod ? `, plus about ${n(Math.round(xp * mod.bonus))} XP once your team lead approves "${mod.name}"` : ''}` : '';
 }
 
 async function loadStageHint() {
+  ensureModifiers();
   loadLogDay();
   loadLogNext();
   const el = document.getElementById('log-hint');
@@ -6389,9 +6464,11 @@ const isLunch = (e) => (e.issue_key || e.key) === 'PMB-1';
 // The day as a strip of time: what's already logged, the gaps between, and the time being logged now.
 function dayTimelineHtml(day, draft, exclude) {
   const entries = day.entries.filter((e) => String(e.worklog_id) !== String(exclude))
-    .map((e) => ({ id: e.worklog_id, start: minsOfTime(e.start_time) ?? 540, mins: Math.max(1, Math.round(e.seconds / 60)), key: e.issue_key || '', what: e.summary || e.description || 'Time logged' }))
+    .map((e) => ({ id: e.worklog_id, start: minsOfTime(e.start_time) ?? 540, mins: Math.max(1, Math.round(e.seconds / 60)), key: e.issue_key || '', what: e.summary || e.description || 'Time logged', nwh: Boolean(e.not_work_hours) }))
     .sort((a, b) => a.start - b.start);
-  const logged = entries.reduce((t, e) => t + (isLunch(e) ? 0 : e.mins), 0);
+  // Time kept out of work hours shows on the strip but isn't counted, and can overlap.
+  const logged = entries.reduce((t, e) => t + (isLunch(e) || e.nwh ? 0 : e.mins), 0);
+  const draftNwh = Boolean(document.getElementById('log-nwh')?.checked);
   const daily = Math.round((day.dailySeconds || 0) / 60);
   const ends = entries.map((e) => e.start + e.mins);
   const lo = Math.max(0, Math.floor(Math.min(8 * 60, ...entries.map((e) => e.start), draft ? draft.start : 1440) / 60) * 60);
@@ -6409,7 +6486,7 @@ function dayTimelineHtml(day, draft, exclude) {
   for (let i = 1; i < merged.length; i++) if (merged[i].start - merged[i - 1].end >= 5) gaps.push({ start: merged[i - 1].end, mins: merged[i].start - merged[i - 1].end });
   const left = daily - logged;
   const lastEnd = merged.length ? merged[merged.length - 1].end : null;
-  const clash = draft && draft.mins ? entries.filter((e) => draft.start < e.start + e.mins && e.start < draft.start + draft.mins) : [];
+  const clash = draft && draft.mins && !draftNwh ? entries.filter((e) => !e.nwh && draft.start < e.start + e.mins && e.start < draft.start + draft.mins) : [];
   const step = hi - lo > 12 * 60 ? 3 : hi - lo > 8 * 60 ? 2 : 1;
   const ticks = [];
   for (let h = lo / 60; h <= hi / 60; h += step) ticks.push(`<span class="dt-tick" style="left:${pos(h * 60)}">${String(h).padStart(2, '0')}</span>`);
@@ -6424,7 +6501,7 @@ function dayTimelineHtml(day, draft, exclude) {
     <p class="dt-summary">${summary}</p>
     <div class="dt-track" role="img" aria-label="${esc(summary)}">
       ${gaps.map((g) => `<span class="dt-gap" style="left:${pos(g.start)};width:${width(g.start, g.start + g.mins)}" title="Gap ${clockOf(g.start)} to ${clockOf(g.start + g.mins)}"></span>`).join('')}
-      ${entries.map((e, i) => `<span class="dt-block ${isLunch(e) ? 'lunch' : `s${i % 4}`}" style="left:${pos(e.start)};width:${width(e.start, e.start + e.mins)}" title="${esc(`${clockOf(e.start)} to ${clockOf(e.start + e.mins)}, ${e.key} ${e.what}`)}"><span>${esc(e.key)}</span></span>`).join('')}
+      ${entries.map((e, i) => `<span class="dt-block ${isLunch(e) ? 'lunch' : e.nwh ? 'nwh' : `s${i % 4}`}" style="left:${pos(e.start)};width:${width(e.start, e.start + e.mins)}" title="${esc(`${clockOf(e.start)} to ${clockOf(e.start + e.mins)}, ${e.key} ${e.what}`)}"><span>${esc(e.key)}</span></span>`).join('')}
       ${draft && draft.mins ? `<span class="dt-draft${clash.length ? ' clash' : ''}" style="left:${pos(draft.start)};width:${width(draft.start, draft.start + draft.mins)}" title="${timeEdit ? 'This time log' : 'This time'}, ${clockOf(draft.start)} to ${clockOf(draft.start + draft.mins)}"></span>` : ''}
     </div>
     <div class="dt-ticks">${ticks.join('')}</div>
@@ -6483,6 +6560,7 @@ function timeEditHtml() {
         <label>Hours <input id="log-hours" type="number" min="0" max="16" step="1" value="${h}" inputmode="numeric"></label>
         <label>Minutes <input id="log-minutes" type="number" min="0" max="59" step="5" value="${m}" inputmode="numeric"></label>
       </div>
+      ${logExtrasHtml(e)}
       <label style="margin-top:.75rem">What did you do? <input id="log-note" value="${esc(e.description || '')}" placeholder="Optional" autocomplete="off"></label>
       <p class="help">Saved straight to Tempo. XP and overtime are worked out again to match.</p>
       <div class="row">
@@ -6668,6 +6746,7 @@ async function timeClick(event) {
     await render();
     window.scrollTo(0, 0);
     loadLogDay();
+    ensureModifiers();
     return true;
   }
   if (t('[data-time-cancel]')) { timeEdit = null; logDay = null; render(); return true; }
@@ -6677,7 +6756,7 @@ async function timeClick(event) {
     save.disabled = true;
     try {
       await api('/api/log/worklog-edit', { method: 'POST', body: JSON.stringify({ worklogId: timeEdit.worklog_id, seconds,
-        date: document.getElementById('log-date').value, startTime: document.getElementById('log-start').value, description: document.getElementById('log-note').value }) });
+        date: document.getElementById('log-date').value, startTime: document.getElementById('log-start').value, description: document.getElementById('log-note').value, ...logExtrasValues() }) });
       toast('Saved to Tempo');
       timeEdit = null; logDay = null;
       me = await api('/api/me');
@@ -9986,7 +10065,8 @@ async function triageTicketHtml(t, data, { mid, version, next, progress }) {
   return `<div class="triage-ticket" data-tri-ticket="${esc(id)}">
       <div class="tri-head">
         <p class="tri-title">${mesLink(t.issue_key)} ${esc(t.summary)}</p>
-        <p class="muted tri-meta">${mesMeta(t) || 'No module'}${mid && t.status ? ` · <span class="tri-status">${esc(t.status)}</span>` : ''}</p>
+        <p class="muted tri-meta">${mesMeta(t) || 'No module'}${(mid || t.carriedFrom) && t.status ? ` · <span class="tri-status">${esc(t.status)}</span>` : ''}</p>
+        ${!mid && t.carriedFrom ? `<p class="notice-line tri-carried">Not finished in ${esc(t.carriedFrom.name)}${t.carriedFrom.released ? ', which has been released' : ''}. Must, Should or Could moves it to ${esc(version.name)}; ${t.carriedFrom.released ? 'Not this time leaves it for a later release.' : `Not this time keeps it in ${esc(t.carriedFrom.name)}.`}</p>` : ''}
         <p class="tri-progress">${progress}</p>
       </div>
       <ol class="tri-steps">
@@ -10019,7 +10099,7 @@ async function mesTriageHtml() {
         `<button class="seg${mesTriage.mode === k ? ' on' : ''}" data-tri-mode="${k}" aria-pressed="${mesTriage.mode === k}">${l}</button>`).join('')}</span>
       <p class="help" style="margin:0">${mid
         ? `What's left of ${esc(version.name)}, one ticket at a time, furthest along first, to reassess what still fits before ${version.releaseDate ? shortDate(version.releaseDate) : 'the release'}.`
-        : `Open tickets not yet decided for ${esc(version.name)}.`}</p></div>`;
+        : `Open tickets not yet decided for ${esc(version.name)}, then anything an earlier release hasn't finished.`}</p></div>`;
 
   if (mid) {
     const data = await api(`/api/mes/mid-release?versionId=${encodeURIComponent(version.id)}`);
@@ -10048,7 +10128,8 @@ async function mesTriageHtml() {
       <div class="result" id="sprint-result" role="status"></div></div>`;
   if (!t && data.catchingUp) return `${top}${mesReadingHtml(data)}<div class="card"><p style="margin:0">Tickets to triage appear here as MES is read.</p></div>${sprintCard}`;
   if (!t) return `${top}<div class="card"><p style="margin:0">Everything open has been triaged for ${esc(version.name)}.${mesTriage.skipped.length ? ` ${mesTriage.skipped.length} skipped for now. <button class="linklike" data-mes-unskip="1">Go back to them</button>` : ''}</p></div>${sprintCard}`;
-  const progress = `${n(queue.length)} left to triage${data.catchingUp ? ' so far' : ''} · ${n(data.inRelease)} in ${esc(version.name)}`;
+  const carried = queue.filter((x) => x.carriedFrom).length;
+  const progress = `${n(queue.length)} left to triage${data.catchingUp ? ' so far' : ''}${carried ? `, ${n(carried)} carried over from an earlier release` : ''} · ${n(data.inRelease)} in ${esc(version.name)}`;
   return `${top}${mesReadingHtml(data)}<div class="card">${await triageTicketHtml(t, data, { mid: false, version, progress })}</div>${sprintCard}`;
 }
 
@@ -10068,21 +10149,70 @@ async function mesRatingsHtml() {
     ${teamHtml}`;
 }
 
-// PSCs the service team sent over, each now a Bug in MES.
-let mesPscDone = false;
+// PSCs the service team sent over: the Condor team decide whether each goes into MES.
+let mesPscTab = null;
+const mesPscPick = {};
 async function mesPscHtml() {
   const { items } = await api('/api/mes/psc');
-  const list = items.filter((x) => (mesPscDone ? x.done : !x.done));
-  const open = items.filter((x) => !x.done).length;
-  return `<div class="row con-tools"><span class="segment">${[[false, `Open (${open})`], [true, 'Done']].map(([k, l]) =>
-      `<button class="seg${mesPscDone === k ? ' on' : ''}" data-mes-psc-done="${k ? 1 : 0}">${l}</button>`).join('')}</span></div>
-    <p class="help">Service items the service team found were for Condor. Each is copied to MES as a Bug or a Service Request and linked to its PSC with Sync To and Sync From.</p>
-    <ul class="list mes-psc">${list.map((x) => `<li>
+  const groups = { triage: items.filter((x) => x.state === 'triage'), open: items.filter((x) => x.state === 'open'),
+    done: items.filter((x) => x.state === 'done'), declined: items.filter((x) => x.state === 'declined') };
+  const tab = mesPscTab || (groups.triage.length ? 'triage' : 'open');
+  const tabs = [['triage', `To decide (${groups.triage.length})`], ['open', `In MES (${groups.open.length})`], ['done', 'Done'], ['declined', 'Not for MES']];
+  const sub = (x) => `${x.customer ? `${esc(x.customer)} · ` : ''}from ${mesLink(x.psc)}${x.original ? ` (${mesLink(x.original)})` : ''}, sent by ${esc(x.by || 'the service team')} ${agoText(x.at)}`;
+  const row = (x) => {
+    if (x.state === 'triage') {
+      const pick = mesPscPick[x.psc] || x.mesType || 'bug';
+      return `<li class="mes-psc-tri" data-mes-psc-row="${esc(x.psc)}">
+        <span class="title">${mesLink(x.psc)} ${esc(x.summary || '')}</span>
+        <span class="sub">${x.customer ? `${esc(x.customer)} · ` : ''}${x.original ? `copied from ${mesLink(x.original)}, ` : ''}sent by ${esc(x.by || 'the service team')} ${agoText(x.at)}${x.note ? `<br><span class="mes-psc-note">${esc(x.note)}</span>` : ''}</span>
+        <div class="row mes-psc-actions">
+          <span class="segment" role="group" aria-label="Bug or Request">${[['bug', 'Bug'], ['request', 'Request']].map(([k, l]) =>
+            `<button class="seg${pick === k ? ' on' : ''}" data-mes-psc-type="${k}" data-key="${esc(x.psc)}">${l}</button>`).join('')}</span>
+          <button class="btn" data-mes-psc-add="${esc(x.psc)}">Add to MES</button>
+          <button class="btn secondary" data-mes-psc-no="${esc(x.psc)}">Not for MES</button></div>
+        <div class="result" data-mes-psc-result="${esc(x.psc)}" role="status"></div></li>`;
+    }
+    if (x.state === 'declined') return `<li><span class="title">${mesLink(x.psc)} ${esc(x.summary || '')}</span>
+        <span class="sub">${sub(x)} · sent back by ${esc(x.declinedBy || 'the Condor team')}${x.declinedAt ? ` ${agoText(x.declinedAt)}` : ''}${x.declineNote ? `: ${esc(x.declineNote)}` : ''}</span></li>`;
+    return `<li>
         <span class="title">${x.mes ? mesLink(x.mes) : '<span class="muted">Not in MES yet</span>'} ${esc(x.summary || '')} <span class="pill">${x.type === 'Service Request' ? 'Request' : 'Bug'}</span></span>
-        <span class="sub">${x.customer ? `${esc(x.customer)} · ` : ''}from ${mesLink(x.psc)}${x.original ? ` (${mesLink(x.original)})` : ''}, sent by ${esc(x.by || 'the service team')} ${agoText(x.at)}
+        <span class="sub">${sub(x)}${x.decidedBy ? `, added by ${esc(x.decidedBy)}` : ''}
           · ${esc(x.status)}${x.assignee ? ` · ${esc(x.assignee)}` : ''}${x.error ? ` <span class="bad">${esc(x.error)}</span>` : ''}</span>
-        ${x.mes && !x.done ? `<span class="xp"><button class="btn secondary" data-mes-estimate="${esc(x.mes)}" data-from="psc">Estimate</button></span>` : ''}</li>`).join('')
-      || `<li class="muted">${mesPscDone ? 'None done yet.' : 'Nothing sent over from PSC.'}</li>`}</ul>`;
+        ${x.mes && !x.done ? `<span class="xp"><button class="btn secondary" data-mes-estimate="${esc(x.mes)}" data-from="psc">Estimate</button></span>` : ''}</li>`;
+  };
+  const empty = { triage: 'Nothing waiting for a decision.', open: 'Nothing from PSC in MES just now.', done: 'None done yet.', declined: 'None sent back.' }[tab];
+  return `<div class="row con-tools"><span class="segment">${tabs.map(([k, l]) =>
+      `<button class="seg${tab === k ? ' on' : ''}" data-mes-psc-tab="${k}">${l}</button>`).join('')}</span></div>
+    <p class="help">${tab === 'triage' ? 'Service items the service team think are for Condor. Add each to MES as a Bug or a Service Request (linked to its PSC with Sync To and Sync From), or send it back to the service team with the reason.'
+      : tab === 'declined' ? 'Sent back to the service team, who see the reason on the PSC.' : 'Added to MES from PSC, each linked to its PSC with Sync To and Sync From.'}</p>
+    <ul class="list mes-psc">${groups[tab].map(row).join('') || `<li class="muted">${empty}</li>`}</ul>`;
+}
+
+async function mesPscClick(event) {
+  const t = (sel) => event.target.closest(sel);
+  if (t('[data-mes-psc-tab]')) { mesPscTab = t('[data-mes-psc-tab]').dataset.mesPscTab; render(); return true; }
+  const ty = t('[data-mes-psc-type]');
+  if (ty) {
+    mesPscPick[ty.dataset.key] = ty.dataset.mesPscType;
+    ty.parentElement.querySelectorAll('.seg').forEach((b) => b.classList.toggle('on', b === ty));
+    return true;
+  }
+  const add = t('[data-mes-psc-add]'), no = t('[data-mes-psc-no]');
+  if (!add && !no) return false;
+  const key = (add || no).dataset.mesPscAdd || (add || no).dataset.mesPscNo;
+  const out = view.querySelector(`[data-mes-psc-result="${CSS.escape(key)}"]`);
+  let note = '';
+  if (no) {
+    note = prompt(`Why isn't ${key} going into MES? The service team see this on the PSC.`) || '';
+    if (!note.trim()) return true;
+  }
+  (add || no).disabled = true;
+  try {
+    const r = await api('/api/mes/psc/decide', { method: 'POST', body: JSON.stringify({ key, add: Boolean(add), type: mesPscPick[key] || undefined, note }) });
+    toast(add ? (r.saved ? `${key} added to MES${r.target ? ` as ${r.target}` : ''}` : r.message) : `${key} sent back to the service team`);
+    render(); return true;
+  } catch (err) { if (out) out.textContent = err.message; else toast(err.message); (add || no).disabled = false; }
+  return true;
 }
 
 // The Condor team (whoever Admin's rule for the Condor tile lets in) get their own view, with the customers
@@ -10161,7 +10291,7 @@ async function condorClick(event) {
     return render();
   }
   if (t('[data-mes-filter]')) { mesFilter = t('[data-mes-filter]').dataset.mesFilter; return render(); }
-  if (t('[data-mes-psc-done]')) { mesPscDone = t('[data-mes-psc-done]').dataset.mesPscDone === '1'; return render(); }
+  if (condorTab === 'psc' && await mesPscClick(event)) return true;
   const est = t('[data-mes-estimate]');
   if (est) { mesEst = { issueId: est.dataset.mesEstimate, answers: [], tags: [], difficulty: null, timeboxHours: 4, from: est.dataset.from || null }; window.scrollTo(0, 0); return render(); }
   if (t('[data-mes-back]')) {
@@ -10436,7 +10566,9 @@ function rnPreviewHtml(data) {
     : `<div class="rn-hover"><h2>${esc(rnVersionTitle(v))}</h2><p>${intro ? esc(intro) : '<span class="muted">No introduction yet.</span>'}</p>
         <button class="rn-edit" data-rn-intro aria-label="Edit the version number and introduction">Edit</button></div>`;
   const editBtn = (it) => `<button class="rn-edit" data-rn-edit="${esc(it.id)}" aria-label="Edit the note for ${esc(it.key)}">Edit</button>`;
-  const body = data.document.length ? data.document.map((m) => `<h2>${esc(m.name)}</h2>
+  const body = data.document.length ? data.document.map((m, mi) => `${rn.section?.heading === m.heading ? rnSectionEditorHtml(m, mi, data.document.length) : `<div class="rn-hover rn-section" data-rn-section-of="${esc(m.heading)}"><h2>${esc(m.name)}</h2>
+        ${m.intro ? `<div class="rn-section-intro">${rnParaHtml(m.intro)}</div>` : ''}
+        <button class="rn-edit" data-rn-section="${esc(m.heading)}" aria-label="Edit the ${esc(m.name)} section">Edit section</button></div>`}
       ${m.features.map((f) => {
         const item = rnItem(f.id);
         if (rn.editing === f.id && item) return rnEditorHtml(item);
@@ -10445,7 +10577,7 @@ function rnPreviewHtml(data) {
             : `<figure class="rn-figure"><img src="${esc(rnImg(f.id, b))}" alt="${esc(b.caption || f.title)}" loading="lazy">${b.caption ? `<figcaption>${esc(b.caption)}</figcaption>` : ''}</figure>`).join('')}
           ${editBtn(f)}</section>`;
       }).join('')}
-      ${m.bullets.length ? `${m.features.length ? `<h3>${esc(rnAdditional(m.name))}</h3>` : ''}<ul class="rn-bullets">${m.bullets.map((b) => {
+      ${m.bullets.length ? `${m.features.length ? `<h3>${esc(m.additional || rnAdditional(m.name))}</h3>` : ''}<ul class="rn-bullets">${m.bullets.map((b) => {
         const item = rnItem(b.id);
         if (rn.editing === b.id && item) return `<li class="rn-editing">${rnEditorHtml(item)}</li>`;
         return `<li class="rn-item rn-hover" data-rn-item="${esc(b.id)}"><p class="rn-bullet${b.fromSummary ? ' rn-from-summary' : ''}">${esc(b.text)}</p>${editBtn(b)}</li>`;
@@ -10461,6 +10593,30 @@ function rnPreviewHtml(data) {
         ${top}
         ${body}
       </div></article>`;
+}
+
+// A section's own editor: its heading, a few words under it, the heading over its one-line
+// changes, the order of its notes, and where the section comes on the page.
+function rnSectionEditorHtml(m, index, count) {
+  const d = rn.section;
+  const notes = d.order.map((id) => {
+    const f = m.features.find((x) => String(x.id) === id), b = m.bullets.find((x) => String(x.id) === id);
+    return { id, label: f ? f.title : b ? b.text : id, bullet: Boolean(b) };
+  });
+  const list = (rows, bullet) => rows.filter((r) => r.bullet === bullet).map((r, i, all) => `<li><span>${esc(String(r.label).slice(0, 140))}</span>
+      <span class="rn-order-btns"><button class="linklike" data-rn-sec-move="${esc(r.id)}" data-dir="-1"${i ? '' : ' disabled'} aria-label="Move up">↑</button>
+      <button class="linklike" data-rn-sec-move="${esc(r.id)}" data-dir="1"${i < all.length - 1 ? '' : ' disabled'} aria-label="Move down">↓</button></span></li>`).join('');
+  const featureRows = list(notes, false), bulletRows = list(notes, true);
+  return `<div class="rn-editor rn-section-editor" data-rn-section-of="${esc(m.heading)}">
+      <label class="rn-field">Section heading<input type="text" maxlength="120" data-rn-sec-title value="${esc(d.title)}" placeholder="${esc(m.heading)}"></label>
+      <label class="rn-field">Introduction to this section <small class="muted">(optional)</small><textarea rows="3" maxlength="3000" data-rn-sec-intro placeholder="A few words under the heading. Start a line with - for a list.">${esc(d.intro)}</textarea></label>
+      ${m.features.length && m.bullets.length ? `<label class="rn-field">Heading over the one-line changes<input type="text" maxlength="160" data-rn-sec-additional value="${esc(d.additional)}" placeholder="${esc(rnAdditional(d.title || m.heading))}"></label>` : ''}
+      ${notes.length > 1 ? `<div class="rn-field"><span>Order of the notes</span>${featureRows ? `<ol class="rn-order">${featureRows}</ol>` : ''}${bulletRows ? `<ol class="rn-order">${bulletRows}</ol>` : ''}</div>` : ''}
+      ${count > 1 ? `<div class="row rn-where"><span class="muted">Where this section comes</span><button class="btn secondary" data-rn-sec-place="-1"${index ? '' : ' disabled'}>Move up</button><button class="btn secondary" data-rn-sec-place="1"${index < count - 1 ? '' : ' disabled'}>Move down</button></div>` : ''}
+      <p class="help">These changes are for this release's notes only. Each note's own words are changed with its Edit button.</p>
+      <div class="row"><button class="btn" data-rn-sec-save>Save</button><button class="btn secondary" data-rn-sec-cancel>Cancel</button>
+        ${m.edited ? '<button class="linklike" data-rn-sec-reset>Go back to the original section</button>' : ''}</div>
+      <div class="result" id="rn-sec-result" role="status"></div></div>`;
 }
 
 // ----- All tickets -----
@@ -10574,7 +10730,7 @@ function rnRefreshCard(issueId) {
 
 async function rnClick(event) {
   const t = (sel) => event.target.closest(sel);
-  if (t('[data-rn-view]')) { rn.view = t('[data-rn-view]').dataset.rnView; rn.editing = null; return render(); }
+  if (t('[data-rn-view]')) { rn.view = t('[data-rn-view]').dataset.rnView; rn.editing = null; rn.section = null; return render(); }
   if (t('[data-rn-mine]')) { rn.mine = t('[data-rn-mine]').dataset.rnMine === '1'; rn.view = 'write'; return render(); }
   if (t('[data-rn-read]')) { rn.refresh = true; rn.stale = true; rn.editing = null; rn.drafts = {}; return render(); }
   if (t('[data-rn-pdf]')) { await rnExport('pdf', t('[data-rn-pdf]')); return true; }
@@ -10604,7 +10760,7 @@ async function rnClick(event) {
     let blocks = item.blocks.filter((b) => b.type !== 'missing').map((b) => ({ ...b }));
     if (item.kind === 'sentence') blocks = blocks.filter((b) => b.type === 'text').slice(0, 1);
     if (!blocks.some((b) => b.type === 'text')) blocks.unshift({ type: 'text', text: item.summary || '' });
-    rn.editing = item.id; rn.intro = null;
+    rn.editing = item.id; rn.intro = null; rn.section = null;
     rn.draft = { blocks, module: item.heading, title: item.title || item.summary || '', otherHeading: false };
     render(); return true;
   }
@@ -10638,6 +10794,55 @@ async function rnClick(event) {
   }
   const out = t('[data-rn-kind-set]');
   if (out) { await rnSetKind(out.dataset.issue, out.dataset.rnKindSet); return true; }
+  const secEdit = t('[data-rn-section]');
+  if (secEdit) {
+    const m = rn.data.document.find((x) => x.heading === secEdit.dataset.rnSection);
+    if (!m) return true;
+    rn.editing = null; rn.intro = null;
+    rn.section = { heading: m.heading, title: m.name === m.heading ? '' : m.name, intro: m.intro || '', additional: m.additional || '',
+      order: [...m.features, ...m.bullets].map((x) => String(x.id)) };
+    render(); return true;
+  }
+  if (t('[data-rn-sec-cancel]')) { rn.section = null; return render(); }
+  const secMove = t('[data-rn-sec-move]');
+  if (secMove && rn.section) {
+    const m = rn.data.document.find((x) => x.heading === rn.section.heading);
+    const bullets = new Set(m.bullets.map((x) => String(x.id)));
+    const id = secMove.dataset.rnSecMove, dir = Number(secMove.dataset.dir);
+    const same = rn.section.order.filter((x) => bullets.has(x) === bullets.has(id));
+    const i = same.indexOf(id), j = i + dir;
+    if (j < 0 || j >= same.length) return true;
+    [same[i], same[j]] = [same[j], same[i]];
+    const features = bullets.has(id) ? rn.section.order.filter((x) => !bullets.has(x)) : same;
+    rn.section.order = [...features, ...(bullets.has(id) ? same : rn.section.order.filter((x) => bullets.has(x)))];
+    render(); return true;
+  }
+  const secPlace = t('[data-rn-sec-place]');
+  if (secPlace && rn.section) {
+    const names = rn.data.document.map((x) => x.heading);
+    const i = names.indexOf(rn.section.heading), j = i + Number(secPlace.dataset.rnSecPlace);
+    if (j < 0 || j >= names.length) return true;
+    [names[i], names[j]] = [names[j], names[i]];
+    secPlace.disabled = true;
+    try {
+      await api('/api/mes/notes/section', { method: 'POST', body: JSON.stringify({ versionId: rn.data.version.id, heading: rn.section.heading, sections: names }) });
+      rn.stale = true; await rnLoad(); render();
+    } catch (err) { document.getElementById('rn-sec-result').textContent = err.message; secPlace.disabled = false; }
+    return true;
+  }
+  const secSave = t('[data-rn-sec-save]') || t('[data-rn-sec-reset]');
+  if (secSave && rn.section) {
+    secSave.disabled = true;
+    const reset = secSave.matches('[data-rn-sec-reset]');
+    const d = rn.section;
+    try {
+      await api('/api/mes/notes/section', { method: 'POST', body: JSON.stringify({ versionId: rn.data.version.id, heading: d.heading, reset,
+        title: d.title.trim(), intro: d.intro.trim(), additional: d.additional.trim(), order: d.order }) });
+      toast(reset ? 'Section back to the original' : 'Section saved');
+      rn.section = null; rn.stale = true; return render();
+    } catch (err) { document.getElementById('rn-sec-result').textContent = err.message; secSave.disabled = false; }
+    return true;
+  }
   if (t('[data-rn-intro]')) { rn.intro = rn.data.intro ?? rn.data.introDefault ?? ''; rn.number = rn.data.version.number || ''; rn.editing = null; render(); document.querySelector('[data-rn-intro-text]')?.focus(); return true; }
   if (t('[data-rn-intro-cancel]')) { rn.intro = null; rn.number = null; return render(); }
   const introSave = t('[data-rn-intro-save]') || t('[data-rn-intro-default]');
@@ -10666,7 +10871,7 @@ async function rnSetKind(issueId, kind) {
 
 function rnInput(event) {
   const el = event.target;
-  if (el.matches('[data-rn-version]')) { rn.versionId = el.value; rn.stale = true; rn.editing = null; rn.intro = null; rn.drafts = {}; render(); return true; }
+  if (el.matches('[data-rn-version]')) { rn.versionId = el.value; rn.stale = true; rn.editing = null; rn.intro = null; rn.section = null; rn.drafts = {}; render(); return true; }
   if (el.dataset.rnKind != null) { rnSetKind(el.dataset.rnKind, el.value); return true; }
   if (el.dataset.rnWtext != null) { rnDraftFor(rnItem(el.dataset.rnWtext)).text = el.value; return true; }
   if (el.dataset.rnWtitle != null) { rnDraftFor(rnItem(el.dataset.rnWtitle)).title = el.value; return true; }
@@ -10675,6 +10880,9 @@ function rnInput(event) {
   if (el.matches('[data-rn-title]') && rn.draft) { rn.draft.title = el.value; return true; }
   if (el.matches('[data-rn-other]') && rn.draft) { rn.draft.otherHeading = el.value || true; return true; }
   if (el.matches('[data-rn-number]')) { rn.number = el.value; return true; }
+  if (el.matches('[data-rn-sec-title]') && rn.section) { rn.section.title = el.value; return true; }
+  if (el.matches('[data-rn-sec-intro]') && rn.section) { rn.section.intro = el.value; return true; }
+  if (el.matches('[data-rn-sec-additional]') && rn.section) { rn.section.additional = el.value; return true; }
   if (el.dataset.rnFile != null) { rnUpload(el.dataset.rnFile, el.files); el.value = ''; return true; }
   if (el.dataset.rnText != null && rn.draft) { rn.draft.blocks[Number(el.dataset.rnText)].text = el.value; return true; }
   if (el.matches('[data-rn-module]') && rn.draft) {
@@ -16162,6 +16370,7 @@ const pscCanResolve = (d) => d.state !== 'resolved' && PSC_IN_PROGRESS.test(d.st
 
 function pscUpdateChips(d) {
   const out = [];
+  if (d.notForCondor) out.push(`<span class="psc-chip warn" title="${esc(d.notForCondor.by)}: ${esc(d.notForCondor.note || '')}">Not for MES</span>`);
   if (d.notInHand) out.push(`<span class="psc-chip warn" title="Marked by ${esc(d.notInHand.by)} ${esc(stampText(d.notInHand.at))}">Marked not in hand</span>`);
   if (!d.orderWork) {
     if (d.chargeable === 'no') out.push('<span class="psc-chip plain">Not chargeable: Promtek at fault</span>');
@@ -16552,7 +16761,7 @@ async function pscNewHtml() {
           <button class="icon-btn" data-psc-new-unpic="${i}" aria-label="Remove ${esc(f.file.name || 'this picture')}">✕</button></figure>`).join('')}
           <label class="psc-new-add">＋ Add pictures<input type="file" id="psc-new-files" accept="image/*" multiple hidden></label></div>
       </div>
-      <label>Condor<select id="psc-new-condor">${[['', 'Not for Condor Dev'], ['bug', 'Send to Condor Dev as a Bug'], ['request', 'Send to Condor Dev as a Request (Service Request in MES)']].map(([v, l]) => `<option value="${v}"${(n.condor || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Condor<select id="psc-new-condor">${[['', 'Not for Condor Dev'], ['bug', 'Send to the Condor team as a Bug'], ['request', 'Send to the Condor team as a Request (Service Request in MES)']].map(([v, l]) => `<option value="${v}"${(n.condor || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <p class="help">It's raised in the customer's project, under their PSC & Snag List (a Service Request under their Service item), with you as the reporter.</p>
       <div class="row"><button class="btn" data-psc-new-go="1">Raise in Jira</button><button class="linklike" data-psc-new-cancel="1">Cancel</button></div>
     </section>`;
@@ -16581,7 +16790,7 @@ async function pscNewClick(t) {
   try {
     const r = await api('/api/psc/create', { method: 'POST', body: fd, headers: {} });
     for (const f of n.files) URL.revokeObjectURL(f.url);
-    toast(`${r.key} raised${r.condor ? `, and in Condor Dev as ${r.condor}` : ''}`);
+    toast(`${r.key} raised${r.condor ? `, and in Condor Dev as ${r.condor}` : r.condorTriage ? ', and sent to the Condor team to decide on' : ''}`);
     if (r.pictureProblem) toast(r.pictureProblem);
     if (r.condorProblem) toast(r.condorProblem);
     pscNew = null; pscFetchedAt = 0;
@@ -17958,11 +18167,12 @@ async function pscHandHtml(d) {
   const h = pscHand;
   if (h.kind === 'condor') {
     return `<div class="psc-hand card-inset">
-        <h3>Send to Condor Dev</h3>
+        <h3>Send to the Condor team</h3>
         <p>Is it a Bug, or a Request?</p>
         <span class="segment" role="group" aria-label="Bug or Request"><button class="seg${h.mesType === 'bug' ? ' on' : ''}" data-psc-hand-mes="bug">Bug</button><button class="seg${h.mesType === 'request' ? ' on' : ''}" data-psc-hand-mes="request">Request</button></span>
-        <p class="help">${h.mesType === 'request' ? 'A copy is made in MES as a Service Request' : h.mesType === 'bug' ? 'A copy is made in MES as a Bug' : 'A copy is made in MES'}, with this summary and description, linked to ${esc(d.key)} as Sync To and Sync From. It then shows in Condor Dev's PSC tab and leaves this list.</p>
-        <div class="row"><button class="btn" data-psc-hand-go="1"${h.mesType ? '' : ' disabled'}>Send to Condor Dev</button><button class="linklike" data-psc-hand="">Cancel</button></div></div>`;
+        <p class="help">It goes to the Condor tile's PSC tab, where the Condor team decide whether it goes into MES${h.mesType === 'request' ? ' as a Service Request' : h.mesType === 'bug' ? ' as a Bug' : ''}. It leaves this list now, and comes back with their reason if they decide it isn't for MES.</p>
+        <label class="rn-field">Anything the Condor team should know <small class="muted">(optional)</small><textarea rows="2" maxlength="600" id="psc-hand-note">${esc(h.note || '')}</textarea></label>
+        <div class="row"><button class="btn" data-psc-hand-go="1"${h.mesType ? '' : ' disabled'}>Send to the Condor team</button><button class="linklike" data-psc-hand="">Cancel</button></div></div>`;
   }
   const onBoard = d.project === 'PSC';
   if (onBoard && !pscCustomers) pscCustomers = (await api('/api/quotes/customers').catch(() => ({ customers: [] }))).customers;
@@ -18021,10 +18231,10 @@ async function pscHandClick(t) {
     const h = pscHand;
     try {
       const r = h.kind === 'condor'
-        ? await api('/api/psc/condor', { method: 'POST', body: JSON.stringify({ key: h.key, type: h.mesType }) })
+        ? await api('/api/psc/condor', { method: 'POST', body: JSON.stringify({ key: h.key, type: h.mesType, note: document.getElementById('psc-hand-note')?.value || '' }) })
         : await api('/api/psc/quote', { method: 'POST', body: JSON.stringify({ key: h.key, disciplines: h.disciplines, team: h.team || suggestTeam(h.disciplines),
           projectKey: h.prospectMode ? '' : h.projectKey, customer: h.customer, prospect: h.prospectMode ? h.prospect : '' }) });
-      toast(!r.saved ? r.message : h.kind === 'condor' ? `Sent to Condor Dev as ${r.target || (h.mesType === 'request' ? 'a Request' : 'a Bug')}` : r.target ? `${h.key} is now quote ${r.target}` : r.prospectId ? `${h.prospect} added to Prospects` : `Quote started for ${h.prospect}`);
+      toast(!r.saved ? r.message : h.kind === 'condor' ? (r.triage ? `${h.key} sent to the Condor team to decide on` : `Sent to Condor Dev as ${r.target || (h.mesType === 'request' ? 'a Request' : 'a Bug')}`) : r.target ? `${h.key} is now quote ${r.target}` : r.prospectId ? `${h.prospect} added to Prospects` : `Quote started for ${h.prospect}`);
       pscHand = null; pscOpen = null; pscFetchedAt = 0;
       return render();
     } catch (err) {
@@ -18060,6 +18270,7 @@ async function pscItemHtml() {
       <div class="psc-top"><span class="psc-key">${jiraLink(d.key)}</span><span class="muted">${esc(d.type)}${d.priority ? ` · ${esc(d.priority)}` : ''}${d.copyOf ? ` · copied from ${jiraLink(d.copyOf)}` : ''}</span>${pscStatePill(d)}</div>
       <h2>${esc(d.summary)}</h2>
       <p class="psc-meta">${pscTierBadge(d)}<span>${d.customer ? esc(d.customer) : '<b class="con-late">No customer</b>'}</span><span class="muted">· ${esc(d.status)}</span></p>
+      ${d.notForCondor ? `<p class="notice-line">The Condor team (${esc(d.notForCondor.by)}${d.notForCondor.at ? `, ${esc(stampText(d.notForCondor.at))}` : ''}) decided this isn't going into MES${d.notForCondor.note ? `: ${esc(d.notForCondor.note)}` : '.'}</p>` : ''}
       <dl class="psc-facts">
         <div><dt>Raised</dt><dd>${when(d.created)}${d.reporter ? ` by ${esc(d.reporter)}` : ''}</dd></div>
         <div><dt>First look</dt><dd>${d.response.at ? `${when(d.response.at)} by ${esc(d.response.by || 'the team')}, who ${HOW_TEXT[d.response.how] || d.response.how}, ${coverText(d.response.waitMs)} of cover after it was raised.`
@@ -19191,11 +19402,12 @@ async function logAction(action, button) {
           date: document.getElementById('log-date').value,
           startTime: document.getElementById('log-start').value,
           description: document.getElementById('log-note').value,
+          ...logExtrasValues(),
           ...(typeof logChosen.chargeable === 'boolean' ? { chargeable: logChosen.chargeable } : {}),
           ...(logMove && logNext?.issueId === logChosen.issueId ? { transitionId: logMove } : {}),
         }),
       });
-      toast(`${duration(result.seconds)} logged against ${result.issueKey}${result.moved ? `, moved to ${result.moved.status}` : ''}`);
+      toast(`${duration(result.seconds)} logged against ${result.issueKey}${result.moved ? `, moved to ${result.moved.status}` : ''}${result.modifier ? ', bonus sent to your team lead' : ''}`);
       if (result.moveError) setTimeout(() => toast(`The time is logged, but ${result.issueKey} couldn't be moved on: ${result.moveError}`), 2600);
       logDay = null; logNext = null; logMove = '';
       if (pendingCall) {
@@ -20116,7 +20328,14 @@ view.addEventListener('input', (event) => {
     return;
   }
   if (['log-hours', 'log-minutes'].includes(event.target.id)) return updateXpPreview();
-  if (event.target.id === 'log-start') { event.target.dataset.touched = '1'; return drawLogDay(); }
+  if (event.target.id === 'log-end') { logEndTyped(); return updateXpPreview(true); }
+  if (event.target.id === 'log-mod' || event.target.id === 'log-nwh') {
+    const mod = (logModifiers || []).find((m) => m.id === document.getElementById('log-mod')?.value);
+    const help = document.getElementById('log-mod-help');
+    if (help && event.target.id === 'log-mod') help.textContent = mod ? `${mod.about} The time earns its usual XP straight away; the bonus is added once your team lead approves it.` : 'The time earns its usual XP straight away; the bonus is added once your team lead approves it.';
+    return updateXpPreview();
+  }
+  if (event.target.id === 'log-start') { event.target.dataset.touched = '1'; syncLogEnd(); return drawLogDay(); }
   if (event.target.dataset?.jvText) { const k = event.target.dataset.jvText; jvDraft[k] = { ...(jvDraft[k] || { vis: 'internal' }), text: event.target.value }; return; }
   if (event.target.id === 'xpr-search') { clearTimeout(xprTimer); const q = event.target.value; xprTimer = setTimeout(() => xprSearch(q), 350); return; }
   if (event.target.id === 'log-date') return loadLogDay();

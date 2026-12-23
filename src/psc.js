@@ -613,7 +613,7 @@ async function readContext(env) {
     env.DB.prepare("SELECT * FROM contract_items WHERE kind = 'token'").all().catch(() => ({ results: [] })),
     env.DB.prepare('SELECT account_id, name, email, teams, team, chart_sa FROM employees WHERE active = 1').all(),
     // Marked for a quote or Condor Dev: gone from the tile straight away, while the hand-off goes through (unless an admin drops it).
-    env.DB.prepare("SELECT issue_key, source_key FROM psc_handoffs WHERE COALESCE(error, '') NOT LIKE '%(dropped by an admin)%'").all().catch(() => ({ results: [] })),
+    env.DB.prepare("SELECT issue_key, source_key FROM psc_handoffs WHERE status != 'declined' AND COALESCE(error, '') NOT LIKE '%(dropped by an admin)%'").all().catch(() => ({ results: [] })),
   ]);
   // Time the default assignees have logged on PSC items.
   const holders = emps.filter((e) => PLACEHOLDER_OWNERS.includes(String(e.name || '').trim().toLowerCase())).map((e) => e.account_id);
@@ -634,7 +634,8 @@ async function readContext(env) {
   const known = new Map(((await env.DB.prepare("SELECT issue_key, copy_key FROM psc_copy_requests WHERE status = 'copied' AND copy_key IS NOT NULL").all().catch(() => ({ results: [] }))).results || []).map((r) => [r.issue_key, r.copy_key]));
   const shown = pairCopies(items, match, known).filter((r) => !HIDDEN_STATUSES.includes(String(r.status || '').trim().toLowerCase()))
     .filter((r) => !gone.has(r.issue_key) && !gone.has(r.source?.issue_key));
-  return { settings, items: shown, actions, match, projects, contracts, tokens, emps, bankHolidays, holderTime, notInHand: await notInHandMarks(env) };
+  return { settings, items: shown, actions, match, projects, contracts, tokens, emps, bankHolidays, holderTime, notInHand: await notInHandMarks(env),
+    notForCondor: await (await import('./psc-handoff.js')).declinedMarks(env).catch(() => ({})) };
 }
 
 // A PSC board item with an Organization is copied into the customer's project
@@ -830,6 +831,7 @@ export function describe(original, ctx, now = new Date().toISOString()) {
     cover: { raisedInCover, inCoverNow: inCover(tier, ms(now), coverOpts), clockFrom },
     raisedByTeam: Boolean(row.reporter_team),
     notInHand: notInHand && !first ? notInHand : null,
+    notForCondor: [row.issue_key, original.source?.issue_key, original.issue_key].map((k) => k && ctx.notForCondor?.[k]).find(Boolean) || null,
     response: first ? { at: first.at, by: first.by, how: first.how, waitMs, late: lateNow, dueAt, targetMs: target }
       : { at: null, waitMs, late: lateNow, dueAt, targetMs: target, leftMs: ms(dueAt) - ms(now) },
     lastTeam, customerLast: row.customer_last_at ? { at: row.customer_last_at, by: row.customer_last_by } : null,
@@ -873,7 +875,7 @@ export async function overview(env, viewer) {
   const { results: pending } = await env.DB.prepare("SELECT issue_key, label, error, attempts FROM psc_writes WHERE done_at IS NULL AND kind != 'reporter' ORDER BY id").all();
   const { results: orgFlags } = await env.DB.prepare("SELECT id, ref_key, detail, created_at FROM contract_flags WHERE kind = 'psc-org' AND resolved_at IS NULL ORDER BY id DESC LIMIT 50").all()
     .catch(() => ({ results: [] }));
-  const { results: handoffs } = await env.DB.prepare("SELECT issue_key, kind, status, error, target_key FROM psc_handoffs WHERE status != 'done'").all().catch(() => ({ results: [] }));
+  const { results: handoffs } = await env.DB.prepare("SELECT issue_key, kind, status, error, target_key FROM psc_handoffs WHERE status = 'pending'").all().catch(() => ({ results: [] }));
   return {
     orgFlags, handoffs,
     version: await version(env),
@@ -1221,7 +1223,7 @@ export async function insights(env, viewer) {
 export async function getSettings(env, viewer) {
   if (!viewer.isAdmin) { const err = new Error('Admin only.'); err.status = 403; throw err; }
   const { results: pending } = await env.DB.prepare("SELECT issue_key, label, error, attempts FROM psc_writes WHERE done_at IS NULL AND kind != 'reporter' ORDER BY id").all();
-  const { results: handoffs } = await env.DB.prepare("SELECT issue_key, kind, error FROM psc_handoffs WHERE status != 'done'").all().catch(() => ({ results: [] }));
+  const { results: handoffs } = await env.DB.prepare("SELECT issue_key, kind, error FROM psc_handoffs WHERE status = 'pending'").all().catch(() => ({ results: [] }));
   return { settings: await loadSettings(env), defaults: DEFAULTS, tiers: TIERS, error: (await getState(env, 'psc_error')) || null,
     syncedAt: Number((await getState(env, 'psc_items_at')) || 0) || null, pending, handoffs };
 }

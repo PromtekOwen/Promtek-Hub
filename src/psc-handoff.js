@@ -36,14 +36,15 @@ async function shownItem(env, key) {
 
 const saveHandoff = (env, h) => env.DB.prepare(
   `INSERT INTO psc_handoffs (issue_key, source_key, kind, status, target_key, quote_id, summary, customer, project_key, created_by, created_name, created_at, payload)
-   VALUES (?, ?, ?, 'pending', NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-   ON CONFLICT(issue_key) DO UPDATE SET source_key = excluded.source_key, kind = excluded.kind, status = 'pending', target_key = NULL, quote_id = excluded.quote_id,
+   VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+   ON CONFLICT(issue_key) DO UPDATE SET source_key = excluded.source_key, kind = excluded.kind, status = excluded.status, target_key = NULL, quote_id = excluded.quote_id,
      summary = excluded.summary, customer = excluded.customer, project_key = excluded.project_key, created_by = excluded.created_by,
      created_name = excluded.created_name, created_at = excluded.created_at, payload = excluded.payload, error = NULL, attempts = 0, done_at = NULL`
-).bind(h.issue_key, h.source_key, h.kind, h.quote_id ?? null, h.summary, h.customer, h.project_key, h.created_by, h.created_name, new Date().toISOString(), JSON.stringify(h.payload || {})).run();
+).bind(h.issue_key, h.source_key, h.kind, h.status || 'pending', h.quote_id ?? null, h.summary, h.customer, h.project_key, h.created_by, h.created_name, new Date().toISOString(), JSON.stringify(h.payload || {})).run();
 
 async function existing(env, key) {
   const h = await env.DB.prepare('SELECT * FROM psc_handoffs WHERE issue_key = ?').bind(key).first();
+  if (h?.status === 'triage') throw refuse('That PSC is already waiting for the Condor team to decide on it.', 409);
   if (h?.status === 'done') throw refuse(h.kind === 'condor' ? `That PSC is already in Condor Dev as ${h.target_key}.` : h.kind === 'prospect' ? `That PSC is already in Prospects${h.customer ? ` as ${h.customer}` : ''}.` : `That PSC is already a quote${h.target_key ? `, ${h.target_key}` : ''}.`, 409);
   return h;
 }
@@ -73,7 +74,8 @@ async function doCondor(env, h) {
   let target = h.target_key;
   if (!target) {
     const issue = await jira(env, `/rest/api/3/issue/${encodeURIComponent(h.issue_key)}?fields=summary,description`);
-    const note = `Raised as ${h.issue_key}${h.customer ? ` for ${h.customer}` : ''}, and sent to Condor Dev from the PSC tile by ${h.created_name || 'the service team'}.`;
+    let decided = null; try { decided = JSON.parse(h.payload || '{}').decidedBy || null; } catch { /* none */ }
+    const note = `Raised as ${h.issue_key}${h.customer ? ` for ${h.customer}` : ''}, and sent to Condor Dev from the PSC tile by ${h.created_name || 'the service team'}${decided ? `; added to MES by ${decided}` : ''}.`;
     const fields = { project: { key: MES_PROJECT }, issuetype: { name: mesType(h) }, summary: issue?.fields?.summary || h.summary || h.issue_key, description: withNote(issue?.fields?.description, note) };
     // Into the next release: MES needs a Fix version.
     const release = await (await import('./mes.js')).nextVersion(env);
@@ -93,16 +95,64 @@ async function doCondor(env, h) {
   return target;
 }
 
-export async function toCondor(env, viewer, { key, type }) {
+// Sent from the PSC tile: it waits in the Condor tile's PSC tab for the Condor team to decide
+// whether it goes into MES. Nothing reaches MES until they add it.
+export async function toCondor(env, viewer, { key, type, note }) {
   mustSee(viewer);
   if (!MES_TYPES[type]) throw refuse('Choose whether it\'s a Bug or a Request.');
   const row = await rowFor(env, key);
   const before = await existing(env, row.issue_key);
   const d = await shownItem(env, row.issue_key);
-  const h = { issue_key: row.issue_key, source_key: d.sourceKey, kind: 'condor', summary: row.summary, customer: d.customer || null, project_key: row.project_key,
-    created_by: viewer.accountId || viewer.email, created_name: viewer.employee?.name || viewer.email, payload: { mesType: type } };
-  if (!before || before.kind !== 'condor' || !before.target_key) await saveHandoff(env, h);
-  return attempt(env, { ...(await env.DB.prepare('SELECT * FROM psc_handoffs WHERE issue_key = ?').bind(row.issue_key).first()) });
+  if (before?.kind === 'condor' && before.target_key) return attempt(env, before);
+  const h = { issue_key: row.issue_key, source_key: d.sourceKey, kind: 'condor', status: 'triage', summary: row.summary, customer: d.customer || null, project_key: row.project_key,
+    created_by: viewer.accountId || viewer.email, created_name: viewer.employee?.name || viewer.email,
+    payload: { mesType: type, ...(String(note || '').trim() ? { note: String(note).trim().slice(0, 600) } : {}) } };
+  await saveHandoff(env, h);
+  await jira(env, `/rest/api/3/issue/${encodeURIComponent(d.sourceKey || row.issue_key)}/comment`, { method: 'POST',
+    body: JSON.stringify({ body: { type: 'doc', version: 1, content: [para(`Sent to the Condor team by ${h.created_name}, for them to decide whether it goes into MES.`)] },
+      properties: [{ key: 'sd.public.comment', value: { internal: true } }] }) }).catch(() => {});
+  await changed(env);
+  return { ok: true, saved: true, triage: true, target: null };
+}
+
+// The Condor team's decision on a PSC the service team sent over: into MES (as a Bug or a
+// Service Request), or not, in which case it goes back to the PSC tile with their reason.
+export async function decideCondor(env, viewer, { key, add, type, note }) {
+  const { canTile } = await import('./permissions.js');
+  if (!(viewer.isAdmin || viewer.can?.condorPlan || canTile(viewer, 'condor'))) throw refuse('The Condor team decides what goes into MES.', 403);
+  const h = await env.DB.prepare("SELECT * FROM psc_handoffs WHERE issue_key = ? AND kind = 'condor'").bind(String(key || '')).first();
+  if (!h) throw refuse('That PSC isn\'t waiting for the Condor team any more.', 404);
+  if (h.status !== 'triage') throw refuse(h.status === 'declined' ? 'That PSC has already gone back to the service team.' : 'That PSC has already been added to MES.', 409);
+  const p = JSON.parse(h.payload || '{}');
+  const who = viewer.employee?.name || viewer.email;
+  const now = new Date().toISOString();
+  if (add) {
+    if (type && !MES_TYPES[type]) throw refuse('Choose whether it\'s a Bug or a Request.');
+    const payload = { ...p, mesType: type || p.mesType || 'bug', decidedBy: who, decidedAt: now };
+    await env.DB.prepare("UPDATE psc_handoffs SET status = 'pending', payload = ?, attempts = 0, error = NULL WHERE issue_key = ?").bind(JSON.stringify(payload), h.issue_key).run();
+    return attempt(env, await env.DB.prepare('SELECT * FROM psc_handoffs WHERE issue_key = ?').bind(h.issue_key).first());
+  }
+  const reason = String(note || '').trim().slice(0, 600);
+  if (!reason) throw refuse('Say why it isn\'t going into MES, so the service team know what to do with it.');
+  await env.DB.prepare("UPDATE psc_handoffs SET status = 'declined', done_at = ?, payload = ? WHERE issue_key = ?")
+    .bind(now, JSON.stringify({ ...p, declinedBy: who, declinedAt: now, declineNote: reason }), h.issue_key).run();
+  await jira(env, `/rest/api/3/issue/${encodeURIComponent(h.source_key || h.issue_key)}/comment`, { method: 'POST',
+    body: JSON.stringify({ body: { type: 'doc', version: 1, content: [para(`The Condor team (${who}) decided this isn't going into MES: ${reason}`)] },
+      properties: [{ key: 'sd.public.comment', value: { internal: true } }] }) }).catch(() => {});
+  await changed(env);
+  return { ok: true, declined: true };
+}
+
+// PSCs the Condor team sent back, for the PSC tile to show why.
+export async function declinedMarks(env) {
+  const { results } = await env.DB.prepare("SELECT issue_key, source_key, payload FROM psc_handoffs WHERE kind = 'condor' AND status = 'declined'").all().catch(() => ({ results: [] }));
+  const out = {};
+  for (const r of results) {
+    let p = {}; try { p = JSON.parse(r.payload || '{}'); } catch { /* none */ }
+    const mark = { by: p.declinedBy || 'The Condor team', at: p.declinedAt || null, note: p.declineNote || '' };
+    for (const k of [r.issue_key, r.source_key]) if (k) out[k] = mark;
+  }
+  return out;
 }
 
 // ---------- quotes ----------
@@ -273,13 +323,20 @@ export async function condorList(env) {
   const { results } = await env.DB.prepare(
     `SELECT h.*, t.status AS mes_status, t.status_category AS mes_cat, t.done AS mes_done, e.name AS mes_assignee
        FROM psc_handoffs h LEFT JOIN mes_tickets t ON t.issue_key = h.target_key LEFT JOIN employees e ON e.account_id = t.assignee_id
-      WHERE h.kind = 'condor' ORDER BY h.created_at DESC LIMIT 200`
+      WHERE h.kind = 'condor' ORDER BY h.created_at DESC LIMIT 300`
   ).all();
+  const pay = (h) => { try { return JSON.parse(h.payload || '{}'); } catch { return {}; } };
   return {
-    items: results.map((h) => ({
-      psc: h.issue_key, original: h.source_key, mes: h.target_key, summary: h.summary, customer: h.customer, by: h.created_name, at: h.created_at,
-      status: h.status === 'done' ? (h.mes_status || 'Sent') : 'Waiting to go to MES', done: Boolean(h.mes_done), waiting: h.status !== 'done', error: h.status === 'done' ? null : h.error,
-      assignee: h.mes_assignee || null, type: mesType(h),
-    })),
+    items: results.map((h) => {
+      const p = pay(h);
+      const state = h.status === 'triage' ? 'triage' : h.status === 'declined' ? 'declined' : h.status === 'done' ? (h.mes_done ? 'done' : 'open') : 'open';
+      return {
+        psc: h.issue_key, original: h.source_key, mes: h.target_key, summary: h.summary, customer: h.customer, by: h.created_name, at: h.created_at, state,
+        status: h.status === 'done' ? (h.mes_status || 'Sent') : h.status === 'triage' ? 'Waiting for the Condor team' : h.status === 'declined' ? 'Not for MES' : 'Waiting to go to MES',
+        done: Boolean(h.mes_done) || h.status === 'declined', waiting: h.status === 'pending', error: h.status === 'pending' ? h.error : null,
+        assignee: h.mes_assignee || null, type: mesType(h), mesType: p.mesType || 'bug', note: p.note || null,
+        decidedBy: p.decidedBy || null, declinedBy: p.declinedBy || null, declineNote: p.declineNote || null, declinedAt: p.declinedAt || null,
+      };
+    }),
   };
 }

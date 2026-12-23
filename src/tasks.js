@@ -33,6 +33,10 @@ export async function quickTasks(env, viewer) {
   if (leads.length) {
     try { out.difficulty = await unscoredJobs(env, viewer, leads); } catch (err) { console.warn('Quick tasks, difficulty:', err.message); out.difficulty = []; }
   }
+  // XP bonuses waiting for approval: a team lead's own team's, or everyone's for Management and admins.
+  if (leads.length || all) {
+    try { out.bonus = await (await import('./xp-modifiers.js')).pendingFor(env, viewer); } catch (err) { console.warn('Quick tasks, bonuses:', err.message); out.bonus = []; }
+  }
   return out;
 }
 

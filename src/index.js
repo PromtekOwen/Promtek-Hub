@@ -387,6 +387,8 @@ async function route(request, env, url, user) {
       return json(result);
     }
     if (method === 'POST' && pathname === '/api/log/worklog-edit') return json(await updateWorklog(env, user, body));
+    if (method === 'GET' && pathname === '/api/log/modifiers') return json({ modifiers: (await import('./xp-modifiers.js')).MODIFIERS });
+    if (method === 'POST' && pathname === '/api/log/bonus-decide') return json(await (await import('./xp-modifiers.js')).decide(env, user, body));
     if (method === 'POST' && pathname === '/api/log/worklog-delete') return json(await deleteWorklog(env, user, body.worklogId));
     if (method === 'POST' && pathname === '/api/log/psc') return json(await createPsc(env, user, body));
     if (method === 'POST' && pathname === '/api/log/flag-stage') return json(await flagMissingStage(env, user, body));
@@ -547,6 +549,12 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/mes/rating') return json(await Mes.ratingHistory(env, user, url.searchParams.get('accountId')));
     if (method === 'GET' && pathname === '/api/mes/team') return json({ team: await Mes.team(env, user) });
     if (method === 'GET' && pathname === '/api/mes/psc') return json(await (await import('./psc-handoff.js')).condorList(env));
+    if (method === 'POST' && pathname === '/api/mes/psc/decide') {
+      const r = await (await import('./psc-handoff.js')).decideCondor(env, user, body);
+      await Audit.record(env, user, { area: 'Condor', action: body.add ? 'PSC added to MES' : 'PSC sent back to the service team', subjectType: 'psc', subjectId: body.key, label: body.key,
+        changes: [{ label: body.add ? 'MES ticket' : 'Why', before: '', after: body.add ? (r.target || 'Waiting for Jira') : String(body.note || '').slice(0, 300) }] });
+      return json(r);
+    }
     if (pathname.startsWith('/api/mes/notes')) {
       if (!Mes.canEstimate(user)) return json({ error: 'Release notes are for the Condor team.' }, 403);
       const Notes = await import('./release-notes.js');
@@ -567,6 +575,12 @@ async function route(request, env, url, user) {
       }
       if (method === 'POST' && pathname === '/api/mes/notes/write') return json(await Notes.write(env, user, body));
       if (method === 'POST' && pathname === '/api/mes/notes/intro') return json(await Notes.saveIntro(env, user, body));
+      if (method === 'POST' && pathname === '/api/mes/notes/section') {
+        const r = await Notes.saveSection(env, user, body);
+        await Audit.record(env, user, { area: 'Condor release notes', action: Array.isArray(body.sections) ? 'Release note sections reordered' : body.reset ? 'Release note section reset' : 'Release note section edited',
+          subjectType: 'mes-release', subjectId: String(body.versionId || ''), label: body.heading || null });
+        return json(r);
+      }
     }
     const Plan = await import('./mes-plan.js');
     if (method === 'GET' && pathname === '/api/mes/plan') return json(await Plan.view(env, user, url.searchParams.get('versionId')));
@@ -747,8 +761,8 @@ async function route(request, env, url, user) {
       const H = await import('./psc-handoff.js');
       const condor = pathname === '/api/psc/condor';
       const r = condor ? await H.toCondor(env, user, body) : await H.toQuote(env, user, body);
-      await Audit.record(env, user, { area: 'PSC', action: condor ? 'Sent to Condor Dev' : r.prospectId ? 'Sent to Prospects' : 'Turned into a quote', subjectType: 'psc', subjectId: body.key, label: body.key,
-        changes: [{ label: condor ? 'MES ticket' : r.prospectId ? 'Prospect' : 'Quote', before: '', after: r.target || (r.saved ? (body.prospect ? `For ${body.prospect}` : 'Made') : 'Waiting for Jira') }] });
+      await Audit.record(env, user, { area: 'PSC', action: condor ? 'Sent to the Condor team' : r.prospectId ? 'Sent to Prospects' : 'Turned into a quote', subjectType: 'psc', subjectId: body.key, label: body.key,
+        changes: [{ label: condor ? 'MES ticket' : r.prospectId ? 'Prospect' : 'Quote', before: '', after: r.triage ? 'Waiting for the Condor team' : r.target || (r.saved ? (body.prospect ? `For ${body.prospect}` : 'Made') : 'Waiting for Jira') }] });
       return json(r);
     }
     if (method === 'POST' && pathname === '/api/psc/flag-org') {
@@ -2162,8 +2176,9 @@ async function getTime(env, user, url) {
     } catch (err) { console.warn('Week not checked against Tempo:', err.message); }
   }
   const { results } = await env.DB.prepare(
-    `SELECT l.worklog_id, l.work_date, l.start_time, l.seconds, l.description, l.xp, l.overtime_seconds, j.issue_key, j.summary
-       FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id
+    `SELECT l.worklog_id, l.work_date, l.start_time, l.seconds, l.description, l.xp, l.overtime_seconds, j.issue_key, j.summary,
+            m.modifier, m.bonus, m.bonus_status, m.decline_note, COALESCE(m.not_work_hours, 0) AS not_work_hours
+       FROM xp_ledger l LEFT JOIN jobs j ON j.issue_id = l.issue_id LEFT JOIN worklog_marks m ON m.worklog_id = l.worklog_id
       WHERE l.account_id = ? AND l.work_date BETWEEN ? AND ?
       ORDER BY l.work_date, COALESCE(l.start_time, '99:99'), l.created_at`
   ).bind(emp.account_id, monday, sunday < today ? sunday : today).all();
