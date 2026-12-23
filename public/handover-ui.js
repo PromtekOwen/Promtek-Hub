@@ -265,7 +265,13 @@ function teamHtml() {
   const L = S.live;
   if (!L) return '<p class="muted" style="margin:0">Reading their Jira project…</p>';
   if (!L.team?.length) return `<p class="muted" style="margin:0">${L.error ? esc(L.error) : 'Nobody is assigned to anything open in their project.'}</p>`;
-  return `<ul class="ho-team">${L.team.map((t) => `<li><span>${esc(t.name)}</span><span class="psc-chip plain">${t.count} open ${t.count === 1 ? 'item' : 'items'}</span></li>`).join('')}</ul>
+  const face = (t) => `<span class="ho-face">${t.avatar ? `<img src="${esc(t.avatar)}" alt="">` : esc(String(t.name).split(/\s+/).slice(0, 2).map((x) => x[0] || '').join('').toUpperCase())}</span>`;
+  const open = L.team.find((t) => t.id === S.teamOpen);
+  return `<ul class="ho-team">${L.team.map((t) => `<li><button class="ho-person${S.teamOpen === t.id ? ' on' : ''}" data-ho-person="${esc(t.id)}" aria-expanded="${S.teamOpen === t.id}">
+      ${face(t)}<span class="ho-person-name">${esc(t.name)}</span><span class="psc-chip plain">${t.count} open ${t.count === 1 ? 'item' : 'items'}</span></button></li>`).join('')}</ul>
+    ${open ? `<div class="ho-person-items"><strong>${esc(open.name)}'s open items</strong>
+      <ul class="ho-links">${(open.items || []).map((x) => `<li><a href="${esc(H.jiraBase())}/browse/${esc(x.key)}" target="_blank" rel="noopener">${esc(x.key)}</a> ${esc(x.summary)} <small class="muted">${esc([x.type, x.status].filter(Boolean).join(' · '))}</small></li>`).join('')}</ul>
+      ${open.count > (open.items || []).length ? `<p class="muted" style="margin:.3rem 0 0"><small>The ${open.items.length} most recently updated of ${open.count}.</small></p>` : ''}</div>` : ''}
     <p class="muted" style="margin:.5rem 0 0"><small>Read from Jira ${L.at ? esc(H.agoText(L.at)) : ''}. <button class="linklike" data-ho-live-fresh>Read again</button></small></p>`;
 }
 
@@ -489,6 +495,8 @@ function onClick(e) {
   if (t('[data-ho-overview]')) { H.openTab('overview'); return; }
   if (t('[data-ho-logo-remove]')) { removeLogo(); return; }
   if (t('[data-ho-cmd]')) { richClick(e); return; }
+  const person = t('[data-ho-person]');
+  if (person) { S.teamOpen = S.teamOpen === person.dataset.hoPerson ? null : person.dataset.hoPerson; redraw('team'); return; }
   if (t('[data-ho-live-fresh]')) { S.live = null; redraw('team'); liveLater(true); return; }
   const add = t('[data-ho-add]');
   if (add) {

@@ -35,8 +35,8 @@ export const GROUPS = [
 // sections built round what the hub already holds (team, comms, legacy, software, bugs, visits, recurring,
 // tickets, training). counted: whether it counts towards how much of the handover is filled in.
 export const SECTIONS = [
-  { id: 'team', group: 'glance', title: 'Current team', kind: 'team', counted: false, hint: 'Everyone assigned to open items in their Jira project.' },
-  { id: 'about', group: 'glance', title: 'About them', kind: 'rich', hint: 'Who they are, what they make and where.', onlyWithoutAbout: true, counted: false },
+  { id: 'team', group: 'glance', title: 'Current team', kind: 'team', counted: false, hint: 'Everyone assigned to open items in their Jira project, apart from invoices. Click someone to see their items.' },
+  { id: 'about', group: 'glance', title: 'About them', kind: 'rich', hint: 'Who they are, what they make and where.', onlyWithoutAbout: true },
   { id: 'immediate', group: 'notes', title: 'Major things to know straight away', kind: 'bullets', hint: 'What an engineer taking over needs to know on day one.' },
   { id: 'risks', group: 'notes', title: 'Potential risks during handover', kind: 'bullets', hint: 'What could go wrong while the customer changes hands.' },
   { id: 'advice', group: 'notes', title: 'Final thoughts and advice', kind: 'rich' },
@@ -78,6 +78,10 @@ export const SECTIONS = [
   { id: 'training', group: 'resources', title: 'Documentation and training resources', kind: 'training', add: 'Add a resource', fields: [F('item', 'Item'), F('location', 'Location', 'area')] },
 ];
 const byId = new Map(SECTIONS.map((s) => [s.id, s]));
+// Sections from before the line items, and the one each now lives in: what was written there shows under it.
+const MOVED = { 'challenges-comms': 'comms', modules: 'software', unique: 'software', integrations: 'software' };
+const MOVED_TITLES = { modules: 'Modules and configuration in use', unique: 'Unique build or features', integrations: 'Integration with other systems' };
+const sectionOfRow = (id) => MOVED[id] || id;
 const COUNTED = SECTIONS.filter((s) => s.counted !== false).map((s) => s.id);
 const RICH = (s) => s.kind === 'rich';
 
@@ -149,13 +153,19 @@ export async function view(env, viewer, raw) {
   const sections = SECTIONS.filter((s) => !(s.onlyWithoutAbout && hasAbout)).map((s) => {
     const r = saved.get(s.id);
     const data = cleanData(s, parse(r?.data, {}));
-    // Written as rich text before this section had its own fields: kept to read, until it's cleared.
-    const earlier = !RICH(s) && r?.html && norm(toText(r.html)) ? r.html : null;
+    // Written as rich text before this section had its own fields (here, or in a section since folded
+    // into this one): kept to read, until it's cleared.
+    const old = [r, ...Object.entries(MOVED).filter(([, to]) => to === s.id).map(([from]) => saved.get(from) && { ...saved.get(from), from })]
+      .filter((x) => x?.html && norm(toText(x.html)));
+    const earlier = RICH(s) || !old.length ? null : old.map((x) => (x.from && MOVED_TITLES[x.from] ? `<h4>${MOVED_TITLES[x.from]}</h4>${x.html}` : x.html)).join('');
+    const movedFrom = old.filter((x) => x.from).map((x) => x.from);
     return { id: s.id, group: s.group, title: s.title, kind: s.kind, hint: s.hint || '', add: s.add || '', fields: s.fields || [], condorFields: s.condorFields || [], manualFields: s.manualFields || [],
-      html: RICH(s) ? (r?.html || '') : '', data, earlier, counted: COUNTED.includes(s.id),
-      filled: Boolean(r?.filled), updatedBy: r?.updated_by || null, updatedAt: r?.updated_at || null };
+      html: RICH(s) ? (r?.html || '') : '', data, earlier, movedFrom, counted: COUNTED.includes(s.id),
+      filled: Boolean(r?.filled) || Boolean(earlier), updatedBy: r?.updated_by || old.find((x) => x.from)?.updated_by || null, updatedAt: r?.updated_at || old.find((x) => x.from)?.updated_at || null };
   });
   const counted = sections.filter((s) => s.counted);
+  // Their About them from Prospects stands in for the section, so it counts as filled in.
+  const aboutPulled = hasAbout ? 1 : 0;
   const last = rows.reduce((m, r) => (r.updated_at > m ? r.updated_at : m), '');
   const since = await env.DB.prepare('SELECT MIN(created) AS first FROM customer_items WHERE project_key = ?').bind(k).first().catch(() => null);
   const { results: condor } = await env.DB.prepare('SELECT id, name, version, hosting, tier, addons, users FROM condor_sites WHERE project_key = ? AND removed = 0 AND condor != 0 ORDER BY name').bind(k).all().catch(() => ({ results: [] }));
@@ -167,7 +177,7 @@ export async function view(env, viewer, raw) {
   return {
     key: k, name: d.name, region: d.region, logo: lg ? { src: logoUrl(k, lg.updated_at), by: lg.updated_by, at: lg.updated_at } : null,
     groups: GROUPS, sections,
-    progress: { filled: counted.filter((s) => s.filled).length, total: counted.length },
+    progress: { filled: counted.filter((s) => s.filled).length + aboutPulled, total: counted.length + aboutPulled },
     lastUpdate: last || null, stale: Boolean(last) && Date.now() - Date.parse(last) > STALE_DAYS * 86400_000, staleDays: STALE_DAYS,
     methods: await methodsList(env),
     docTypes: [...new Set(types.map((t) => t.name))].sort((a, b) => a.localeCompare(b)),
@@ -191,7 +201,11 @@ export async function save(env, viewer, { key, section, html, data }) {
   if (RICH(s)) {
     const { results: imgs } = await env.DB.prepare('SELECT id FROM customer_handover_images WHERE project_key = ?').bind(d.key).all().catch(() => ({ results: [] }));
     cleanHtml = sanitizeRich(html, { imageOk: imageOkFor(new Set(imgs.map((r) => r.id))) });
-  } else if (html === null) cleanHtml = null;    // the earlier rich text, cleared
+  } else if (html === null) {    // the earlier rich text, cleared, with any from sections folded into this one
+    cleanHtml = null;
+    const from = Object.entries(MOVED).filter(([, to]) => to === s.id).map(([f]) => f);
+    if (from.length) await env.DB.prepare(`DELETE FROM customer_handover WHERE project_key = ? AND section IN (${from.map(() => '?').join(',')})`).bind(d.key, ...from).run();
+  }
   const clean = RICH(s) ? {} : cleanData(s, data);
   if (s.kind === 'comms') await rememberMethods(env, Object.values(clean.contacts).map((c) => c.method));
   const filled = filledOf(s, { html: cleanHtml, data: clean }) || (!RICH(s) && Boolean(cleanHtml && norm(toText(cleanHtml))));
@@ -218,21 +232,28 @@ async function rememberMethods(env, list) {
 export async function live(env, viewer, raw, { fresh = false } = {}) {
   const d = await customerOf(env, viewer, raw);
   const k = d.key;
-  const cacheKey = `handover_live:${k}`;
+  const cacheKey = `handover_live2:${k}`;
   if (!fresh) {
     const c = parse(await getState(env, cacheKey).catch(() => null), null);
     if (c && c.at > Date.now() - LIVE_MINUTES * 60_000) return c.data;
   }
   const q = (jql, fields, limit) => searchJql(env, jql, fields, { limit }).catch((err) => { errors.push(err.message); return []; });
   const errors = [];
-  // Everyone assigned to open items in the project, with how many each.
-  const open = await q(`project = "${k}" AND statusCategory != Done AND assignee is not EMPTY`, ['assignee'], 500);
+  // Everyone assigned to open items in the project (invoices and sub-invoices aside), with the items.
+  const open = await q(`project = "${k}" AND statusCategory != Done AND assignee is not EMPTY ORDER BY updated DESC`, ['assignee', 'summary', 'status', 'issuetype', 'updated'], 500);
   const team = new Map();
   for (const i of open) {
     const a = i.fields?.assignee;
-    if (!a?.accountId) continue;
-    const t = team.get(a.accountId) || { id: a.accountId, name: a.displayName || 'Someone', count: 0 };
-    t.count++; team.set(a.accountId, t);
+    if (!a?.accountId || /invoice/i.test(i.fields?.issuetype?.name || '')) continue;
+    const t = team.get(a.accountId) || { id: a.accountId, name: a.displayName || 'Someone', count: 0, items: [] };
+    t.count++;
+    if (t.items.length < 60) t.items.push({ key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || '', type: i.fields?.issuetype?.name || '' });
+    team.set(a.accountId, t);
+  }
+  const ids = [...team.keys()];
+  if (ids.length) {
+    const { results: emps } = await env.DB.prepare(`SELECT account_id, name, avatar FROM employees WHERE account_id IN (${ids.slice(0, 90).map(() => '?').join(',')})`).bind(...ids.slice(0, 90)).all().catch(() => ({ results: [] }));
+    for (const e of emps) { const t = team.get(e.account_id); if (t) { t.avatar = e.avatar || null; if (e.name) t.name = e.name; } }
   }
   // Commissioning, service and calibration visits.
   let visits = await q(`project = "${k}" AND (issuetype in ("Service Visit", "Calibration Visit", "New Order Site Visit") OR summary ~ "commissioning") ORDER BY created DESC`,
@@ -426,9 +447,24 @@ export async function workOutMiles(env, viewer, key) {
 // ---------- for the customer list ----------
 
 export async function progressAll(env) {
-  const { results } = await env.DB.prepare(`SELECT project_key, SUM(CASE WHEN filled = 1 AND section IN (${COUNTED.map(() => '?').join(',')}) THEN 1 ELSE 0 END) AS filled, MAX(updated_at) AS last
-      FROM customer_handover GROUP BY project_key`).bind(...COUNTED).all().catch(() => ({ results: [] }));
+  const { results } = await env.DB.prepare('SELECT project_key, section, filled, updated_at FROM customer_handover').all().catch(() => ({ results: [] }));
+  const { results: won } = await env.DB.prepare("SELECT DISTINCT project_key FROM prospects WHERE status = 'won' AND project_key IS NOT NULL").all().catch(() => ({ results: [] }));
+  const withAbout = new Set(won.map((r) => r.project_key));
   const stale = Date.now() - STALE_DAYS * 86400_000;
-  return new Map(results.map((r) => [r.project_key, { filled: r.filled || 0, total: COUNTED.length, last: r.last, stale: Boolean(r.last) && Date.parse(r.last) < stale }]));
+  const by = new Map();
+  for (const r of results) {
+    const id = sectionOfRow(r.section);
+    const x = by.get(r.project_key) || { filled: new Set(), last: '' };
+    if (r.filled && COUNTED.includes(id) && !(id === 'about' && withAbout.has(r.project_key))) x.filled.add(id);
+    if (r.updated_at > x.last) x.last = r.updated_at;
+    by.set(r.project_key, x);
+  }
+  const out = new Map();
+  for (const [k, x] of by) {
+    const about = withAbout.has(k) ? 1 : 0;
+    out.set(k, { filled: x.filled.size + about, total: COUNTED.length, last: x.last || null, stale: Boolean(x.last) && Date.parse(x.last) < stale });
+  }
+  for (const k of withAbout) if (!out.has(k)) out.set(k, { filled: 1, total: COUNTED.length, last: null, stale: false });
+  return out;
 }
 export const COUNTED_TOTAL = COUNTED.length;
