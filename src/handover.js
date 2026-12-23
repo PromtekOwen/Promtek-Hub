@@ -35,7 +35,7 @@ export const GROUPS = [
 // sections built round what the hub already holds (team, comms, legacy, software, bugs, visits, recurring,
 // tickets, training). counted: whether it counts towards how much of the handover is filled in.
 export const SECTIONS = [
-  { id: 'team', group: 'glance', title: 'Current team', kind: 'team', counted: false, hint: 'Everyone assigned to open items in their Jira project, apart from invoices. Click someone to see their items.' },
+  { id: 'team', group: 'glance', title: 'Current team', kind: 'team', counted: false, hint: 'Everyone assigned to open items in their Jira project, apart from invoices and documentation. Click someone to see their items.' },
   { id: 'about', group: 'glance', title: 'About them', kind: 'rich', hint: 'Who they are, what they make and where.', onlyWithoutAbout: true },
   { id: 'immediate', group: 'notes', title: 'Major things to know straight away', kind: 'bullets', hint: 'What an engineer taking over needs to know on day one.' },
   { id: 'risks', group: 'notes', title: 'Potential risks during handover', kind: 'bullets', hint: 'What could go wrong while the customer changes hands.' },
@@ -232,19 +232,19 @@ async function rememberMethods(env, list) {
 export async function live(env, viewer, raw, { fresh = false } = {}) {
   const d = await customerOf(env, viewer, raw);
   const k = d.key;
-  const cacheKey = `handover_live2:${k}`;
+  const cacheKey = `handover_live3:${k}`;
   if (!fresh) {
     const c = parse(await getState(env, cacheKey).catch(() => null), null);
     if (c && c.at > Date.now() - LIVE_MINUTES * 60_000) return c.data;
   }
   const q = (jql, fields, limit) => searchJql(env, jql, fields, { limit }).catch((err) => { errors.push(err.message); return []; });
   const errors = [];
-  // Everyone assigned to open items in the project (invoices and sub-invoices aside), with the items.
+  // Everyone assigned to open items in the project (invoices, sub-invoices and documentation aside), with the items.
   const open = await q(`project = "${k}" AND statusCategory != Done AND assignee is not EMPTY ORDER BY updated DESC`, ['assignee', 'summary', 'status', 'issuetype', 'updated'], 500);
   const team = new Map();
   for (const i of open) {
     const a = i.fields?.assignee;
-    if (!a?.accountId || /invoice/i.test(i.fields?.issuetype?.name || '')) continue;
+    if (!a?.accountId || /invoice|^documentation/i.test(i.fields?.issuetype?.name || '')) continue;
     const t = team.get(a.accountId) || { id: a.accountId, name: a.displayName || 'Someone', count: 0, items: [] };
     t.count++;
     if (t.items.length < 60) t.items.push({ key: i.key, summary: i.fields?.summary || '', status: i.fields?.status?.name || '', type: i.fields?.issuetype?.name || '' });
