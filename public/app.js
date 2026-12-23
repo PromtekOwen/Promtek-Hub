@@ -16162,6 +16162,7 @@ const pscCanResolve = (d) => d.state !== 'resolved' && PSC_IN_PROGRESS.test(d.st
 
 function pscUpdateChips(d) {
   const out = [];
+  if (d.notInHand) out.push(`<span class="psc-chip warn" title="Marked by ${esc(d.notInHand.by)} ${esc(stampText(d.notInHand.at))}">Marked not in hand</span>`);
   if (!d.orderWork) {
     if (d.chargeable === 'no') out.push('<span class="psc-chip plain">Not chargeable: Promtek at fault</span>');
   }
@@ -18062,7 +18063,8 @@ async function pscItemHtml() {
       <dl class="psc-facts">
         <div><dt>Raised</dt><dd>${when(d.created)}${d.reporter ? ` by ${esc(d.reporter)}` : ''}</dd></div>
         <div><dt>First look</dt><dd>${d.response.at ? `${when(d.response.at)} by ${esc(d.response.by || 'the team')}, who ${HOW_TEXT[d.response.how] || d.response.how}, ${coverText(d.response.waitMs)} of cover after it was raised.`
-          : `<b class="${d.response.late ? 'con-late' : ''}">Not yet${d.response.late ? `: overdue since ${timeOf(d.response.dueAt)}` : ''}.</b>`}</dd></div>
+          : `<b class="${d.response.late ? 'con-late' : ''}">Not yet${d.response.late ? `: overdue since ${timeOf(d.response.dueAt)}` : ''}.</b>`}
+          ${d.notInHand ? `<br><span class="muted">Marked not in hand by ${esc(d.notInHand.by)}, ${esc(stampText(d.notInHand.at))}: what came before doesn't count. <button class="linklike" data-psc-notinhand="${esc(d.key)}" data-undo="1">Undo</button></span>` : ''}</dd></div>
         <div><dt>Last update from the team</dt><dd>${d.lastTeam ? `${when(d.lastTeam.at)}: ${esc(d.lastTeam.by || '')} ${esc(d.lastTeam.what || '')}` : '—'}</dd></div>
         <div><dt>Customer's last word</dt><dd>${d.customerLast ? `${when(d.customerLast.at)} from ${esc(d.customerLast.by || 'the customer')}${d.customerWaiting ? ' <b class="con-late">· waiting on us</b>' : ''}` : '—'}</dd></div>
         <div><dt>Owner</dt><dd>${d.assignee ? esc(d.assignee) : '<b>Unassigned</b>'}</dd></div>
@@ -18073,6 +18075,7 @@ async function pscItemHtml() {
       ${pscTermsHtml(d)}
       <div class="psc-actions">
         ${d.state !== 'resolved' && !pscCanResolve(d) ? `<button class="btn" data-psc-pickup="${esc(d.key)}">I'm on it</button>` : ''}
+        ${d.state !== 'resolved' && d.response?.at && !d.notInHand ? `<button class="btn secondary" data-psc-notinhand="${esc(d.key)}" title="Nobody has actually looked at it yet, such as a comment that only asked others to look into it">Not in hand</button>` : ''}
         ${pscCanResolve(d) ? `<button class="btn" data-psc-resolve="${esc(d.key)}">Resolve</button>` : ''}
         <button class="btn secondary" data-psc-log="${esc(d.key)}">Log time</button>
         ${pscPeopleSelect(d)}
@@ -18229,6 +18232,15 @@ async function pscClick(event) {
     if (!yes && !confirm(`Mark ${chg.dataset.pscChargeBtn} not chargeable? Its time comes off the customer's token clock.`)) return true;
     chg.disabled = true;
     try { const r = await api('/api/psc/charge', { method: 'POST', body: JSON.stringify({ key: chg.dataset.pscChargeBtn, chargeable: yes }) }); toast(r.saved === false ? r.message : yes ? 'Chargeable again' : 'Marked not chargeable: Promtek at fault'); } catch (err) { toast(err.message); }
+    pscFetchedAt = 0;
+    return render();
+  }
+  const nih = t('[data-psc-notinhand]');
+  if (nih) {
+    nih.disabled = true;
+    const undo = Boolean(nih.dataset.undo);
+    try { await api('/api/psc/not-in-hand', { method: 'POST', body: JSON.stringify({ key: nih.dataset.pscNotinhand, undo }) }); toast(undo ? 'Mark taken off' : 'Marked not in hand: it counts as in hand again once someone comments, moves it on or picks it up'); }
+    catch (err) { toast(err.message); }
     pscFetchedAt = 0;
     return render();
   }

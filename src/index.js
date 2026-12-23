@@ -727,6 +727,11 @@ async function route(request, env, url, user) {
     if (method === 'GET' && pathname === '/api/psc/moves') return json(await Psc.moves(env, user, url.searchParams.get('key') || ''));
     if (method === 'POST' && pathname === '/api/psc/move') return json(await Psc.move(env, user, body));
     if (method === 'POST' && pathname === '/api/psc/org') return json(await Psc.setOrg(env, user, body.key, body.orgId));
+    if (method === 'POST' && pathname === '/api/psc/not-in-hand') {
+      const r = await Psc.setNotInHand(env, user, body);
+      await Audit.record(env, user, { area: 'PSC', action: body.undo ? 'Not-in-hand mark taken off' : 'Marked not in hand', subjectType: 'psc', subjectId: body.key, label: body.key });
+      return json(r);
+    }
     if (method === 'POST' && pathname === '/api/psc/resolve') {
       const r = await Psc.resolve(env, user, body);
       await Audit.record(env, user, { area: 'PSC', action: `Resolved (${body.chargeable ? 'chargeable' : 'Promtek at fault'})`, subjectType: 'psc', subjectId: body.key, label: body.key,

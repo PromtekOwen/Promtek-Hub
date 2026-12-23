@@ -634,7 +634,7 @@ async function readContext(env) {
   const known = new Map(((await env.DB.prepare("SELECT issue_key, copy_key FROM psc_copy_requests WHERE status = 'copied' AND copy_key IS NOT NULL").all().catch(() => ({ results: [] }))).results || []).map((r) => [r.issue_key, r.copy_key]));
   const shown = pairCopies(items, match, known).filter((r) => !HIDDEN_STATUSES.includes(String(r.status || '').trim().toLowerCase()))
     .filter((r) => !gone.has(r.issue_key) && !gone.has(r.source?.issue_key));
-  return { settings, items: shown, actions, match, projects, contracts, tokens, emps, bankHolidays, holderTime };
+  return { settings, items: shown, actions, match, projects, contracts, tokens, emps, bankHolidays, holderTime, notInHand: await notInHandMarks(env) };
 }
 
 // A PSC board item with an Organization is copied into the customer's project
@@ -718,6 +718,25 @@ export function merged(row) {
   };
 }
 
+// "Not in hand": a ticket someone has marked as not really looked at yet (a comment that only asked others to look
+// into it, say). Whatever the team did up to then doesn't count; the next comment, change or pick-up after it does.
+async function notInHandMarks(env) {
+  try { return JSON.parse((await getState(env, 'psc_not_in_hand')) || '{}'); } catch { return {}; }
+}
+export async function setNotInHand(env, viewer, { key, undo = false }) {
+  mustSee(viewer);
+  const row = await rowFor(env, key);
+  const marks = await notInHandMarks(env);
+  if (undo) delete marks[row.issue_key];
+  else marks[row.issue_key] = { at: new Date().toISOString(), by: viewer.employee?.name || viewer.email || 'Someone' };
+  // Marks on tickets long since resolved are let go.
+  const cutoff = Date.now() - 180 * 86_400_000;
+  for (const [k, m] of Object.entries(marks)) if (Date.parse(m.at) < cutoff) delete marks[k];
+  await setState(env, 'psc_not_in_hand', JSON.stringify(marks));
+  await changed(env);
+  return { ok: true, key: row.issue_key, mark: undo ? null : marks[row.issue_key] };
+}
+
 // Everything the tile shows about one item, worked out now.
 export function describe(original, ctx, now = new Date().toISOString()) {
   const row = merged(original);
@@ -733,9 +752,23 @@ export function describe(original, ctx, now = new Date().toISOString()) {
       first = { at: looked.at, by: looked.by, how: looked.kind === 'description' ? 'updated the description' : looked.internal ? 'added an internal note' : 'commented' };
     }
   } catch { /* as read */ }
+  // Marked not in hand: only what the team did after the mark counts as a first look.
+  const notInHand = [row.issue_key, original.source?.issue_key, original.issue_key].map((k) => k && ctx.notInHand?.[k]).find(Boolean) || null;
+  let actsAfter = acts;
+  if (notInHand) {
+    const after = (at) => ms(at) > ms(notInHand.at);
+    actsAfter = acts.filter((a) => after(a.at));
+    first = null;
+    try {
+      const next = JSON.parse(row.timeline || '[]').filter((e) => e.team && ['comment', 'description', 'status'].includes(e.kind) && after(e.at)).sort((a, b) => ms(a.at) - ms(b.at))[0];
+      if (next) first = { at: next.at, by: next.by, how: next.kind === 'description' ? 'updated the description' : next.kind === 'status' ? 'moved it on' : next.internal ? 'added an internal note' : 'commented' };
+    } catch { /* as read */ }
+    if (actsAfter.length && (!first || ms(actsAfter[0].at) < ms(first.at))) first = { at: actsAfter[0].at, by: actsAfter[0].name, how: 'picked it up' };
+    if (!first && row.team_last_at && after(row.team_last_at)) first = { at: row.team_last_at, by: row.team_last_by, how: row.team_last_what || 'commented' };
+  }
   const lastCandidates = [
-    row.team_last_at && { at: row.team_last_at, by: row.team_last_by, what: row.team_last_what },
-    acts.length && { at: acts[acts.length - 1].at, by: acts[acts.length - 1].name, what: 'picked it up' },
+    row.team_last_at && (!notInHand || ms(row.team_last_at) > ms(notInHand.at)) && { at: row.team_last_at, by: row.team_last_by, what: row.team_last_what },
+    actsAfter.length && { at: actsAfter[actsAfter.length - 1].at, by: actsAfter[actsAfter.length - 1].name, what: 'picked it up' },
   ].filter(Boolean).sort((a, b) => ms(b.at) - ms(a.at));
   const lastTeam = lastCandidates[0] || null;
   const resolved = Boolean(row.done) || RESOLVED_STATUSES.includes(row.status);
@@ -796,6 +829,7 @@ export function describe(original, ctx, now = new Date().toISOString()) {
     tier, tierName: TIERS[tier].name, tierRank: TIERS[tier].rank,
     cover: { raisedInCover, inCoverNow: inCover(tier, ms(now), coverOpts), clockFrom },
     raisedByTeam: Boolean(row.reporter_team),
+    notInHand: notInHand && !first ? notInHand : null,
     response: first ? { at: first.at, by: first.by, how: first.how, waitMs, late: lateNow, dueAt, targetMs: target }
       : { at: null, waitMs, late: lateNow, dueAt, targetMs: target, leftMs: ms(dueAt) - ms(now) },
     lastTeam, customerLast: row.customer_last_at ? { at: row.customer_last_at, by: row.customer_last_by } : null,
