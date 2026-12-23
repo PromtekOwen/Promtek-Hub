@@ -3,7 +3,7 @@
 // Shoulds no longer fit, the least important work is suggested for the next release.
 import { jira, searchJql } from './jira.js';
 import { getState, setState, londonDate } from './sync.js';
-import { versions, syncPlan, canTriage, saveTickets, FIELDS } from './mes.js';
+import { versions, syncPlan, canTriage, saveTickets, FIELDS, NOT_EPIC } from './mes.js';
 import { CONDOR_DEVS } from './permissions.js';
 import { ensureRelease, knownSprints, sprintFor, placeTickets } from './mes-sprints.js';
 
@@ -173,7 +173,7 @@ async function releaseTickets(env, versionId) {
             COALESCE(CASE WHEN p.jira_synced = 0 THEN p.assignee_id END, t.assignee_id) AS assigneeId, t.created, t.actual_seconds, e.hours AS estimateHours, e.timebox,
             CASE WHEN p.version_id = ?1 AND p.priority != 'Not this time' THEN p.priority END AS priority
        FROM mes_tickets t LEFT JOIN mes_plan p ON p.issue_id = t.issue_id LEFT JOIN mes_estimates e ON e.issue_id = t.issue_id
-      WHERE t.done = 0 AND t.type != 'Epic'
+      WHERE t.done = 0 AND ${NOT_EPIC()}
         AND ((p.version_id = ?1 AND (p.jira_synced = 0 OR t.fix_versions IS NULL)) OR t.fix_versions LIKE ?2)`
   ).bind(versionId, `%"${versionId}"%`).all();
   return results.map((r) => ({ ...r, priority: r.priority || null, loggedHours: (r.actual_seconds || 0) / 3600 }));

@@ -35,6 +35,9 @@ export const DIFFICULTY_HINTS = {
 
 const round25 = (h) => Math.max(0.25, Math.round(h * 4) / 4);
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+// Epics aren't triaged or planned, only the tickets under them.
+export const NOT_EPIC = (t = 't') => `COALESCE(${t}.type, '') != 'Epic'`;
+
 export const ticketElo = (difficulty) => (difficulty == null ? null : 750 + 250 * Number(difficulty));
 
 export function moduleOf(issue) {
@@ -383,7 +386,7 @@ export function carriedFrom(vs, R) {
 }
 
 export async function outstanding(env, viewer, { filter = 'untriaged', query = '', releaseId = null, assignee = '' } = {}) {
-  const { results } = await env.DB.prepare(`${TICKET_SELECT} WHERE t.done = 0 AND t.type != 'Epic' ORDER BY t.created DESC LIMIT 1000`).all();
+  const { results } = await env.DB.prepare(`${TICKET_SELECT} WHERE t.done = 0 AND ${NOT_EPIC()} ORDER BY t.created DESC LIMIT 1000`).all();
   const q = query.trim().toLowerCase();
   const R = releaseId ? String(releaseId) : null;
   const vs = await versions(env).catch(() => []);
@@ -453,7 +456,7 @@ export async function midRelease(env, viewer, versionId) {
   const rows = [];
   for (let i = 0; i < ids.length; i += 90) {
     const part = ids.slice(i, i + 90);
-    rows.push(...(await env.DB.prepare(`${TICKET_SELECT} WHERE t.issue_id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results);
+    rows.push(...(await env.DB.prepare(`${TICKET_SELECT} WHERE t.issue_id IN (${part.map(() => '?').join(',')}) AND ${NOT_EPIC()}`).bind(...part).all()).results);
   }
   const names = new Map(issues.map((x) => [String(x.id), x.fields?.assignee?.displayName || null]));
   const tickets = rows.map((r) => ({ ...shape(r), assignee_name: r.assignee_name || names.get(r.issue_id) || null,
