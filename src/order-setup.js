@@ -305,7 +305,7 @@ export function plan(q, settings, { epicKey = '{order}' } = {}) {
       oa: /order acknowledg/i.test(text), pct, text });
   });
   // Paid with service tokens: an invoice item for the tokens, which are taken from their service contract once it's made.
-  tokens.forEach((l, i) => items.push({ role: `tokens${i}`, type: TYPES.invoice, typeName: 'Invoice', summary: `Invoiced with Tokens: ${fmtQty(l.quantity)}`, tokens: true, tokenCount: Math.max(0, Math.round(Number(l.quantity) || 0)) }));
+  tokens.forEach((l, i) => items.push({ role: `tokens${i}`, type: TYPES.invoice, typeName: 'Invoice', summary: `Paid with Tokens: ${fmtQty(l.quantity)}`, tokens: true, tokenCount: Math.max(0, Math.round(Number(l.quantity) || 0)) }));
   if (byType(r.rd).length) items.push({ role: 'rd', type: TYPES.rd, typeName: 'Research & Development', summary: `${epicKey} - Research and Development` });
   byType(r.customerAction).forEach((l, i) => items.push({ role: `customer${i}`, type: TYPES.customerTask, typeName: 'Customer Task', summary: clip(l.name, 250) }));
   items.push({ role: 'docCheck', type: TYPES.docCheck, typeName: 'Documentation Check Phase', summary: `${epicKey} - Documentation Check Phase` });
