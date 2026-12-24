@@ -157,6 +157,7 @@ export function makeLibraryUi(C) {
         <span class="cl-acts">${manager() ? `<button class="btn" data-cl-upload>Upload</button><button class="btn secondary" data-cl-newfolder>New folder</button>` : ''}
           ${reviewButtons()}
           <button class="btn secondary" data-cl-refresh>Refresh</button>
+          ${S.folder && S.folder !== d.root ? `<button class="btn secondary" data-cl-copy-folder="${esc(S.folder)}" title="A link that opens this folder in the hub">Copy link</button>` : ''}
           ${folder?.link ? `<a class="linklike" href="${esc(folder.link)}" target="_blank" rel="noopener">Open in Drive</a>` : ''}</span></div>
       ${d.error ? `<p class="cl-note bad">${esc(d.error)}</p>` : ''}
       ${d.reading ? '<p class="cl-note muted">Still reading the rest of the Drive folder; more appears shortly.</p>' : ''}`;
@@ -203,6 +204,7 @@ export function makeLibraryUi(C) {
           <span class="cl-cat-pic ${pic ? '' : gradientOf(f.name)}">${pic ? `<img src="${thumbUrl(pic, 600)}" alt="" loading="lazy" data-cl-img>` : ''}<span class="cl-cat-init" aria-hidden="true">${esc(initials(f.name))}</span></span>
           <span class="cl-cat-name">${esc(f.name)}</span><span class="cl-cat-count">${esc(count)}</span>
         </button>
+        <button class="cl-cat-link" data-cl-copy-folder="${esc(f.id)}" title="Copy a link to this folder" aria-label="Copy a link to ${esc(f.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></button>
         ${manager() ? `<button class="cl-cat-edit" data-cl-pick="${esc(f.id)}" title="Change the picture" aria-label="Change the picture for ${esc(f.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2"/><circle cx="9" cy="10.5" r="1.6"/><path d="M5 17l4.5-4.5 3 3 2.5-2.5L19 17"/></svg></button>` : ''}
       </div>`;
   }
@@ -569,6 +571,13 @@ export function makeLibraryUi(C) {
         if (S.open && !byId.has(S.open)) S.open = null;
       } catch (err) { H.toast(err.message); }
       S.busy = false; redraw(); return;
+    }
+    const cf = t('[data-cl-copy-folder]');
+    if (cf) {
+      const link = `${location.origin}/${C.route}?folder=${cf.dataset.clCopyFolder}`;
+      const name = byId.get(cf.dataset.clCopyFolder)?.name || 'this folder';
+      try { await navigator.clipboard.writeText(link); H.toast(`Link copied: it opens ${name} in the hub`); } catch { H.toast(link); }
+      return;
     }
     if (t('[data-cl-copy]')) {
       const link = `${location.origin}/${C.route}?file=${S.open}`;

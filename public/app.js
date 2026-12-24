@@ -2665,7 +2665,7 @@ async function renderSettings(route) {
   }
   if (route === '#/contracts') settingsData.contracts = await api('/api/contracts/settings').catch((err) => ({ error: err.message }));
   if (route === '#/contracts') settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
-  if (me?.user?.isAdmin) settingsData.refusals = await api('/api/quotes/scalepad-refusals').catch(() => null);
+  if (route === '#/contracts' && me?.user?.isAdmin) settingsData.refusals = await api('/api/quotes/scalepad-refusals').catch(() => null);
   if (route === '#/obs') settingsData.library = await api('/api/obs/library').catch(() => ({}));
   if (route === '#/eotq') settingsData.eotq = await api('/api/eotq/settings').catch((err) => ({ error: err.message }));
   if (route === '#/wip') {
@@ -22966,7 +22966,9 @@ function jsNewField(type = 'text') {
 function jsBuilderHtml() {
   const b = jsBuild;
   const B = jsData.docs.builder;
-  const fixed = !b.custom && b.id;
+  // The hub's own documents: their layout can be changed here too, but not how they're made.
+  const builtIn = !b.custom && b.id;
+  const fixed = builtIn && b.fileOnly;
   const t = b.template;
   const v = (path, label, { type = 'text', placeholder = '', rows = 2, cls = '' } = {}) => {
     const val = docGet(b, path) ?? '';
@@ -22976,11 +22978,11 @@ function jsBuilderHtml() {
   };
   const check = (path, label) => `<label class="inline-check"><input type="checkbox" data-jsb="${esc(path)}"${docGet(b, path) ? ' checked' : ''}> ${esc(label)}</label>`;
   const details = `<section class="card"><h2>${b.id ? (fixed ? esc(b.name) : `Change ${esc(b.name)}`) : 'A new document'}</h2>
-      ${fixed ? '<p class="muted">The hub\'s own documents keep their fields. To change those, make a copy and change that instead.</p>' : ''}
+      ${builtIn && !b.fileOnly ? `<p class="muted">One of the hub's own documents${b.edited ? ', with its layout changed here' : ''}. Changes to its sections and fields apply to documents written from now on; ones already written keep their answers.${b.edited ? ' <button class="linklike" data-jsb-reset="1">Put it back to the hub\'s own layout</button>' : ''}</p>` : ''}
       <div class="doc-grid">${v('name', 'Name')}${jsGroupHtml(b)}
         <label>Who it's for<select data-jsb="audience"><option value="customer"${b.audience !== 'internal' ? ' selected' : ''}>For the customer</option><option value="internal"${b.audience === 'internal' ? ' selected' : ''}>Internal</option></select></label>
         ${b.fileOnly ? '' : v('multiplier', 'XP rate on its time', { type: 'number' })}</div>
-      ${fixed ? '' : `<fieldset class="docs-lib-disc"><legend>How it's made</legend>
+      ${fixed || builtIn ? '' : `<fieldset class="docs-lib-disc"><legend>How it's made</legend>
         <label class="inline-check"><input type="radio" name="jsb-made" data-jsb-made="written"${b.fileOnly ? '' : ' checked'}> Written in the hub, from its template below</label>
         <label class="inline-check"><input type="radio" name="jsb-made" data-jsb-made="files"${b.fileOnly ? ' checked' : ''}> Attached files only: given to files attached in Jira (like Invoice), not written in the hub</label></fieldset>`}
       ${b.fileOnly ? '' : `<fieldset class="docs-lib-disc"><legend>Usual on</legend>${Object.entries(B.disciplines).map(([k, d]) => `<label class="inline-check"><input type="checkbox" data-jsb-disc="${k}"${b.disciplines.includes(k) ? ' checked' : ''}> ${esc(d)} categories</label>`).join('')}</fieldset>`}
@@ -23166,7 +23168,8 @@ async function jobsSettingsClick(event) {
     try {
       const d = await api(`/api/docs/type?id=${encodeURIComponent(b.dataset.jsEdit || b.dataset.jsCopy)}`);
       const copy = Boolean(b.dataset.jsCopy);
-      jsBuild = { ...d, template: jsFromTemplate(d.template), ...(copy ? { id: null, custom: true, name: `${d.name} (copy)`, used: 0, disciplines: [] } : {}) };
+      jsBuild = { ...d, template: jsFromTemplate(d.template), ...(copy ? { id: null, custom: true, name: `${d.name} (copy)`, used: 0, disciplines: [], edited: false } : {}) };
+      jsBuild.startTemplate = JSON.stringify(jsBuild.template);
       jsOpenField = null;
       window.scrollTo(0, 0); render();
     } catch (err) { toast(err.message); }
@@ -23211,12 +23214,24 @@ async function jobsSettingsClick(event) {
     b.disabled = false;
     return true;
   }
+  if ((b = t('[data-jsb-reset]'))) {
+    const x = jsBuild;
+    if (!confirm(`Put ${x.name} back to the hub's own layout? The changes made to its sections and fields go. Documents already written keep their answers.`)) return true;
+    b.disabled = true;
+    try {
+      await api('/api/docs/type', { method: 'POST', body: JSON.stringify({ id: x.id, name: x.name, group: String(x.group || '').trim() || 'Other', audience: x.audience, disciplines: x.disciplines, multiplier: Number(x.multiplier), active: x.active, resetTemplate: true }) });
+      toast(`${x.name} is back to the hub's own layout`); jsBuild = null; jsOpenField = null; await jobsSettingsLoad(); window.scrollTo(0, 0); render();
+    } catch (err) { toast(err.message); b.disabled = false; }
+    return true;
+  }
   if ((b = t('[data-jsb-save]'))) {
     b.disabled = true;
     const x = jsBuild;
     if (!String(x.group || '').trim()) { toast('Choose a group, or type a new one.'); b.disabled = false; return true; }
     const body = { id: x.id, name: x.name, group: String(x.group).trim(), audience: x.audience, disciplines: x.disciplines, multiplier: Number(x.multiplier), active: x.active,
-      ...(x.custom ? { fileOnly: Boolean(x.fileOnly), ...(x.fileOnly ? {} : { template: jsTemplateOut() }) } : {}) };
+      ...(x.custom ? { fileOnly: Boolean(x.fileOnly), ...(x.fileOnly ? {} : { template: jsTemplateOut() }) }
+        // A built-in one's layout goes only when it's been changed, so the hub's own stays until then.
+        : !x.fileOnly && JSON.stringify(x.template) !== x.startTemplate ? { template: jsTemplateOut() } : {}) };
     try { await api('/api/docs/type', { method: 'POST', body: JSON.stringify(body) }); toast('Saved'); jsBuild = null; jsOpenField = null; await jobsSettingsLoad(); window.scrollTo(0, 0); render(); }
     catch (err) { toast(err.message); b.disabled = false; }
     return true;

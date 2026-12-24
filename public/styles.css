@@ -4763,3 +4763,7 @@ dialog.ord-error-dialog h2 { margin-top: 0; }
 .ho-face img { width: 100%; height: 100%; object-fit: cover; }
 .ho-person-items { margin-top: .6rem; padding: .6rem .8rem; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .ho-person.on .ho-face { background: var(--surface); }
+.cl-cat-link { position: absolute; top: .6rem; left: .6rem; width: 2.2rem; height: 2.2rem; border-radius: 50%; border: 0; background: rgba(255,255,255,.92); display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .15s; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
+.cl-cat-link svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: #0e3a57; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cl-cat:hover .cl-cat-link, .cl-cat-link:focus-visible { opacity: 1; }
+@media (hover: none) { .cl-cat-link { opacity: 1; } }

@@ -48,7 +48,12 @@ export async function library(env, { all = false } = {}) {
       id: t.id, name: s?.name || t.name, group: s?.grp || t.group, audience: s?.audience || t.audience,
       disciplines: s?.disciplines ? json(s.disciplines, t.disciplines) : t.disciplines,
       multiplier: s?.multiplier ?? DEFAULT_MULTIPLIER, active: s ? Boolean(s.active) && !s.deleted : true, deleted: Boolean(s?.deleted), custom: false, fileOnly: Boolean(t.fileOnly),
-      template: { title: t.title, intro: t.intro, header: t.header || [], sections: t.sections, landscape: Boolean(t.landscape), spreadsheet: Boolean(t.spreadsheet) },
+      // Its layout as changed in the builder, if it has been; otherwise the hub's own.
+      ...(() => {
+        const changed = s?.template ? json(s.template, null) : null;
+        return changed?.sections?.length ? { template: changed, edited: true }
+          : { template: { title: t.title, intro: t.intro, header: t.header || [], sections: t.sections, landscape: Boolean(t.landscape), spreadsheet: Boolean(t.spreadsheet) }, edited: false };
+      })(),
     };
   });
   for (const s of results.filter((r) => r.custom)) {
@@ -97,7 +102,28 @@ async function upsertType(env, viewer, t, now) {
       multiplier = excluded.multiplier, active = excluded.active, deleted = excluded.deleted, template = COALESCE(excluded.template, doc_types.template),
       file_only = excluded.file_only, updated_at = excluded.updated_at, updated_by = excluded.updated_by`)
     .bind(t.id, t.name, t.group, t.audience, JSON.stringify(t.disciplines), t.multiplier, t.active ? 1 : 0, t.deleted ? 1 : 0, t.custom ? 1 : 0,
-      t.custom && t.template ? JSON.stringify(t.template) : null, t.custom && t.fileOnly ? 1 : 0, now, nameOf(viewer)).run();
+      t.template ? JSON.stringify(t.template) : null, t.custom && t.fileOnly ? 1 : 0, now, nameOf(viewer)).run();
+}
+
+// A built-in document's layout changed in the builder keeps what the builder doesn't show: the list of
+// issued documents, a table's other names for its columns, a checklist's own answers and the like,
+// field by field (matched by id, so documents already written keep their answers).
+function keepBuiltIn(cleaned, original) {
+  const all = new Map();
+  const walk = (f) => { all.set(f.id, f); (f.fields || []).forEach(walk); };
+  original.sections.forEach((sec) => sec.fields.forEach(walk));
+  const merge = (f) => {
+    const o = all.get(f.id);
+    if (!o) return f;
+    if (o.type === 'docs' && f.type === 'note') return { ...o, label: f.label || o.label };
+    const out = { ...f };
+    for (const k of ['sub', 'subLabel']) if (o[k] !== undefined && out[k] === undefined) out[k] = o[k];
+    if (o.answers && f.answers && o.answers[0] === f.answers[0]) out.answers = o.answers;
+    if (f.columns && o.columns) out.columns = f.columns.map((c) => { const oc = o.columns.find((x) => x.id === c.id); return oc?.aka ? { ...c, aka: oc.aka } : c; });
+    if (f.fields) out.fields = f.fields.map(merge);
+    return out;
+  };
+  return { ...cleaned, sections: cleaned.sections.map((sec) => ({ ...sec, fields: sec.fields.map(merge) })) };
 }
 
 // One kind of document, everything about it, for the builder.
@@ -106,7 +132,7 @@ export async function typeDef(env, viewer, id) {
   const t = (await library(env, { all: true })).find((x) => x.id === String(id));
   if (!t) throw refuse('That kind of document has gone.', 404);
   const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM doc_items WHERE doc_type = ?').bind(t.id).first();
-  return { id: t.id, name: t.name, group: t.group, audience: t.audience, disciplines: t.disciplines, multiplier: t.multiplier, active: t.active, deleted: t.deleted, custom: t.custom, fileOnly: Boolean(t.fileOnly), used: n, template: t.template };
+  return { id: t.id, name: t.name, group: t.group, audience: t.audience, disciplines: t.disciplines, multiplier: t.multiplier, active: t.active, deleted: t.deleted, custom: t.custom, fileOnly: Boolean(t.fileOnly), used: n, template: t.template, edited: Boolean(t.edited) };
 }
 
 // A kind of document: its name, who it's for, where it's usual and its XP rate; for one made
@@ -127,8 +153,15 @@ export async function saveType(env, viewer, input) {
   const custom = existing ? existing.custom : true;
   // Attached files only: a kind for files in Jira, with no template, never written in the hub.
   const fileOnly = custom ? Boolean(input.fileOnly ?? existing?.fileOnly) : Boolean(existing?.fileOnly);
-  const template = custom && !fileOnly && input.template ? cleanTemplate(input.template, name) : null;
+  // A built-in one's layout can be changed too (and put back to the hub's own).
+  const original = !custom ? LIBRARY.find((x) => x.id === id) : null;
+  let template = !fileOnly && input.template ? cleanTemplate(input.template, name) : null;
+  if (template && original) template = keepBuiltIn(template, original);
   if (custom && !fileOnly && !template && !(existing && !existing.fileOnly)) throw refuse('Add at least one section with a field in it.');
+  if (original && input.resetTemplate) {
+    await env.DB.prepare('UPDATE doc_types SET template = NULL WHERE id = ?').bind(id).run();
+    template = null;
+  }
   await upsertType(env, viewer, {
     id, name, custom, template, fileOnly,
     group: clip(input.group || existing?.group || 'Other', 40).trim() || 'Other',
@@ -138,7 +171,7 @@ export async function saveType(env, viewer, input) {
     active: input.active === undefined ? existing?.active ?? true : Boolean(input.active),
     deleted: Boolean(existing?.deleted),
   }, new Date().toISOString());
-  await record(env, viewer, { area: 'Jobs', action: existing ? 'Changed a kind of job document' : 'Added a kind of job document', subjectType: 'doc-type', subjectId: id, label: name }).catch(() => {});
+  await record(env, viewer, { area: 'Jobs', action: input.resetTemplate ? 'Put a job document back to the hub\'s own layout' : existing ? (template && original ? 'Changed the layout of a job document' : 'Changed a kind of job document') : 'Added a kind of job document', subjectType: 'doc-type', subjectId: id, label: name }).catch(() => {});
   return { ok: true, id };
 }
 

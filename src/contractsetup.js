@@ -714,7 +714,10 @@ export async function sendToQuoter(env, viewer, { id, origin = '' }) {
       const tpl = Q.findTemplate(await Q.templates(env), title, d.country);
       if (!tpl) throw bad(`There's no Quoter template called "${d.country === 'sa' ? 'Africa' : 'UK'} ${title}" (or "${title}").`);
       const [first, ...rest] = c.name.trim().split(/\s+/);
-      const addr = String(spec.address || '').split('\n').map((x) => x.trim()).filter(Boolean);
+      // The address as written: a country on its own last line is left off (the country goes separately),
+      // so the postcode and town are the lines before it.
+      const addr = String(spec.address || '').split('\n').map((x) => x.trim().replace(/,$/, '')).filter(Boolean)
+        .filter((x, i, all) => !(i === all.length - 1 && all.length > 1 && /^(united kingdom|uk|u\.k\.|great britain|gb|england|scotland|wales|northern ireland|south africa|rsa|za)$/i.test(x)));
       const imageUrl = settings.tiersImage || (d.country === 'uk' && origin ? `${origin}${TIERS_IMAGE_PATH}` : '');
       const made = await Q.createQuote(env, { contact: { firstName: first, lastName: rest.join(' '), email: c.email, phone: c.phone, organization: spec.customer, address: addr[0],
         city: addr.length > 2 ? addr[addr.length - 2] : '', postcode: addr.length > 1 ? addr[addr.length - 1] : '', country: d.country === 'sa' ? 'ZA' : 'GB' },
