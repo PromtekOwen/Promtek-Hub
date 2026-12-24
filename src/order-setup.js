@@ -291,7 +291,9 @@ export function plan(q, settings, { epicKey = '{order}' } = {}) {
   const panel = [...hardware, ...lines.filter((l) => /project/i.test(l.type))].some((l) => has(l.name, r.panel));
   const categories = [];
   if (hardware.length) categories.push(categoryOf('hardware', { epicKey, team: teamOption, panel, list: list(hardware) }));
-  const sprints = software.filter((l) => has(l.name, r.sprint));
+  // Development lines: named as a sprint, or development paid with service tokens (a "… Development Token Allocation" line).
+  const isDev = (l) => has(l.name, r.sprint) || /development|token allocation/i.test(l.name || '');
+  const sprints = software.filter(isDev);
   if (software.length) categories.push(categoryOf('software', { epicKey, team: teamOption, sprints }));
   if (condor.length) categories.push(categoryOf('condor', { epicKey, list: list(condor) }));
   if (visits.length || training.length) categories.push(categoryOf('siteVisit', { epicKey, team: teamOption, list: list([...visits, ...training]), commissioning: visits.length > 0, training: training.length > 0 }));
@@ -302,7 +304,8 @@ export function plan(q, settings, { epicKey = '{order}' } = {}) {
     items.push({ role: `invoice${i}`, type: TYPES.invoice, typeName: 'Invoice', summary: clip(`${fmtQty(pct)}% ${text}`, 250), share: Math.round(pct * 100) / 10000, invoice: true,
       oa: /order acknowledg/i.test(text), pct, text });
   });
-  tokens.forEach((l, i) => items.push({ role: `tokens${i}`, type: TYPES.invoice, typeName: 'Invoice', summary: `Paid with Tokens: ${fmtQty(l.quantity)}`, share: l.quantity, tokens: true }));
+  // Paid with service tokens: an invoice item for the tokens, which are taken from their service contract once it's made.
+  tokens.forEach((l, i) => items.push({ role: `tokens${i}`, type: TYPES.invoice, typeName: 'Invoice', summary: `Invoiced with Tokens: ${fmtQty(l.quantity)}`, tokens: true, tokenCount: Math.max(0, Math.round(Number(l.quantity) || 0)) }));
   if (byType(r.rd).length) items.push({ role: 'rd', type: TYPES.rd, typeName: 'Research & Development', summary: `${epicKey} - Research and Development` });
   byType(r.customerAction).forEach((l, i) => items.push({ role: `customer${i}`, type: TYPES.customerTask, typeName: 'Customer Task', summary: clip(l.name, 250) }));
   items.push({ role: 'docCheck', type: TYPES.docCheck, typeName: 'Documentation Check Phase', summary: `${epicKey} - Documentation Check Phase` });
@@ -311,7 +314,7 @@ export function plan(q, settings, { epicKey = '{order}' } = {}) {
   const warnings = [];
   if (!team) warnings.push('The Quoter template doesn\'t say Projects or Service, so the order has no team: team leads and Management are told.');
   if (!invoicing.length && !tokens.length) warnings.push('No invoicing lines, so no invoice items.');
-  if (software.length && !software.some((l) => has(l.name, r.sprint))) warnings.push('Software lines, but none named as a sprint, so no development items.');
+  if (software.length && !software.some(isDev)) warnings.push('Software lines, but none named as a sprint or development, so no development items.');
   if (!categories.length) warnings.push('No Hardware, Software, Condor or Site Visit lines, so no categories.');
   return { team, categories, items, unused: unused.map((l) => `${l.type}: ${l.name}`), warnings, oaOn: items.find((x) => x.oa)?.role || null };
 }
@@ -536,6 +539,32 @@ export async function runSetup(env, id, { calls = RUN_CALLS } = {}) {
     const billing = (x) => x.invoice || x.tokens;
     if (steps.items && !steps.invoices) steps.invoices = steps.items;   // an order begun before the milestones came first
     await makeGroup('invoices', p.items.filter(billing).map((x) => ({ x, parent: key })));
+    // Each tokens invoice: that many tokens taken from their service contract, renamed for the order, moved to
+    // Token Allocated and linked to it; then the invoice item is Invoiced.
+    for (const x of p.items.filter((y) => y.tokens && keys[y.role])) {
+      const st = (steps.tokenUse ||= {})[x.role] ||= { tokens: [] };
+      if (st.done) continue;
+      if (!test && x.tokenCount > 0 && !st.allocated) {
+        const C = await import('./contracts.js');
+        const r = await C.allocateForOrder(env, b, { projectKey: project, count: x.tokenCount, orderKey: key, orderSummary: q.title, done: st.tokens });
+        st.tokens = r.tokens; st.allocated = now();
+        note(r.tokens.length ? `Allocated ${r.tokens.length} token${r.tokens.length === 1 ? '' : 's'} to ${key}: ${r.tokens.map((t) => t.key).join(', ')}` : `No tokens allocated for ${keys[x.role]}`);
+        if (r.short) {
+          note(`${r.short} of the ${x.tokenCount} tokens couldn't be allocated: ${r.contracts.length ? `no more Available on ${r.contracts.join(', ')}` : 'they have no active service contract'}`);
+          await alertTeam(env, `order-tokens:${key}`, `Tokens not allocated for ${key}`,
+            `${key}${q.title ? ` (${q.title})` : ''} for ${q.customer || project} is paid with ${x.tokenCount} service token${x.tokenCount === 1 ? '' : 's'}, but ${r.short} couldn't be allocated: ${r.contracts.length ? `there are no more Available tokens on ${r.contracts.join(', ')}` : 'they have no active service contract'}. Allocate them by hand, and move ${keys[x.role]} to Invoiced.`, { leads: true }).catch(() => {});
+        }
+        await save();
+      }
+      if (!st.short && (test || !x.tokenCount || st.tokens.length >= x.tokenCount)) {
+        try {
+          const C = await import('./contracts.js');
+          await C.moveTo(b, keys[x.role], 'Invoiced');
+          note(`Moved ${keys[x.role]} to Invoiced`);
+        } catch (err) { if (err.outOfCalls) throw err; note(`${keys[x.role]} couldn't be moved to Invoiced: ${String(err.message).slice(0, 160)}`); }
+      } else st.short = true;
+      st.done = now(); await save();
+    }
     await makeGroup('categories', p.categories.map((c) => ({ x: c, parent: key })));
     await makeGroup('items', p.items.filter((x) => !billing(x)).map((x) => ({ x, parent: key })));
     // Each category's phases in order, a software development item followed by its own download.

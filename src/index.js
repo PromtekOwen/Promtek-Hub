@@ -1194,6 +1194,10 @@ async function route(request, env, url, user) {
     if (pathname.startsWith('/api/quotes/quoter/')) {
       const Qr = await import('./quoter.js');
       const sub = pathname.slice('/api/quotes/quoter/'.length);
+      if (method === 'POST' && sub === 'picture-probe') {
+        if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
+        return json(await (await import('./scalepad.js')).pictureProbe(env, body || {}));
+      }
       if (method === 'GET' && sub === 'settings') {
         if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
         const templates = Qr.configured(env) ? await Qr.templates(env).catch((err) => ({ error: err.message })) : null;

@@ -2708,6 +2708,7 @@ function settingsQuotesHtml() {
 // Quote status: where Quoter sends its quotes, whether it's arriving, and loading the old spreadsheet.
 // What ScalePad last sent for one quote, kept while settings are open (they're read afresh on each draw).
 let spSample = null;
+let spProbe = null;              // the last picture filter test, in Quote Creation
 function quoteHookHtml() {
   const h = settingsData.quoteHook;
   if (!h) return '';
@@ -2770,10 +2771,22 @@ function quoterSettingsHtml() {
   const titles = [...new Set(Object.values(st.templates).filter(Boolean))];
   return foldQuoterSections(`<div class="card" style="margin-top:1rem"><h2 style="margin-top:0">Quote Creation</h2>
     <p class="help" style="margin-top:0">${d.configured ? `Connected to Quoter${d.via === 'scalepad' ? ' through the ScalePad API' : ''}.` : 'Not connected yet: the Worker needs the secret SCALEPAD_API_KEY, made by a ScalePad Administrator under their API keys.'}
+    ${d.via === 'scalepad' ? `<details class="sub-fold"${spProbe ? ' open' : ''}><summary>Test which part of a picture ScalePad's filter turns away</summary>
+      <p class="help">Sends the same short piece of content in several versions: as the hub sends it, without the &lt;img&gt; segment, without the pixel size, and so on. Nothing is made in Quoter: each goes with a template that doesn't exist, so a version that gets through the filter is only turned away by ScalePad itself.</p>
+      <div class="row" style="align-items:flex-end;gap:.6rem;flex-wrap:wrap"><label style="flex:1;min-width:18rem">Picture address<input type="url" id="sp-probe-url" placeholder="https://api.quoter.com/v1/public/files/images/…" value="${esc(spProbe?.url || '')}"></label>
+        <label style="width:7rem">Width<input type="text" id="sp-probe-w" value="916" inputmode="numeric"></label>
+        <button class="btn secondary" data-sp-probe>Run the test</button></div>
+      <label style="display:block;margin-top:.5rem">Your own HTML to try too <small class="muted">(optional)</small><textarea id="sp-probe-own" rows="2" style="width:100%;font-family:monospace;font-size:.8rem"></textarea></label>
+      ${spProbe?.results ? `<table class="table" style="margin-top:.6rem"><thead><tr><th>Version</th><th>Result</th><th>Reference</th></tr></thead><tbody>${spProbe.results.map((r) => `<tr>
+        <td>${esc(r.label)}<br><code style="font-size:.75rem;word-break:break-all">${esc(r.html.slice(0, 300))}</code></td>
+        <td class="${r.blocked ? 'bad' : 'good'}"><strong>${esc(r.result)}</strong></td><td><code>${esc(r.reference || '')}</code></td></tr>`).join('')}</tbody></table>
+        <p class="help">Run ${esc(new Date(spProbe.at).toLocaleString('en-GB'))}. The references are what ScalePad's support can look each one up by.</p>` : ''}
+      <div class="result" id="sp-probe-result" role="status"></div></details>` : ''}
     ${d.lastRefusal?.length ? `<details class="sub-fold"><summary>Last refusals from ScalePad (${d.lastRefusal.length})</summary>
       <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
-      <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(d.lastRefusal.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() },
-        received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() } })), null, 2))}</textarea></details>` : ''}
+      <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(d.lastRefusal.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: typeof x.request === 'string' ? (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() : x.request },
+        received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() },
+        ...(x.then ? { then: x.then } : {}) })), null, 2))}</textarea></details>` : ''}
     ${d.lastPicture ? `<details class="sub-fold"><summary>Last change with a picture ScalePad accepted (${esc(new Date(d.lastPicture.at).toLocaleString('en-GB'))})</summary>
       <p class="help">${esc(d.lastPicture.method)} ${esc(d.lastPicture.path)}: what the hub sent, to set beside a refused one with a picture in.</p>
       <textarea rows="12" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify((() => { try { return JSON.parse(d.lastPicture.request); } catch { return d.lastPicture.request; } })(), null, 2))}</textarea></details>` : ''}
@@ -2853,6 +2866,15 @@ function foldQuoterSections(html) {
 async function quoterSettingsClick(event) {
   if (listEditorClick(event)) return true;
   const t = (sel) => event.target.closest(sel);
+  if (t('[data-sp-probe]')) {
+    const btn = t('[data-sp-probe]');
+    btn.disabled = true; btn.textContent = 'Testing…';
+    try {
+      spProbe = await api('/api/quotes/quoter/picture-probe', { method: 'POST', body: JSON.stringify({ url: view.querySelector('#sp-probe-url')?.value || '', width: view.querySelector('#sp-probe-w')?.value || '', html: view.querySelector('#sp-probe-own')?.value || '' }) });
+      render();
+    } catch (err) { const out = view.querySelector('#sp-probe-result'); if (out) out.textContent = err.message; btn.disabled = false; btn.textContent = 'Run the test'; }
+    return true;
+  }
   if (t('[data-qh-sample-one]')) {
     const btn = t('[data-qh-sample-one]'); const number = view.querySelector('[data-qh-sample-number]')?.value.trim();
     if (!number) { toast('Type a quote number first.'); return true; }

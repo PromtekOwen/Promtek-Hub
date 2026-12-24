@@ -386,6 +386,8 @@ export const FEATURES = [
   f('customers', 'handover', 'Each customer has a Handover tab: the handover sections from Confluence as line items, bullet lists and rich text, saved as you type, beside what the hub already knows about them', '2026-11-28'),
   f('customers', 'handoverlive', 'The Handover tab shows their current team from Jira, their visits, obsolescence report and survey status, open PSCs, similar past PSCs grouped by problem, and their Google Drive folder', '2026-11-28'),
   f('customers', 'logo', 'Customers can have a company logo, added on the Handover tab, which shows on their card and page', '2026-11-28'),
+  f('quotes', 'pictureprobe', 'Quote Creation can test which part of a picture ScalePad\'s filter turns away, without making anything in Quoter, and the refusal log keeps the first refusal and whole requests', '2026-11-28'),
+  f('jobs', 'tokenorders', 'Orders paid with service tokens get an "Invoiced with Tokens" invoice item; that many tokens on their service contract are allocated to the order, renamed and linked, and the invoice is moved to Invoiced. Token-paid development lines get development items', '2026-11-28'),
   f('customers', 'handoverprogress', 'Customer cards show how much of the handover is filled in, and flag one nobody has updated in six months', '2026-11-28'),
   f('customers', 'sitemiles', 'The Handover tab works out the distance by road from the office to each of the customer\'s sites', '2026-11-28'),
   f('condor', 'psctriage', 'PSCs sent to Condor wait in the Condor tile\'s PSC tab for the Condor team to add to MES or send back to the service team with a reason, which shows on the PSC', '2026-11-28'),

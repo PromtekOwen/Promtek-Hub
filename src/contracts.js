@@ -731,6 +731,38 @@ async function pickToken(env, contractKey) {
   ).bind(contractKey, TOKEN.available).all().then(({ results }) => results.sort((a, b) => issueNum(a.issue_key) - issueNum(b.issue_key))[0] || null);
 }
 
+// Tokens for an order paid with tokens (a quote with an "Invoiced with Tokens" line): taken from the
+// customer's active service contracts (the one ending soonest first), each renamed "Token used by: <order>",
+// moved to Token Allocated and linked to the order. done: tokens already taken by an earlier try.
+export async function allocateForOrder(env, b, { projectKey, count, orderKey, orderSummary, done = [] }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const { results: contracts } = await env.DB.prepare(`SELECT * FROM contracts WHERE project_key = ? AND status IN (?, ?) AND (end_date IS NULL OR end_date >= ?)
+    ORDER BY COALESCE(end_date, '9999-12-31'), start_date`).bind(projectKey, STATUS.inContract, STATUS.renewal, today).all();
+  const name = `Token used by: ${orderSummary || orderKey}`.slice(0, 250);
+  const taken = [...done];
+  const lt = await linkType(env, b);
+  for (const c of contracts) {
+    while (taken.length < count) {
+      const { results } = await env.DB.prepare(
+        `SELECT * FROM contract_items WHERE contract_key = ? AND kind = 'token' AND status = ? AND done = 0 AND summary NOT LIKE '%[OVERDRAFT]%'
+           AND issue_key NOT IN (SELECT token_key FROM contract_charges WHERE token_key IS NOT NULL)`).bind(c.issue_key, TOKEN.available).all();
+      const t = results.filter((x) => !taken.some((y) => y.key === x.issue_key)).sort((a, z) => issueNum(a.issue_key) - issueNum(z.issue_key))[0];
+      if (!t) break;
+      await env.DB.prepare('INSERT OR IGNORE INTO token_names (token_key, summary) SELECT issue_key, summary FROM contract_items WHERE issue_key = ?').bind(t.issue_key).run().catch(() => {});
+      await b.call(`/rest/api/3/issue/${t.issue_key}`, { method: 'PUT', body: JSON.stringify({ fields: { summary: name } }) });
+      await moveTo(b, t.issue_key, TOKEN.allocated);
+      if (lt.name && orderKey) {
+        await b.call('/rest/api/3/issueLink', { method: 'POST', body: JSON.stringify({ type: { name: lt.name }, outwardIssue: { key: orderKey }, inwardIssue: { key: t.issue_key } }) }).catch(() => {});
+      }
+      await env.DB.prepare('UPDATE contract_items SET summary = ?, status = ? WHERE issue_key = ?').bind(name, TOKEN.allocated, t.issue_key).run();
+      await event(env, c.issue_key, `${t.issue_key} allocated to ${orderKey}${orderSummary ? ` (${orderSummary})` : ''}`).catch(() => {});
+      taken.push({ key: t.issue_key, contract: c.issue_key });
+    }
+    if (taken.length >= count) break;
+  }
+  return { tokens: taken, short: Math.max(0, count - taken.length), contracts: contracts.map((c) => c.issue_key) };
+}
+
 // A customer with more than one active contract: a token free on another of theirs is used before
 // any overdraft, from the one ending soonest. The time stays on its own contract's clock.
 async function siblingToken(env, contract) {

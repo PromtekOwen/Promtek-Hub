@@ -52,6 +52,12 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
     // without pictures too, before it counts as refused.
     // Tried in turn: words before brackets made safe; then styles as attributes too; then without pictures too.
     if (r.status === 403 && /^\s*</.test(raw) && body && method !== 'GET' && reshaped < 3) {
+      // The first refusal is kept too, even when a changed version then goes through, so what was turned
+      // away can always be shown (and sent to ScalePad's support).
+      const first = { at: new Date().toISOString(), method, path: /^https:\/\//.test(path) ? path : `${BASE}${path}`, status: r.status, request: body, response: raw.slice(0, 4000),
+        requestId: r.headers.get('cf-ray') || '', headers: Object.fromEntries([...r.headers].filter(([k]) => /request|ray|trace|correlation|server|content-type/i.test(k)).slice(0, 12)),
+        then: 'The hub then tried changed versions of it.' };
+      if (reshaped === 0) await recordRefusal(env, first);
       const safe = defang(body);
       const tries = [
         [1, safe, 'words before brackets', JSON.stringify(safe) !== JSON.stringify(body)],
@@ -62,6 +68,7 @@ export async function sp(env, path, { method = 'GET', body = null, budget = null
         try {
           const out = await sp(env, path, { method, body: next, budget, reshaped: 3 });
           await noteReshaped(env, path, how);
+          if (reshaped === 0) await noteThen(env, first.at, `A changed version went through: ${how}.`);
           // Kept with the run, so what was left out (a picture, say) can be said on the quote's notes.
           if (budget) (budget.reshaped ||= []).push({ path: path.split('?')[0], how, pictures: (JSON.stringify(body).match(/<img[^>]*src=\\?"([^"\\]+)/gi) || []).map((x) => x.replace(/^.*src=\\?"/i, '')) });
           return out;
@@ -120,8 +127,25 @@ async function recordRefusal(env, x) {
     let list = [];
     try { list = JSON.parse((await getState(env, 'scalepad_last_refusal')) || '[]'); } catch { list = []; }
     if (!Array.isArray(list)) list = [list];
-    list.unshift({ ...x, request: x.request == null ? null : JSON.stringify(x.request).slice(0, 6000) });
-    await setState(env, 'scalepad_last_refusal', JSON.stringify(list.slice(0, 6)));
+    // Kept whole (up to 60 KB a request), as sent: objects stay objects, so they read as they went.
+    const text = x.request == null ? null : JSON.stringify(x.request);
+    const request = text == null ? null : text.length <= 60000 ? x.request : `${text.slice(0, 60000)}… (cut at 60 KB of ${Math.round(text.length / 1024)} KB)`;
+    list.unshift({ ...x, request });
+    // The newest first, as many as fit in about 400 KB.
+    const kept = [];
+    let size = 0;
+    for (const e of list.slice(0, 10)) { const n = JSON.stringify(e).length; if (kept.length && size + n > 400000) break; kept.push(e); size += n; }
+    await setState(env, 'scalepad_last_refusal', JSON.stringify(kept));
+  } catch { /* best effort */ }
+}
+async function noteThen(env, at, then) {
+  try {
+    const { getState, setState } = await import('./sync.js');
+    const list = JSON.parse((await getState(env, 'scalepad_last_refusal')) || '[]');
+    const e = Array.isArray(list) && list.find((x) => x.at === at);
+    if (!e) return;
+    e.then = then;
+    await setState(env, 'scalepad_last_refusal', JSON.stringify(list));
   } catch { /* best effort */ }
 }
 export async function lastPictureAccepted(env) {
@@ -298,4 +322,45 @@ export async function quoteDetail(env, id, budget) {
   const q = one?.data || one;
   const po = (q.custom_fields?.quote_acceptance || []).find((f) => /p\.?o\b|purchase/i.test(f.label || ''))?.value || null;
   return { lines: linesOf(q), templateId: q.template_id || null, po, stage: q.stage || null };
+}
+
+
+// ---------- which part of a picture ScalePad's filter catches ----------
+// Each version goes to POST /quotes with a template that doesn't exist, so nothing can be made: a bare
+// "403 Forbidden" page means the filter in front of ScalePad turned it away; any answer from ScalePad
+// itself (a 400 or 422 saying the template's wrong, say) means it got through the filter.
+export async function pictureProbe(env, { url, width = '916', html: own = '' } = {}) {
+  if (!connected(env)) throw Object.assign(new Error('ScalePad isn\'t connected.'), { status: 400 });
+  const src = String(url || '').trim() || 'https://api.quoter.com/v1/public/files/images/cae09659-5ae6-4c70-ab9d-a2e0ecfc5dc0';
+  if (!/^https:\/\/\S+$/.test(src)) throw Object.assign(new Error('The picture address has to start https://'), { status: 400 });
+  const w = /^\d{1,4}$/.test(String(width)) ? String(width) : '916';
+  const text = '<p>Promtek Delivery Process</p>';
+  const versions = [
+    ['As the hub sends it', `${text}<p><img src="${src}" width="${w}"></p>`],
+    ['The <img> segment taken out, its address and size left as text', `${text}<p>src="${src}" width="${w}"</p>`],
+    ['The picture without its pixel size', `${text}<p><img src="${src}"></p>`],
+    ['Only the address, as a link', `${text}<p><a href="${src}">${src}</a></p>`],
+    ['Only the address, as plain text', `${text}<p>${src}</p>`],
+    ['An <img> with no address at all', `${text}<p><img width="${w}"></p>`],
+    ['The picture with its size as a style', `${text}<p><img src="${src}" style="width:${w}px"></p>`],
+    ...(String(own || '').trim() ? [['Your own HTML', String(own).slice(0, 20000)]] : []),
+  ];
+  const out = [];
+  for (const [label, html] of versions) {
+    const body = { template_id: 'tmpl_hub_filter_test_not_a_template', name: 'Hub filter test', currency_iso: 'GBP',
+      contact: { email: 'filter-test@example.com', first_name: 'Filter', last_name: 'Test', client_name: 'Filter test' },
+      content_blocks: { introductory: [{ name: 'Filter test', body: html }] } };
+    let status = 0, raw = '', ray = '';
+    try {
+      const r = await fetch(`${BASE}/quotes`, { method: 'POST', headers: { 'x-api-key': env.SCALEPAD_API_KEY, accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      status = r.status; raw = await r.text().catch(() => ''); ray = r.headers.get('cf-ray') || '';
+    } catch (err) { raw = err.message; }
+    const page = /^\s*</.test(raw);
+    const blocked = status === 403 && page;
+    let said = '';
+    if (!page) { try { said = errorText(JSON.parse(raw)) || raw.slice(0, 200); } catch { said = raw.slice(0, 200); } }
+    out.push({ label, html, status, reference: ray, blocked,
+      result: blocked ? 'Turned away by the filter' : status >= 200 && status < 300 ? 'Got through (and ScalePad accepted it)' : status ? `Got through the filter (ScalePad then said ${status}${said ? `: ${said}` : ''})` : `Couldn't be sent: ${raw}` });
+  }
+  return { url: src, at: new Date().toISOString(), results: out };
 }
