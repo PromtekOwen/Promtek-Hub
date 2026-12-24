@@ -2665,6 +2665,7 @@ async function renderSettings(route) {
   }
   if (route === '#/contracts') settingsData.contracts = await api('/api/contracts/settings').catch((err) => ({ error: err.message }));
   if (route === '#/contracts') settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
+  if (me?.user?.isAdmin) settingsData.refusals = await api('/api/quotes/scalepad-refusals').catch(() => null);
   if (route === '#/obs') settingsData.library = await api('/api/obs/library').catch(() => ({}));
   if (route === '#/eotq') settingsData.eotq = await api('/api/eotq/settings').catch((err) => ({ error: err.message }));
   if (route === '#/wip') {
@@ -2782,11 +2783,7 @@ function quoterSettingsHtml() {
         <td class="${r.blocked ? 'bad' : 'good'}"><strong>${esc(r.result)}</strong></td><td><code>${esc(r.reference || '')}</code></td></tr>`).join('')}</tbody></table>
         <p class="help">Run ${esc(new Date(spProbe.at).toLocaleString('en-GB'))}. The references are what ScalePad's support can look each one up by.</p>` : ''}
       <div class="result" id="sp-probe-result" role="status"></div></details>` : ''}
-    ${d.lastRefusal?.length ? `<details class="sub-fold"><summary>Last refusals from ScalePad (${d.lastRefusal.length})</summary>
-      <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
-      <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(d.lastRefusal.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: typeof x.request === 'string' ? (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() : x.request },
-        received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() },
-        ...(x.then ? { then: x.then } : {}) })), null, 2))}</textarea></details>` : ''}
+    ${refusalLogHtml(d.lastRefusal)}
     ${d.lastPicture ? `<details class="sub-fold"><summary>Last change with a picture ScalePad accepted (${esc(new Date(d.lastPicture.at).toLocaleString('en-GB'))})</summary>
       <p class="help">${esc(d.lastPicture.method)} ${esc(d.lastPicture.path)}: what the hub sent, to set beside a refused one with a picture in.</p>
       <textarea rows="12" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify((() => { try { return JSON.parse(d.lastPicture.request); } catch { return d.lastPicture.request; } })(), null, 2))}</textarea></details>` : ''}
@@ -16053,6 +16050,16 @@ function contractsInput(event) {
   return false;
 }
 
+// The last few requests ScalePad turned away, whole, to copy for its support. Shown in Quote Creation and in
+// the Service contracts settings.
+function refusalLogHtml(list) {
+  return list?.length ? `<details class="sub-fold"><summary>Last refusals from ScalePad (${list.length})</summary>
+      <p class="help">Newest first: what the hub sent, and exactly what ScalePad sent back (the API key isn't included). Select all in the box to copy it.</p>
+      <textarea rows="22" readonly style="width:100%;font-family:monospace;font-size:.8rem">${esc(JSON.stringify(list.map((x) => ({ at: x.at, sent: { method: x.method, url: x.path, body: typeof x.request === 'string' ? (() => { try { return JSON.parse(x.request); } catch { return x.request; } })() : x.request },
+        received: { status: x.status, reference: x.requestId || undefined, headers: x.headers, body: (() => { try { return JSON.parse(x.response); } catch { return x.response; } })() },
+        ...(x.then ? { then: x.then } : {}) })), null, 2))}</textarea></details>` : '';
+}
+
 // Settings, under the cog.
 // Contracts set up from accepted Quoter quotes: where each has got to, and putting right what didn't go.
 const csChecks = new Map();     // set-up id → what Jira has, once checked
@@ -16105,6 +16112,7 @@ function contractSetupsHtml() {
       <h2 style="margin-top:0">Contracts set up from Quoter${errors ? ` <span class="psc-chip bad">${errors} with an error</span>` : ''}${delayed ? ` <span class="psc-chip warn">${delayed} delayed</span>` : ''}${!errors && !delayed && open.length ? ` <span class="psc-chip info">${open.length} in progress</span>` : ''}</h2>
       <p class="help">When a contract quote is accepted in Quoter, the hub makes the contract in Jira, with every invoice, visit and token under it, the Order Acknowledgement on the first invoice and the quote PDF on the contract, then moves it to Contract Confirmed. Its tokens and visits are taken from the accepted quote. Each step is shown as it's done.</p>
       ${list.length ? `<ul class="plain cs-setups">${list.map(row).join('')}</ul>` : '<p class="muted">None in the last 60 days.</p>'}
+      ${refusalLogHtml(settingsData.refusals?.list)}
     </section>`;
 }
 
@@ -16168,6 +16176,7 @@ document.addEventListener('change', async (event) => {
 
 async function contractSetupsReload() {
   settingsData.contractSetups = await api('/api/contracts/builder/setups').catch((err) => ({ error: err.message, setups: [] }));
+  if (me?.user?.isAdmin) settingsData.refusals = await api('/api/quotes/scalepad-refusals').catch(() => null);
 }
 
 async function contractsSettingsClick(event) {

@@ -1191,6 +1191,10 @@ async function route(request, env, url, user) {
       await Audit.record(env, user, { area: 'Quotes', action: 'Quote set to be made again in Quoter', subjectType: 'quote', subjectId: String(body.id), label: r.quoteKey, changes: [{ label: 'Quoter quote', before: r.was || '', after: '' }] });
       return json(r);
     }
+    if (method === 'GET' && pathname === '/api/quotes/scalepad-refusals') {
+      if (!user.isAdmin) return json({ error: 'Admins only.' }, 403);
+      return json({ list: await (await import('./scalepad.js')).lastRefusal(env) });
+    }
     if (pathname.startsWith('/api/quotes/quoter/')) {
       const Qr = await import('./quoter.js');
       const sub = pathname.slice('/api/quotes/quoter/'.length);
