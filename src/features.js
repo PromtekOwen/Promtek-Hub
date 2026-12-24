@@ -391,6 +391,7 @@ export const FEATURES = [
   f('jobs', 'builtinlayout', 'The hub\'s own job documents can have their sections and fields changed from their Details in the Jobs settings, and be put back to the hub\'s own layout', '2026-11-28'),
   f('content', 'folderlinks', 'Each folder has a Copy link button (on its tile, and beside Refresh once you\'re in it): the link opens that folder in the hub', '2026-11-28'),
   f('trainingdocs', 'folderlinks', 'Each folder has a Copy link button (on its tile, and beside Refresh once you\'re in it): the link opens that folder in the hub', '2026-11-28'),
+  f('general', 'openinapp', 'A hub link clicked on a computer or Android phone with the app installed opens in the app, bringing its window to the front rather than opening another', '2026-11-28'),
   f('customers', 'handoverprogress', 'Customer cards show how much of the handover is filled in, and flag one nobody has updated in six months', '2026-11-28'),
   f('customers', 'sitemiles', 'The Handover tab works out the distance by road from the office to each of the customer\'s sites', '2026-11-28'),
   f('condor', 'psctriage', 'PSCs sent to Condor wait in the Condor tile\'s PSC tab for the Condor team to add to MES or send back to the service team with a reason, which shows on the PSC', '2026-11-28'),

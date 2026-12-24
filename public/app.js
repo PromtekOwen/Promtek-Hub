@@ -20682,6 +20682,16 @@ function noteSubView(route) {
   else history.replaceState({ ...history.state, hubSub: null }, '');
   lastDepth = navDepth();
 }
+// A hub link opened while the app is already open: the app's window comes to the front and goes to the link,
+// rather than another window opening.
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer((params) => {
+    try {
+      const u = params?.targetURL ? new URL(params.targetURL) : null;
+      if (u && u.origin === location.origin && u.hash && u.hash !== location.hash) location.hash = u.hash;
+    } catch { /* not a link of the hub's */ }
+  });
+}
 window.addEventListener('hashchange', () => {
   cameByNav = true;
   // A new page has no depth yet; going back or forward lands on one that has.
